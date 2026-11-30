@@ -2355,6 +2355,89 @@ def delete_plugin_version_service(
         return PluginVersionDeleteData(**result_fields)
 
 
+
+def normalize_batch_delete_asset_ids(raw: list[str]) -> list[str]:
+    """Strip and deduplicate asset IDs while keeping the caller's order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        asset_id = (item or "").strip()
+        if not asset_id or asset_id in seen:
+            continue
+        seen.add(asset_id)
+        out.append(asset_id)
+    return out
+
+
+def _batch_delete_error_fields(exc: HTTPException) -> tuple[Optional[str], str]:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        message = str(detail.get("message") or detail.get("error") or "Delete failed")
+        error = detail.get("error")
+        return (str(error) if error else None), message
+    return None, str(detail)
+
+
+def delete_plugins_batch_service(
+    asset_ids: list[str],
+    auth: AuthContext,
+    db: Session,
+    storage: S3StorageClient,
+) -> "PluginBatchDeleteData":
+    from plugins_market.schemas.plugin import PluginBatchDeleteData, PluginBatchDeleteItem
+
+    ids = normalize_batch_delete_asset_ids(asset_ids)
+    if not ids:
+        raise _http_exception(status.HTTP_400_BAD_REQUEST, "No valid asset ids")
+    items: list[PluginBatchDeleteItem] = []
+    for asset_id in ids:
+        try:
+            data = delete_plugin_version_service(
+                asset_id=asset_id,
+                version="all",
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+            items.append(
+                PluginBatchDeleteItem(
+                    asset_id=asset_id,
+                    ok=True,
+                    version=data.version,
+                    plugin_type=data.plugin_type,
+                )
+            )
+        except HTTPException as exc:
+            db.rollback()
+            error, message = _batch_delete_error_fields(exc)
+            items.append(
+                PluginBatchDeleteItem(
+                    asset_id=asset_id,
+                    ok=False,
+                    error=error,
+                    message=message,
+                )
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Batch delete failed unexpectedly: asset_id=%s", asset_id)
+            items.append(
+                PluginBatchDeleteItem(
+                    asset_id=asset_id,
+                    ok=False,
+                    error="internal_error",
+                    message="Delete failed",
+                )
+            )
+    succeeded = sum(1 for item in items if item.ok)
+    return PluginBatchDeleteData(
+        total=len(items),
+        succeeded=succeeded,
+        failed=len(items) - succeeded,
+        items=items,
+    )
+
+
 def _build_artifact_key(
     publisher_id: str,
     asset_id: str,
