@@ -465,6 +465,19 @@ class PluginListQuery(BaseModel):
         return s
 
 
+VISIBLE_ASSET_IDS_MAX = 2000
+
+
+class PluginVisibleIdListRequest(PluginListQuery):
+    """POST /api/v1/plugins/query-by-visible-ids 的请求体。"""
+
+    asset_ids: list[str] = Field(
+        ...,
+        description="Manager 侧算出的用户可见资产 ID 集，建议由请求体传入以避免查询串过长",
+        max_length=VISIBLE_ASSET_IDS_MAX,
+    )
+
+
 class TagOption(BaseModel):
     """GET /plugins/tags 返回的标签选项。"""
 

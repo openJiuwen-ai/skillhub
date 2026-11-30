@@ -1743,6 +1743,29 @@ def list_plugins_by_install_count(
     ).items
 
 
+
+def normalize_visible_asset_ids(raw: Optional[List[str]]) -> Optional[List[str]]:
+    """Deduplicate visible asset IDs while keeping the caller's order. None means no ID filter."""
+    if raw is None:
+        return None
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        asset_id = (item or "").strip()
+        if not asset_id or asset_id in seen:
+            continue
+        seen.add(asset_id)
+        out.append(asset_id)
+    return out
+
+
+def _intersect_ids(ordered: List[str], allow: Optional[List[str]]) -> List[str]:
+    if allow is None:
+        return ordered
+    allow_set = set(allow)
+    return [item for item in ordered if item in allow_set]
+
+
 def list_plugins_service(
     query: PluginListQuery,
     db: Session,
@@ -1750,8 +1773,12 @@ def list_plugins_service(
     *,
     viewer: ViewerContext,
     use_retrieval_search: bool = True,
+    visible_asset_ids: Optional[List[str]] = None,
 ) -> PluginListResponse:
     query = _normalize_agent_list_query(query)
+    visible_asset_ids = normalize_visible_asset_ids(visible_asset_ids)
+    if visible_asset_ids is not None and not visible_asset_ids:
+        return _empty_plugin_list_response(query)
     logger.info(
         "List plugins request: page=%s page_size=%s asset_id=%s asset_type=%s "
         "publisher_id=%s category_id=%s plugin_type=%s moderation_status=%s order_by=%s desc=%s",
@@ -1809,6 +1836,7 @@ def list_plugins_service(
                     db=db,
                     viewer=viewer,
                 )
+                ordered_ids = _intersect_ids(ordered_ids, visible_asset_ids)
                 logger.info(
                     "recommend path: source=%s user_id=%s ranked=%d visible=%d top_k=%s",
                     rec_source,
@@ -1863,6 +1891,13 @@ def list_plugins_service(
         )
         if not recommend_allow_ids:
             return _empty_plugin_list_response(query)
+    if visible_asset_ids is not None:
+        if recommend_allow_ids is not None:
+            recommend_allow_ids = {aid for aid in recommend_allow_ids if aid in set(visible_asset_ids)}
+            if not recommend_allow_ids:
+                return _empty_plugin_list_response(query)
+        else:
+            recommend_allow_ids = set(visible_asset_ids)
 
     retrieval_allowed = use_retrieval_search and _should_use_retrieval_search(plugin_type)
     if keyword and plugin_type and retrieval_allowed:
