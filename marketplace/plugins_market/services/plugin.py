@@ -1090,6 +1090,11 @@ def publish(
                 ),
             }
         )
+    # Force overwrite reuses the live version's object keys. Do not roll those
+    # back on a later PublishError, or a failed overwrite would delete the
+    # already-published zip/icon/preview/readme. New assets and new versions
+    # still use fresh keys and should be cleaned up.
+    track_uploaded_for_rollback = not (existing_version and force)
     uploaded_keys: list[str] = []
 
     def _cleanup_uploaded_objects() -> None:
@@ -1117,7 +1122,8 @@ def publish(
                 error="storage_error",
                 message=upload_result.get("error", "插件包上传失败"),
             )
-        uploaded_keys.append(zip_key)
+        if track_uploaded_for_rollback:
+            uploaded_keys.append(zip_key)
 
         if existing_version:
             _invalidate_force_overwrite_raw_artifact(
@@ -1138,7 +1144,8 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件图标上传失败"),
                 )
-            uploaded_keys.append(icon_key)
+            if track_uploaded_for_rollback:
+                uploaded_keys.append(icon_key)
 
         if preview_bytes:
             preview_key = f"{version_dir}preview.png"
@@ -1149,7 +1156,8 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件预览图上传失败"),
                 )
-            uploaded_keys.append(preview_key)
+            if track_uploaded_for_rollback:
+                uploaded_keys.append(preview_key)
 
         if detail_desc is not None:
             readme_key = f"{version_dir}readme.md"
@@ -1160,7 +1168,8 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件 README 上传失败"),
                 )
-            uploaded_keys.append(readme_key)
+            if track_uploaded_for_rollback:
+                uploaded_keys.append(readme_key)
 
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 

@@ -91,7 +91,7 @@ def _zip(name, *, version="1.0.0", body="# Skill\n"):
     return stream.getvalue()
 
 
-def _publish(hub, content, *, user="creator", plugin_version=None, **overrides):
+def _publish(hub, content, *, user="creator", plugin_version=None, force=False, **overrides):
     return plugin.publish(
         user_id=user,
         content=content,
@@ -100,7 +100,7 @@ def _publish(hub, content, *, user="creator", plugin_version=None, **overrides):
         plugin_id=None,
         plugin_version=plugin_version,
         version_desc=None,
-        force=False,
+        force=force,
         db=hub.db,
         storage=hub.storage,
         **overrides,
@@ -168,3 +168,23 @@ def test_successful_publish_keeps_uploaded_objects(hub, monkeypatch):
     keys = hub.storage.list_keys()
     assert any(key.endswith(".zip") for key in keys)
     assert hub.storage.deleted == []
+
+
+def test_failed_force_overwrite_does_not_delete_live_zip(hub, monkeypatch):
+    """Force overwrite reuses the live version keys; a later upload failure must not delete them."""
+    monkeypatch.setattr(plugin.settings, "max_skills_per_user", 0)
+    _publish(hub, _zip("skill-force", body="# Original\n"))
+    zip_keys = [key for key in hub.storage.list_keys() if key.endswith(".zip")]
+    assert len(zip_keys) == 1
+    live_zip = zip_keys[0]
+    original = hub.storage.objects[live_zip][0]
+    assert original
+
+    hub.storage.fail_suffix = "readme.md"
+    with pytest.raises(PublishError) as exc:
+        _publish(hub, _zip("skill-force", body="# Overwrite\n"), force=True)
+    assert exc.value.error == "storage_error"
+    assert live_zip in hub.storage.objects
+    # zip upload already replaced the live object; it must still be present
+    assert live_zip not in hub.storage.deleted
+    assert hub.storage.objects[live_zip][0] != b""
