@@ -71,20 +71,33 @@ async def _release_session(session_id: str) -> None:
 
 
 async def _check_session_token(session_id: str, request: Request) -> bool:
-    """能力令牌校验：EventSource/sendBeacon 带不了 header，用 ?pt= 查询参数。"""
+    """能力令牌校验：EventSource/sendBeacon 带不了 header，用 ?pt= 查询参数。
+
+    会话记录或令牌缺失时拒绝（fail-closed），避免仅凭已知 session_id 绕过鉴权。
+    """
     rec = await _store().get_session(session_id)
     if rec is None or not rec.token:
-        return True
+        return False
     supplied = request.query_params.get("pt", "")
     return secrets.compare_digest(supplied, rec.token)
 
 
 async def _ensure_session_owner(session_id: str, auth: AuthContext) -> None:
-    """归属校验：记录不存在时放行（避免重启锁死）。"""
+    """归属校验：记录不存在或归属为空时拒绝（fail-closed）。管理员豁免不变。"""
     if auth.is_admin:
         return
     rec = await _store().get_session(session_id)
-    if rec is not None and rec.user_id and rec.user_id != auth.acting_user_id:
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "session_not_found", "message": "会话不存在或已失效"},
+        )
+    if not rec.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "session_orphaned", "message": "会话归属缺失，拒绝操作"},
+        )
+    if rec.user_id != auth.acting_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
