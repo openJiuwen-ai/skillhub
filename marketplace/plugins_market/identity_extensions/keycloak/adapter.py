@@ -12,6 +12,7 @@ import httpx
 import jwt
 from common.security.security_utils import SecurityUtils
 from plugins_market.core.config import settings
+from plugins_market.core.logging import get_logger
 
 from ..contracts import (
     AuthorizationStart,
@@ -20,6 +21,8 @@ from ..contracts import (
     validate_profile,
 )
 from .config import KeycloakConfig
+
+logger = get_logger(__name__)
 
 
 def _base64url(value: bytes) -> str:
@@ -34,6 +37,14 @@ class KeycloakAdapter:
         self._lock = asyncio.Lock()
         # Check secret availability at startup; never include its value in errors.
         self._secret()
+        if not self.config.ssl_verify:
+            logger.warning(
+                "Keycloak TLS certificate verification is disabled; "
+                "use a trusted CA and ssl_verify=true in production",
+                stage="provider_init",
+                provider_id=self.provider_id,
+                ssl_verify=False,
+            )
 
     def _secret(self) -> str:
         secret = SecurityUtils.get_decrypt_secret(
@@ -52,7 +63,9 @@ class KeycloakAdapter:
                 return cached[1]
             self.config.validate_url(url)
             async with httpx.AsyncClient(
-                timeout=self.config.timeout_seconds, follow_redirects=False
+                timeout=self.config.timeout_seconds,
+                follow_redirects=False,
+                verify=self.config.ssl_verify,
             ) as client:
                 response = await client.get(url, headers={"Accept": "application/json"})
                 response.raise_for_status()
@@ -135,7 +148,9 @@ class KeycloakAdapter:
     async def _userinfo(self, access_token: str) -> dict:
         metadata = await self._metadata()
         async with httpx.AsyncClient(
-            timeout=self.config.timeout_seconds, follow_redirects=False
+            timeout=self.config.timeout_seconds,
+            follow_redirects=False,
+            verify=self.config.ssl_verify,
         ) as client:
             response = await client.get(
                 metadata["userinfo_endpoint"],
@@ -245,7 +260,9 @@ class KeycloakAdapter:
             else:
                 data.update(client_id=self.config.client_id, client_secret=secret)
             async with httpx.AsyncClient(
-                timeout=self.config.timeout_seconds, follow_redirects=False
+                timeout=self.config.timeout_seconds,
+                follow_redirects=False,
+                verify=self.config.ssl_verify,
             ) as client:
                 response = await client.post(
                     metadata["token_endpoint"],
