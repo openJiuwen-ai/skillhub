@@ -75,7 +75,7 @@ def test_cache_operations_share_namespace_without_changing_values(monkeypatch, p
 
 
 @pytest.mark.parametrize("prefix", ["", "app:", "app::"])
-def test_oauth_getdel_fallback_pipeline_uses_same_namespace(monkeypatch, prefix):
+def test_oauth_getdel_fallback_lua_uses_same_namespace(monkeypatch, prefix):
     from plugins_market.core import oauth_session_store
 
     monkeypatch.setattr(settings, "redis_key_prefix", prefix)
@@ -84,16 +84,20 @@ def test_oauth_getdel_fallback_pipeline_uses_same_namespace(monkeypatch, prefix)
     monkeypatch.setattr(oauth_session_store, "_redis_init_attempted", False)
     client = MagicMock()
     monkeypatch.setattr("redis.Redis", MagicMock(return_value=client))
-    client.getdel.side_effect = RuntimeError("old Redis")
-    pipe = client.pipeline.return_value
-    pipe.execute.return_value = ["token", 1]
+    from redis.exceptions import ResponseError
+
+    client.getdel.side_effect = ResponseError("unknown command `GETDEL`")
+    client.eval.return_value = "token"
     store = oauth_session_store.get_oauth_str_store()
     store.set_ex("pending", "token", 60)
     assert store.get_del("pending") == "token"
     client.setex.assert_called_once_with(prefix + "pending", 60, "token")
     client.getdel.assert_called_once_with(prefix + "pending")
-    pipe.get.assert_called_once_with(prefix + "pending")
-    pipe.delete.assert_called_once_with(prefix + "pending")
+    client.eval.assert_called_once()
+    ev_args, ev_kwargs = client.eval.call_args
+    assert ev_args[1] == 1
+    assert ev_args[2] == prefix + "pending"
+    client.pipeline.assert_not_called()
 
 
 @pytest.mark.parametrize("prefix", ["", "app:", "app::"])
