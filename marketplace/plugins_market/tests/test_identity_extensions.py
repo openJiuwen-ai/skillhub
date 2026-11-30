@@ -945,9 +945,63 @@ def test_optional_login_prompt(oidc_app, prompt):
     assert params.get("prompt") == (["login"] if prompt else None)
 
 
-def test_keycloak_ssl_verify_is_isolated_between_channels(oidc_app):
+@pytest.mark.parametrize("options", [{}, {"ssl_verify": True}, {"ssl_verify": False}])
+def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
+    tmp_path, monkeypatch, healthy_identity_channel, options
+):
+    from plugins_market.identity_extensions.keycloak import adapter as adapter_module
+
+    log = Mock()
+    monkeypatch.setattr(adapter_module, "logger", log)
+    channel = {
+        **healthy_identity_channel,
+        "settings": {**healthy_identity_channel["settings"], **options},
+    }
+    _configure_isolation_channels(tmp_path, monkeypatch, {"healthy": channel})
+    for _ in range(3):
+        assert registry.get_registry().get("healthy") is not None
+        assert registry.get_runtime_registry().get("healthy") is not None
+    if options.get("ssl_verify", True):
+        log.warning.assert_not_called()
+    else:
+        log.warning.assert_called_once()
+        assert "certificate verification is disabled" in log.warning.call_args.args[0]
+        assert log.warning.call_args.kwargs == {
+            "stage": "provider_init", "provider_id": "healthy", "ssl_verify": False,
+        }
+        assert "test-client-secret" not in str(log.mock_calls)
+
+
+@pytest.mark.parametrize(
+    ("global_enabled", "channel_enabled"),
+    [(False, True), (True, False), (False, False)],
+)
+def test_disabled_keycloak_channel_has_no_tls_warning(
+    tmp_path, monkeypatch, healthy_identity_channel, global_enabled, channel_enabled
+):
+    from plugins_market.identity_extensions.keycloak import adapter as adapter_module
+
+    log = Mock()
+    monkeypatch.setattr(adapter_module, "logger", log)
+    monkeypatch.setattr(settings, "identity_extensions_enabled", global_enabled)
+    channel = {
+        **healthy_identity_channel,
+        "enabled": channel_enabled,
+        "settings": {**healthy_identity_channel["settings"], "ssl_verify": False},
+    }
+    _configure_isolation_channels(tmp_path, monkeypatch, {"healthy": channel})
+    assert registry.get_registry().public_providers() == []
+    assert registry.get_runtime_registry().public_providers() == []
+    log.warning.assert_not_called()
+
+
+def test_keycloak_ssl_verify_is_isolated_between_channels(oidc_app, monkeypatch):
     from pathlib import Path
 
+    from plugins_market.identity_extensions.keycloak import adapter as adapter_module
+
+    log = Mock()
+    monkeypatch.setattr(adapter_module, "logger", log)
     _, state, _ = oidc_app
     path = Path(settings.identity_extensions_config)
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -964,6 +1018,9 @@ def test_keycloak_ssl_verify_is_isolated_between_channels(oidc_app):
         assert all(verify is expected_verify for _, verify in state["tls_requests"])
 
     assert providers.get("keycloak").adapter.config.ssl_verify is False
+    log.warning.assert_called_once()
+    assert log.warning.call_args.kwargs["provider_id"] == "keycloak"
+    assert "access-token" not in str(log.mock_calls)
 
 
 def finish(client, login_state):
