@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from common.redis_client import RedisClient
 from common.redis_namespace import normalize_redis_key_prefix
 from plugins_market.core.config import Settings, settings
 from recommender.shared.config import load_config
+
+
+@pytest.fixture(autouse=True)
+def isolated_prefix_environment(monkeypatch):
+    monkeypatch.delenv("REDIS_KEY_PREFIX", raising=False)
+    monkeypatch.delenv("MARKET_REDIS_KEY_PREFIX", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -31,23 +38,90 @@ def test_namespace_normalization(value, expected):
     assert normalize_redis_key_prefix(value) == expected
 
 
-def test_settings_and_standalone_recommender_agree(monkeypatch):
-    monkeypatch.delenv("REDIS_KEY_PREFIX", raising=False)
+@pytest.mark.parametrize("env_name", ["REDIS_KEY_PREFIX", "MARKET_REDIS_KEY_PREFIX"])
+def test_settings_and_standalone_recommender_agree(monkeypatch, env_name):
     assert Settings(_env_file=None).redis_key_prefix == ""
     assert load_config().redis.key_prefix == ""
-    monkeypatch.setenv("REDIS_KEY_PREFIX", " app:prod ")
+    monkeypatch.setenv(env_name, " app:prod ")
     assert Settings(_env_file=None).redis_key_prefix == "app:prod:"
     assert load_config().redis.key_prefix == "app:prod:"
 
 
-def test_bootstrap_propagates_normalized_prefix_including_empty(monkeypatch):
+@pytest.mark.parametrize(
+    "bare,market,expected",
+    [
+        (" app:prod ", None, "app:prod:"),
+        (None, " app:prod ", "app:prod:"),
+        ("stale:", "app:", "app:"),
+        ("stale:", "", ""),
+        ("stale:", "  ", ""),
+        (None, "app::", "app::"),
+    ],
+)
+def test_bootstrap_propagates_normalized_prefix_including_empty(
+    monkeypatch, bare, market, expected
+):
     from plugins_market.recommender.bootstrap import apply_recommender_settings_to_env
 
-    monkeypatch.setenv("REDIS_KEY_PREFIX", "stale:")
-    for prefix in ("app:", ""):
-        monkeypatch.setattr(settings, "redis_key_prefix", prefix)
+    for name, value in (("REDIS_KEY_PREFIX", bare), ("MARKET_REDIS_KEY_PREFIX", market)):
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    configured = Settings(_env_file=None).redis_key_prefix
+    assert configured == expected
+    monkeypatch.setattr(settings, "redis_key_prefix", configured)
+    stale = {"REDIS_KEY_PREFIX": "stale:", "MARKET_REDIS_KEY_PREFIX": "other:"}
+    with patch.dict("os.environ", stale):
         apply_recommender_settings_to_env()
-        assert load_config().redis.key_prefix == prefix
+        assert os.environ["REDIS_KEY_PREFIX"] == expected
+        assert os.environ["MARKET_REDIS_KEY_PREFIX"] == expected
+        assert load_config().redis.key_prefix == expected
+
+
+@pytest.mark.parametrize(
+    "bare,market,expected",
+    [
+        (None, None, ""),
+        (" app:bare ", None, "app:bare:"),
+        (None, " app:market ", "app:market:"),
+        ("app:bare", "app:market", "app:market:"),
+        ("app:bare", "", ""),
+        ("app:bare", "  ", ""),
+    ],
+)
+def test_backend_prefix_aliases_follow_username_precedence(
+    monkeypatch, bare, market, expected
+):
+    for name, value in (("REDIS_KEY_PREFIX", bare), ("MARKET_REDIS_KEY_PREFIX", market)):
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    assert Settings(_env_file=None).redis_key_prefix == expected
+
+
+@pytest.mark.parametrize(
+    "bare,market,expected",
+    [
+        (None, None, ""),
+        ("app:bare", None, "app:bare"),
+        (None, " app:market ", "app:market"),
+        (" app:bare ", "app:market", "app:bare"),
+        ("", "app:market", "app:market"),
+        ("  ", "app:market", "app:market"),
+        ("app:bare", "", "app:bare"),
+        ("", "  ", ""),
+    ],
+)
+def test_recommender_prefix_aliases_follow_username_precedence(
+    monkeypatch, bare, market, expected
+):
+    for suffix in ("KEY_PREFIX", "USERNAME"):
+        aliases = ((f"REDIS_{suffix}", bare), (f"MARKET_REDIS_{suffix}", market))
+        for name, value in aliases:
+            monkeypatch.delenv(name, raising=False)
+            if value is not None:
+                monkeypatch.setenv(name, value)
+    config = load_config()
+    assert config.redis.username == expected
+    assert config.redis.key_prefix == normalize_redis_key_prefix(expected)
 
 
 @pytest.mark.parametrize("prefix", ["", "app:"])
@@ -453,16 +527,16 @@ def test_tag_refresh_locks_use_namespace_on_acquire_and_release(
     client.delete.assert_called_once_with(expected)
 
 
+@pytest.mark.parametrize("env_name", ["REDIS_KEY_PREFIX", "MARKET_REDIS_KEY_PREFIX"])
 @pytest.mark.parametrize("value", [None, "", "  ", "app", "app:", "app::"])
-def test_config_sources_normalize_identically(monkeypatch, tmp_path, value):
-    monkeypatch.delenv("REDIS_KEY_PREFIX", raising=False)
+def test_config_sources_normalize_identically(monkeypatch, tmp_path, value, env_name):
     env_file = tmp_path / "marketplace.env"
     env_file.write_text(
-        "" if value is None else f'REDIS_KEY_PREFIX="{value}"\n', encoding="utf-8"
+        "" if value is None else f'{env_name}="{value}"\n', encoding="utf-8"
     )
     expected = normalize_redis_key_prefix(value)
     assert Settings(_env_file=env_file).redis_key_prefix == expected
     if value is not None:
-        monkeypatch.setenv("REDIS_KEY_PREFIX", value)
+        monkeypatch.setenv(env_name, value)
     assert Settings(_env_file=None).redis_key_prefix == expected
     assert load_config().redis.key_prefix == expected

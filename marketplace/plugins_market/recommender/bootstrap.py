@@ -15,7 +15,9 @@ def apply_recommender_settings_to_env() -> None:
     Only fills missing connection env keys so explicit process env still wins.
     The namespace always follows Settings, including an explicitly empty prefix.
     """
+    # Keep both aliases aligned, including empty prefixes that clear stale values.
     os.environ["REDIS_KEY_PREFIX"] = settings.redis_key_prefix
+    os.environ["MARKET_REDIS_KEY_PREFIX"] = settings.redis_key_prefix
     pairs = {
         "MILVUS_HOST": settings.milvus_host,
         "MILVUS_PORT": str(settings.milvus_port),

@@ -7,7 +7,6 @@ import pkgutil
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 import plugins_market.identity_extensions as extension_packages
@@ -183,16 +182,19 @@ def get_registry() -> IdentityRegistry:
 @lru_cache(maxsize=1)
 def _load_registry() -> IdentityRegistry:
     """Cache one initialization shared by strict validation and runtime lookup."""
-    config_path = settings.identity_extensions_config.strip()
-    if not config_path:
+    content = settings.identity_extensions_config_yaml
+    if not content.strip():
+        logger.warning(
+            "Identity extensions enabled without configuration; extension login disabled",
+            stage="registry_init",
+            config_source="environment",
+        )
         return _EMPTY_REGISTRY
-    path = Path(config_path).expanduser()
-    with path.open(encoding="utf-8") as stream:
-        loader = _UniqueLoader(stream)
-        try:
-            config = loader.get_single_data()
-        finally:
-            loader.dispose()
+    loader = _UniqueLoader(content)
+    try:
+        config = loader.get_single_data()
+    finally:
+        loader.dispose()
     return IdentityRegistry(config, strict=False)
 
 
@@ -205,7 +207,7 @@ def get_runtime_registry() -> IdentityRegistry:
 
 @lru_cache(maxsize=1)
 def _load_runtime_registry() -> IdentityRegistry:
-    """Keep healthy channels; only file-level failures disable all extensions."""
+    """Keep healthy channels; only configuration-level failures disable all extensions."""
     try:
         return _load_registry()
     except Exception as exc:  # noqa: BLE001 -- isolate optional configuration/discovery failures
@@ -213,6 +215,7 @@ def _load_runtime_registry() -> IdentityRegistry:
         logger.error(
             "Identity extensions could not initialize; extension login disabled; built-in OAuth unchanged",
             stage="registry_init",
+            config_source="environment",
             error_type=type(exc).__name__,
         )
         return _EMPTY_REGISTRY

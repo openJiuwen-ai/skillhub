@@ -34,6 +34,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: marketplace-env
+            - configMapRef:
+                name: skillhub-identity-extensions
+                optional: true
             - secretRef:
                 name: skillhub-secrets
           startupProbe:
