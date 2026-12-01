@@ -47,8 +47,9 @@
 
 ### 创建身份扩展配置
 
-将仓库的 `config/identity-extensions/identity-extensions-configmap.example.yaml` 复制到服务器的部署配置目录，命名为 `identity-extensions.yaml`。将示例地址和客户端 ID 替换为第 1、2 节确定的值。这是唯一维护的原始插件配置，顶层为 `providers`，不是可直接导入的 ConfigMap 资源；默认 `providers.keycloak.enabled: false`、`settings.ssl_verify: true`。若部署已有扩展渠道，在现有 YAML 的 `providers` 中追加此项，保留原有渠道。配置完成且准备启用时，将部署副本中的 `enabled` 改为 `true`。 [配置模板](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)
+复制[唯一插件 ConfigMap 模板](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)到服务器受控部署目录，命名为 `identity-extensions-configmap.yaml`。这是可直接应用的完整 ConfigMap 清单，名称为 `skillhub-identity-extensions`；插件正文位于 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML`，正文顶层为 `providers`。修改其中的实际地址和客户端 ID，已有渠道合并到正文中。渠道默认 `enabled: false`、`ssl_verify: true`，准备启用时再把渠道开关改为 `true`。
 
+后端只读取环境变量中的插件 YAML 正文。不要把整个 ConfigMap 清单或文件路径当作正文。新环境按下文创建独立 ConfigMap 并注入后端；CA 文件按需挂载。
 
 - 示例默认 `enabled: false`；改为 `enabled: true` 开启当前渠道，还须打开后端的框架总开关 `MARKET_IDENTITY_EXTENSIONS_ENABLED`，渠道才会生效。总开关默认 `false`，关闭时所有扩展渠道均不可用。需要独立控制该渠道时，可用 `enabled_env: KEYCLOAK_LOGIN_ENABLED` 替换此行，并同时将总开关与 `KEYCLOAK_LOGIN_ENABLED` 设为 `true`。原来的 `enabled_env: MARKET_IDENTITY_EXTENSIONS_ENABLED` 写法继续兼容。
 - `display_name` 是登录页的按钮文字。`keycloak` 是 Skillhub 渠道 ID。更改渠道 ID 时，同步更新两边回调地址中的对应路径段。
@@ -61,10 +62,9 @@
 
 ### 配置后端环境变量
 
-将这些值写入现有的后端部署配置。容器场景使用容器内可读的绝对路径。
+将以下公共环境变量写入现有后端部署配置。Kubernetes/OpenShift 的插件正文另由独立 ConfigMap 注入，不在普通 ConfigMap 中重复定义；直接运行和 Docker Compose 的正文注入方式见下文。
 
 ```dotenv
-MARKET_IDENTITY_EXTENSIONS_CONFIG=/app/config/identity-extensions.yaml
 MARKET_IDENTITY_EXTENSIONS_ENABLED=true
 MARKET_OAUTH_FRONTEND_ORIGIN=https://hub.example.com
 MARKET_REVIEW_ADMIN_USERNAMES=reviewer01
@@ -78,75 +78,60 @@ MARKET_REVIEW_ADMIN_USERNAMES=reviewer01
 
 ### 应用服务器配置
 
-确认已部署的 Skillhub 前端和后端均包含身份扩展功能。后端有多个副本时，各副本使用同一个 Redis 保存 OAuth 登录状态。
+确认已部署前后端包含扩展功能，后端镜像支持新的 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 入口。多副本或多进程使用共享 Redis 保存 OAuth 临时状态。
 
-**服务器使用 Docker Compose。** 在现有后端服务配置中设置上述环境变量，将服务器上的 `identity-extensions.yaml` 只读挂载到配置指定的容器路径，并通过现有的密钥管理机制注入 `SKILLHUB_ENTERPRISE_SECRET`。用服务器现有的 Compose 编排及其覆盖文件重建后端容器，使环境变量和挂载生效。
+**直接运行或 Docker Compose。** 复用模板 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 的完整正文，通过服务管理器或 Compose `environment` 注入同名变量。Client Secret 沿用现有密钥机制。插件 YAML 不再挂载到容器；Compose 须重建后端容器才能应用新环境变量。抽取正文和完整合并示例见[通用指南第 6 节](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#6-按部署方式注入配置与提供-ca-文件>)。
 
-**Kubernetes 或 OpenShift。** 在后端引用的 ConfigMap 的 `data` 下更新这四个环境变量，值须写成字符串，例如 `MARKET_IDENTITY_EXTENSIONS_ENABLED: "true"`。仓库的 Kubernetes 清单使用 `marketplace-env`，OpenShift 清单使用 `skillhub-backend-config`。两份模板默认都将此开关设为 `"false"`。 [Kubernetes ConfigMap](../../../docker/k8s/marketplace-config.yaml) · [OpenShift ConfigMap](../../../docker/openshift/manifests/marketplace-configmap.yaml)
-
-OpenShift 保持 `ssl_verify: true` 时，建议直接按[通用 HTTPS 配置与挂载指南](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)创建可选配置、合并挂载并检查新 Pod。该流程复用后端实际引用的业务 Secret；已有部署可能使用 `marketplace-env`、`skillhub-secrets` 等名称，以 Deployment 的 `envFrom` 为准。下文独立的 `skillhub-keycloak` Secret 是通用 Kubernetes 的另一种注入示例，不需要为 OpenShift 重复创建。
-
-在现有 ConfigMap 的 `data` 下合并以下内容，并保留其他已有项。保存文件后，通过部署平台或 `kubectl apply -f <配置文件>` 应用。
+**Kubernetes / OpenShift。** 后端普通 ConfigMap（仓库 K8s 为 `marketplace-env`，OpenShift 为 `skillhub-backend-config`）只合并公共项，保留其他值；模板总开关默认关闭，准备启用时改为 `"true"`：
 
 ```yaml
 data:
-  MARKET_IDENTITY_EXTENSIONS_CONFIG: "/app/config/identity-extensions.yaml"
   MARKET_IDENTITY_EXTENSIONS_ENABLED: "true"
   MARKET_OAUTH_FRONTEND_ORIGIN: "https://hub.example.com"
   MARKET_REVIEW_ADMIN_USERNAMES: "reviewer01"
 ```
 
-在 Skillhub 所在命名空间创建用于挂载 YAML 的 ConfigMap。下面用命名空间 `skillhub` 示意，首次创建时在保存 `identity-extensions.yaml` 的配置目录执行。已有同名对象时，用部署平台更新它的 `identity-extensions.yaml` 键。从仓库保留的模板文件直接生成、使用 `oc` 或通过控制台创建时，按[通用指南第 4.1 节](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#41-创建身份配置-configmap>)操作；保持数据键显式为 `identity-extensions.yaml`。
+在实际后端所在命名空间应用填写后的独立插件 ConfigMap。以下命名空间 `skillhub` 仅示意，仓库 K8s 默认是 `skillhub-system`：
 
-```shell
-kubectl -n skillhub create configmap skillhub-identity-extensions --from-file=identity-extensions.yaml=./identity-extensions.yaml
+```sh
+kubectl -n skillhub apply -f ./identity-extensions-configmap.yaml
 ```
 
-使用独立 Secret 的 Kubernetes 部署，可以通过集群控制台或已有的密钥管理流程创建 `skillhub-keycloak` Secret，添加键 `SKILLHUB_ENTERPRISE_SECRET`，将客户端密钥作为值。再把下面的环境变量与文件挂载合并到现有后端 Deployment。
+OpenShift 可用 `oc`，或在 **Workloads → ConfigMaps → Create ConfigMap → YAML view** 导入完整清单。Form view 的 Key 为 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML`，Value 为以 `providers:` 开头的正文；详情见[通用指南第 4.1 节](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#41-创建身份配置-configmap>)。
 
-ConfigMap、Secret 和后端 Deployment 应在同一个命名空间。本文所有命令的 `skillhub`、Deployment 名称和后端容器名称都按实际部署替换。集群控制台创建 Secret 时选择文本输入客户端密钥，确认键名为 `SKILLHUB_ENTERPRISE_SECRET`。
+把 Client Secret 追加到后端实际引用的业务 Secret，键名为 `SKILLHUB_ENTERPRISE_SECRET`，保留其他凭据。不必重复新建 Secret。随后在现有后端容器的 `envFrom` 中追加：
 
 ```yaml
-# 后端 Deployment 的 spec.template.spec 下
-volumes:
-  - name: identity-extensions
-    configMap:
+# 合并到实际后端容器，保留原来的普通 ConfigMap 和 Secret 引用。
+envFrom:
+  - configMapRef:
       name: skillhub-identity-extensions
-
-# 现有后端 container 下
-env:
-  - name: SKILLHUB_ENTERPRISE_SECRET
-    valueFrom:
-      secretKeyRef:
-        name: skillhub-keycloak
-        key: SKILLHUB_ENTERPRISE_SECRET
-volumeMounts:
-  - name: identity-extensions
-    mountPath: /app/config/identity-extensions.yaml
-    subPath: identity-extensions.yaml
-    readOnly: true
+      optional: true
 ```
 
-`volumes` 属于 Pod 模板，`env` 和 `volumeMounts` 属于后端容器。后端通过 `envFrom` 读取上述环境变量 ConfigMap。应用修改后的 Deployment，确认后端完成滚动更新。仅更新 ConfigMap 中的开关或配置文件时，执行 `kubectl -n skillhub rollout restart deployment/skillhub-backend` 让新 Pod 读取最新配置。 [Kubernetes 后端部署模板](../../../docker/k8s/marketplace-deploy.yaml) · [OpenShift 部署说明](../../../docker/openshift/DEPLOYMENT.md)
+仓库 K8s/OpenShift Deployment 已包含上述引用。`optional: true` 允许默认关闭扩展时不创建该 ConfigMap；打开总开关但缺少正文时扩展不可用并记录告警。不要在普通 ConfigMap、Secret 或容器 `env` 再设置同名正文变量。无需插件配置 volume/volumeMount。
 
-合并时向现有 `env`、`volumeMounts` 和 `volumes` 列表追加项目。确认包含适配器的镜像已部署到后端，且配置文件在容器内可读。
+修改插件 ConfigMap、Secret 或公共环境变量后，更新全部后端副本；环境变量和注册表不会热更新：
 
-```shell
+```sh
+kubectl -n skillhub rollout restart deployment/skillhub-backend
 kubectl -n skillhub rollout status deployment/skillhub-backend
 ```
 
+部署模板及命名以实际为准：[K8s](../../../docker/k8s/marketplace-deploy.yaml)、[OpenShift](../../../docker/openshift/DEPLOYMENT.md)。
+
 ### 启用 HTTPS 证书校验（通用）
 
-证书信任配置适用于直接运行、Docker Compose、Kubernetes 和 OpenShift；下面列出 Kubernetes/OpenShift 步骤，其他部署方式见[通用指南第 6 节](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#6-按部署方式提供文件>)。仓库提供[身份配置](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)、[证书包结构](../../../config/identity-extensions/ca-bundle-configmap.example.yaml)和[挂载补丁](../../../config/identity-extensions/marketplace-deployment-tls.patch.example.yaml)。这些示例不属于默认部署集合，渠道默认关闭；挂载补丁不是完整 Deployment，不能直接导入覆盖。
+证书信任配置适用于直接运行、Docker Compose、Kubernetes 和 OpenShift；下面列出 Kubernetes/OpenShift 步骤，其他部署方式见[通用指南第 6 节](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#6-按部署方式注入配置与提供-ca-文件>)。仓库提供[身份配置](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)、[证书包结构](../../../config/identity-extensions/ca-bundle-configmap.example.yaml)和[挂载补丁](../../../config/identity-extensions/marketplace-deployment-tls.patch.example.yaml)。这些示例不属于默认部署集合，渠道默认关闭；挂载补丁不是完整 Deployment，不能直接导入覆盖。
 
 1. 确认 Keycloak 服务就绪且 Discovery 返回 JSON，配置客户端和用户。公共配置与本文统一使用渠道 `keycloak`，保持所选渠道与两边回调地址一致；已有部署无需因示例统一而更名。
 2. 如果 Keycloak 使用后端已经信任的公共 CA，保持 `ssl_verify: true`，无需自定义 CA 包。内部 CA 场景从管理员或 Route 的 CA 证书字段获取正确根 CA，合并公共 CA 后创建 `skillhub-ca-bundle`，数据键为 `ca-bundle.pem`。
-3. 创建插件 ConfigMap，把 Client Secret 追加到后端实际引用的 Secret；显式打开总开关和渠道开关，更新前端地址、审核员名单和配置文件路径。内部 CA 场景另设 `SSL_CERT_FILE=/app/certs/ca-bundle.pem`。
-4. 合并两个只读文件挂载，保留原有 Deployment 配置；公共 CA 路线省略证书卷。设置路径不会自动创建文件，文件需要通过实际卷挂载提供。
+3. 创建插件 ConfigMap，把 Client Secret 追加到后端实际引用的 Secret；显式打开总开关和渠道开关，更新前端地址和审核员名单，通过 `envFrom` 注入插件正文。内部 CA 场景另设 `SSL_CERT_FILE=/app/certs/ca-bundle.pem`。
+4. 内部 CA 路线仅合并证书只读挂载，保留原有 Deployment 配置；公共 CA 路线无需该卷。插件正文通过环境变量提供，不挂载 YAML 文件。仅设置 `SSL_CERT_FILE` 不会创建证书文件。
 5. 查看 Conditions、Events 和新 ReplicaSet；配额满时先释放经确认不再需要的历史版本名额或联系管理员。旧 Pod 可继续健康响应，但没有新挂载；必须等所有副本切换到新 ReplicaSet。
-6. 在每个新 Pod 的 `backend` 容器检查文件存在、可读，并显式开启 HTTPS 校验访问 Discovery/JWKS；随后按第 4～6 节验证登录、上传 Skill 和审核。多副本先确认 OAuth 使用共享 Redis。
+6. 在每个新 Pod 的实际后端容器检查插件环境变量及可选 CA 文件存在、可读，并显式开启 HTTPS 校验访问 Discovery/JWKS；随后按第 4～6 节验证登录、上传 Skill 和审核。多副本先确认 OAuth 使用共享 Redis。
 
-详细的控制台点击位置、证书合并、验证命令、配额处理和证书更新步骤集中维护在 [Keycloak HTTPS 证书配置与挂载](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)。环境变量通过 ConfigMap 注入、文件通过 `subPath` 挂载时，修改后均须滚动更新全部后端副本。
+详细的控制台点击位置、证书合并、验证命令、配额处理和证书更新步骤集中维护在 [Keycloak HTTPS 证书配置与挂载](<../3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)。插件环境变量通过 ConfigMap 注入、CA 文件通过 `subPath` 挂载时，修改后均须滚动更新全部后端副本。
 
 ## 4. 使用 Keycloak 登录 Skillhub
 
@@ -154,9 +139,9 @@ kubectl -n skillhub rollout status deployment/skillhub-backend
 
 1. 从后端 Pod 的终端访问 `https://sso.example.com/realms/company/.well-known/openid-configuration`，确认返回的 `issuer` 与 YAML 中去掉尾部斜杠后的值完全一致，且后端可访问响应中的 Token、UserInfo 和 JWKS 地址。
 2. 在浏览器打开 `https://hub.example.com/api/v1/site/config`，确认 `identity_extensions` 中包含 `id: keycloak`、`adapter: keycloak` 和 `display_name: 企业账号登录`。
-3. 如果渠道为空，检查后端 Pod 日志、ConfigMap 的开关和文件路径、Secret 的键名以及实际挂载。修正后滚动更新后端。
+3. 如果渠道为空，检查后端 Pod 日志、总开关和渠道开关、独立 ConfigMap 的 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 正文、后端容器的 `envFrom` 引用及 Secret 键名。修正后滚动更新后端。
 
-配置多个扩展渠道时，一个渠道初始化失败只会隐藏和禁用该渠道，其他正常渠道继续可用。同一 Keycloak 适配器下的渠道分别校验配置和 Secret。若只有某个渠道缺失，查后端 `stage=provider_init` 日志中的 `provider_id`、配置项序号 `entry_index` 和 `error_type`；若整份 YAML 无法读取、语法或顶层结构错误、存在重复键等，则所有扩展渠道关闭，查 `stage=registry_init`。日志不输出原始异常或密钥值。修复后滚动更新全部后端副本，初始化失败不会在每次登录时自动重试。
+配置多个扩展渠道时，一个渠道初始化失败只会隐藏和禁用该渠道，其他正常渠道继续可用。同一 Keycloak 适配器下的渠道分别校验配置和 Secret。若只有某个渠道缺失，查后端 `stage=provider_init` 日志中的 `provider_id`、配置项序号 `entry_index` 和 `error_type`；若正文未注入、为空，或 YAML 存在语法、顶层结构、重复键等错误，则不加载扩展渠道，查 `stage=registry_init`、`config_source=environment`。日志不输出原始异常或密钥值。修复后滚动更新全部后端副本，初始化失败不会在每次登录时自动重试。
 
 打开服务器上的 Skillhub，点击 **登录 → 企业账号登录**。浏览器跳转到 Keycloak 后，使用发布者账号登录，例如 `publisher01`。返回 Skillhub 后，在个人中心查看当前账号。
 
@@ -184,7 +169,7 @@ kubectl -n skillhub rollout status deployment/skillhub-backend
 
 | 现象 | 按顺序检查 |
 |---|---|
-| 登录页没有 **企业账号登录** | 查 `/api/v1/site/config` 的 `identity_extensions`。为空时先确认总开关 `MARKET_IDENTITY_EXTENSIONS_ENABLED=true`，再检查渠道的 `enabled` 或 `enabled_env`、配置挂载、密钥注入和启动日志，并确认所有后端副本已重启。接口已有渠道时，确认浏览器加载的是包含扩展入口的前端构建。 |
+| 登录页没有 **企业账号登录** | 查 `/api/v1/site/config` 的 `identity_extensions`。为空时先确认总开关 `MARKET_IDENTITY_EXTENSIONS_ENABLED=true`，再检查渠道的 `enabled` 或 `enabled_env`、正文环境变量及其 `envFrom` 注入、密钥注入和启动日志，并确认所有后端副本已重启。接口已有渠道时，确认浏览器加载的是包含扩展入口的前端构建，必要时强制刷新页面。 |
 | 其他第三方渠道正常，只有企业渠道缺失 | 查 `stage=provider_init`、`provider_id=keycloak` 的初始化日志，核对该渠道字段、适配器目录、Secret 注入及异步接口。修正后重启全部后端副本。正常渠道无需删除或重新配置。 |
 | Keycloak 报 `Invalid parameter: redirect_uri` | 逐字符对照客户端的 **Valid redirect URIs** 和 YAML 的 `redirect_uri`，包括 HTTPS、端口、渠道 ID、路径和末尾斜杠。 |
 | 发起登录返回 `502`，Pod 内访问 Discovery 报 `CERTIFICATE_VERIFY_FAILED` | 默认 `ssl_verify: true` 会校验证书。优先修复 Keycloak 证书链或挂载可信 CA 证书包并设置 `SSL_CERT_FILE`；明确接受未验证的身份服务时，在该渠道 `settings` 下设置 `ssl_verify: false` 并滚动重启全部后端副本。`allow_insecure_http` 和对象存储的证书开关不能替代此设置。 |
