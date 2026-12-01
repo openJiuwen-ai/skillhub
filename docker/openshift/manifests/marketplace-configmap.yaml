@@ -29,7 +29,8 @@ data:
   # MARKET_OAUTH_FRONTEND_ORIGIN: "https://HOST" # /hub 构建改为 https://HOST/hub。
   # 第三方账号扩展总开关：false 时禁用所有扩展渠道，渠道 YAML 开关不能覆盖。
   MARKET_IDENTITY_EXTENSIONS_ENABLED: "false"  # 配齐 YAML 和密钥后改 true，滚动更新全部后端副本。
-  MARKET_IDENTITY_EXTENSIONS_CONFIG: ""   # 填写 YAML 在后端容器内的绝对路径。
+  # 插件正文由独立 skillhub-identity-extensions ConfigMap 通过 envFrom 注入。
+  # 本 ConfigMap 不重复设置 MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML。
   MARKET_REVIEW_ADMIN_USERNAMES: "REPLACE_WITH_REVIEWER_GITCODE_LOGIN" # 与已启用渠道的审核员 login 精确匹配。
   # 启用 Keycloak 的步骤及可选挂载见 docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md（仓库根目录下）；总开关默认保持 false。
   # 仅在已挂载包含公共 CA 和企业根 CA 的证书包后启用；路径必须与 mountPath 一致。
@@ -92,7 +93,7 @@ data:
   # MARKET_REDIS_HOST: "REPLACE_WITH_REDIS_HOST"
   # MARKET_REDIS_PORT: "6379"
   # MARKET_REDIS_DB: "0"
-  # REDIS_KEY_PREFIX: ""                 # 应用命名空间，如 skillhub:prod；末尾冒号自动补齐。
+  # MARKET_REDIS_KEY_PREFIX: ""          # 应用命名空间，如 skillhub:prod；末尾冒号自动补齐。
   # MARKET_REDIS_USERNAME: "REPLACE_WITH_REDIS_USER" # Redis ACL 用户，密码放 Secret。
   # MARKET_CACHE_BACKEND: "redis"        # 缓存后端类型。
   # MARKET_REDIS_SSL: "false"            # 按 Redis 端 TLS 配置设置。

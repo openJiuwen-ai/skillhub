@@ -11,7 +11,7 @@
 | `nginx/` | 新前端镜像专用的非 root Nginx 配置与入口脚本 |
 | `manifests/marketplace-*.yaml` | Marketplace（Backend）的 Secret、ConfigMap、Deployment、内部 Service；ConfigMap/Secret 按功能列出可选配置，只有取消注释后才生效 |
 | `manifests/frontend-*.yaml` | Frontend 的 Deployment、内部 Service、HTTPS Route |
-| [公共身份配置示例](../../config/identity-extensions/) | 唯一原始插件配置、内部 CA 证书包和挂载补丁；原始配置需通过 `--from-file` 生成 ConfigMap，不能作为资源直接导入；不属于默认七份清单 |
+| [公共身份配置示例](../../config/identity-extensions/) | 独立插件 ConfigMap、内部 CA 证书包和证书挂载补丁；填写后直接应用插件清单，通过 `envFrom` 注入正文，不挂载插件 YAML；不属于默认七份清单 |
 | [Keycloak HTTPS 证书配置与挂载](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>) | 通用证书配置及挂载指南，包含 OpenShift 控制台操作 |
 | `DEPLOYMENT.md` | 从构建、推送镜像到 OCP 页面安装、验收和回退的完整基础市场指导 |
 

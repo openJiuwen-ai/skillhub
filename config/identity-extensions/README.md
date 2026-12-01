@@ -1,24 +1,32 @@
 # 第三方账号配置与证书挂载示例
 
-本目录集中提供第三方账号插件的可选配置和证书挂载示例，当前以 Keycloak 为例。只维护一份原始插件配置，统一使用渠道 ID `keycloak` 和适配器 `keycloak`。示例不自动加载，不属于 Kubernetes 或 OpenShift 的默认部署集合。
+本目录集中提供第三方账号插件的配置和可选证书挂载示例，当前以 Keycloak 为例。插件加载器只读取环境变量 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 中的 YAML 正文，不再读取插件配置文件。GitCode、GitHub、AgentOS 的认证、发布和审核实现不变。
 
 | 文件 | 用途 |
 | --- | --- |
-| [identity-extensions-configmap.example.yaml](identity-extensions-configmap.example.yaml) | 唯一的原始插件 YAML，顶层为 `providers`；渠道默认 `enabled: false`，`ssl_verify: true` |
-| [ca-bundle-configmap.example.yaml](ca-bundle-configmap.example.yaml) | 可信 CA 包的 ConfigMap 结构，必须用实际的公共及企业 CA PEM 内容替换占位值 |
-| [marketplace-deployment-tls.patch.example.yaml](marketplace-deployment-tls.patch.example.yaml) | 向现有后端 Deployment 合并两个只读文件挂载的战略合并补丁 |
+| [identity-extensions-configmap.example.yaml](identity-extensions-configmap.example.yaml) | 唯一的插件配置模板，现在是可直接应用的独立 ConfigMap；`data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 的正文顶层为 `providers`；渠道默认 `enabled: false`、`ssl_verify: true` |
+| [ca-bundle-configmap.example.yaml](ca-bundle-configmap.example.yaml) | 可信 CA 包结构，必须用实际公共及企业 CA PEM 内容替换占位值 |
+| [marketplace-deployment-tls.patch.example.yaml](marketplace-deployment-tls.patch.example.yaml) | 仅追加 CA 只读挂载的战略合并补丁；不是完整 Deployment |
 
-保留文件名 `identity-extensions-configmap.example.yaml`，但其内容不是 Kubernetes ConfigMap 资源，不含 `apiVersion`、`kind` 或 `data`。不要对这个原始文件执行 `kubectl apply -f`、`oc apply -f`，也不要直接导入控制台的 YAML 资源视图。
+完整步骤见[Keycloak HTTPS 证书配置与挂载](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)和[登录与发布审核指南](<../../docs/zh/4. 用户指南/Keycloak 登录与 Skill 发布审核.md>)。
 
-完整配置、CA 合并、各部署方式挂载及验证步骤见[Keycloak HTTPS 证书配置与挂载](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)；登录、Skill 发布和审核步骤见[用户指南](<../../docs/zh/4. 用户指南/Keycloak 登录与 Skill 发布审核.md>)。
+## Kubernetes / OpenShift
 
-- **Kubernetes / OpenShift**：从该原始文件创建 ConfigMap，固定数据键为 `identity-extensions.yaml`。从仓库根目录执行的首次创建示例为 `kubectl -n skillhub create configmap skillhub-identity-extensions --from-file=identity-extensions.yaml=./config/identity-extensions/identity-extensions-configmap.example.yaml`；命名空间按实际替换，OpenShift 可用 `oc` 替换 `kubectl`。创建/更新命令及控制台表单步骤见[通用指南第 4.1 节](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#41-创建身份配置-configmap>)。生成的 ConfigMap 供部署使用，不作为第二份源码模板维护。
-- **挂载补丁**：按实际 Deployment 和后端容器名修改。示例使用容器名 `backend`，仓库 Kubernetes 模板使用 `marketplace`。补丁不是完整 Deployment，不能直接作为完整资源应用或覆盖现有配置；不要批量应用未经填写的示例。
-- **Docker Compose / 直接运行**：直接复制唯一原始文件到受控部署目录，可命名为 `identity-extensions.yaml`，按通用指南提供文件及可选 CA 包，使 `MARKET_IDENTITY_EXTENSIONS_CONFIG` 指向后端实际可读的原始配置路径。无需抽取嵌套字段或创建 ConfigMap。
-- **默认开关**：本目录渠道示例保持关闭。只有显式打开 `MARKET_IDENTITY_EXTENSIONS_ENABLED` 和所选渠道的 `enabled`，并提供有效文件与凭据后才启用；迁移示例位置不会打开登录渠道。
-- **渠道名称**：示例的 `providers.keycloak`、回调 `/api/v1/auth/oauth/keycloak/callback` 和身份查询中的渠道 ID 必须一致。`adapter: keycloak` 继续选择 Keycloak 适配器目录。已有部署可保留原渠道 ID，无需因为示例统一而更名。
-- **证书与凭据**：后端已信任 Keycloak 的 CA 时无需额外 CA 包；企业内部 CA 场景合并所需公共 CA 和企业根 CA。`SSL_CERT_FILE` 指向实际可读的 CA 包，并会影响进程中使用默认环境设置的 HTTPX 客户端。Client Secret 通过现有密钥管理机制注入，不写入插件文件或 CA ConfigMap。
+1. 复制插件 ConfigMap 模板到受控部署目录，修改 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 内的实际地址和客户端信息。已有渠道合并到正文的 `providers`，不要覆盖。
+2. 在后端所在命名空间应用这份 ConfigMap 清单，例如 `kubectl -n skillhub apply -f <填写后的配置清单>`；OpenShift 可用 `oc` 替换 `kubectl`，也可在控制台导入完整清单。不再使用 `create configmap --from-file` 包装此模板。
+3. 后端容器通过 `envFrom.configMapRef` 引用独立的 `skillhub-identity-extensions`。仓库 K8s/OpenShift Deployment 已配置 `optional: true`，未启用扩展的部署无需创建它。总开关开启但未注入正文时，扩展不可用并记录初始化告警。
+4. 后端普通 ConfigMap 仅维护 `MARKET_IDENTITY_EXTENSIONS_ENABLED` 总开关，不要重复设置正文变量。示例总开关和渠道均默认关闭，启用时须显式打开两者。
+5. Client Secret 通过现有业务 Secret 注入。内部 CA 场景另行提供 CA 包，应用证书挂载补丁并设置 `SSL_CERT_FILE`；无需插件 YAML 卷。
+6. 每次更新环境变量 ConfigMap 或 Secret 后，滚动重启全部后端副本。容器环境变量及进程内注册表不会自动更新。
 
-`client_secret_env: SKILLHUB_ENTERPRISE_SECRET` 是凭据变量名，与渠道 ID 独立，保留原名称以兼容已有 Secret 注入。若需自定义名称，同时修改 `client_secret_env` 和部署中的 Secret/环境变量键即可，不需要修改认证代码。
+所有资源须在同一命名空间/Project。模板没有固定 namespace；仓库 K8s 默认使用 `skillhub-system`，命令中的 `skillhub` 仅示意。保留 Deployment 中其他 `envFrom`、`env`、镜像、启动参数、探针和卷。不要在后端 `env` 中再写同名正文变量，以免覆盖 ConfigMap 注入。
 
-所有文件仅为部署配置示例，不修改 GitCode/GitHub/AgentOS 的认证、发布或审核实现。
+## 直接运行 / Docker Compose
+
+复用唯一模板的 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 值作为环境变量正文，不能把整个 ConfigMap 清单或文件路径作为变量值。直接运行由服务管理器注入多行字符串；Compose 在后端 `environment` 中设置同名变量。不再挂载插件 YAML；内部 CA 的文件供应和只读挂载仍保留。示例见通用指南第 6 节。
+
+## 渠道、密钥与证书
+
+示例渠道 ID 与回调路径统一为 `keycloak`；已有部署无需更名。`client_secret_env: SKILLHUB_ENTERPRISE_SECRET` 是凭据变量名，与渠道 ID 独立，沿用现有密钥读取机制。
+
+`ssl_verify` 默认 `true`。后端已经信任服务端 CA 时无需额外证书包；企业内部 CA 场景保留公共 CA 并追加所需企业根 CA。`SSL_CERT_FILE` 指向实际可读的 CA 文件，影响进程中采用默认环境设置的 HTTPX 客户端，不只影响本插件。不要把 Client Secret、私钥或客户专用 CA 包提交到示例中。
