@@ -39,6 +39,9 @@ class PlaygroundStateStore(Protocol):
     async def get_session(self, session_id: str) -> PlaygroundSessionRecord | None:
         ...
 
+    async def touch_session(self, session_id: str, ttl_seconds: int) -> None:
+        ...
+
     async def release_session(self, session_id: str) -> None:
         ...
 
@@ -71,6 +74,10 @@ class MemoryPlaygroundStateStore:
 
     async def get_session(self, session_id: str) -> PlaygroundSessionRecord | None:
         return self._sessions.get(session_id)
+
+    async def touch_session(self, session_id: str, ttl_seconds: int) -> None:
+        # 内存实现无 TTL：清理由 DELETE/beacon 负责
+        return
 
     async def release_session(self, session_id: str) -> None:
         record = self._sessions.pop(session_id, None)
@@ -184,6 +191,19 @@ class RedisPlaygroundStateStore:
             token=data.get("token", ""),
             runner_addr=data.get("runner", ""),
         )
+
+    async def touch_session(self, session_id: str, ttl_seconds: int) -> None:
+        """命中时续期会话键与用户会话集合；键不存在则不重建。"""
+        skey = _KEY_SESSION.format(sid=session_id)
+        data = await self._r.hgetall(skey)
+        if not data:
+            return
+        pipe = self._r.pipeline()
+        pipe.expire(skey, ttl_seconds)
+        user_id = data.get("user_id") or ""
+        if user_id:
+            pipe.expire(_KEY_USER_SESSIONS.format(uid=user_id), ttl_seconds)
+        await pipe.execute()
 
     async def release_session(self, session_id: str) -> None:
         record = await self.get_session(session_id)

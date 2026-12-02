@@ -70,20 +70,34 @@ async def _release_session(session_id: str) -> None:
     await _store().release_session(session_id)
 
 
+async def _touch_session(session_id: str) -> None:
+    """校验通过且记录存在时续期 TTL；键不存在则不重建。"""
+    await _store().touch_session(
+        session_id, settings.playground_session_ttl_seconds
+    )
+
+
 async def _check_session_token(session_id: str, request: Request) -> bool:
     """能力令牌校验：EventSource/sendBeacon 带不了 header，用 ?pt= 查询参数。
 
     会话记录或令牌缺失时拒绝（fail-closed），避免仅凭已知 session_id 绕过鉴权。
+    令牌匹配后才续期记录 TTL。
     """
     rec = await _store().get_session(session_id)
     if rec is None or not rec.token:
         return False
     supplied = request.query_params.get("pt", "")
-    return secrets.compare_digest(supplied, rec.token)
+    if not secrets.compare_digest(supplied, rec.token):
+        return False
+    await _touch_session(session_id)
+    return True
 
 
 async def _ensure_session_owner(session_id: str, auth: AuthContext) -> None:
-    """归属校验：记录不存在或归属为空时拒绝（fail-closed）。管理员豁免不变。"""
+    """归属校验：记录不存在或归属为空时拒绝（fail-closed）。管理员豁免不变。
+
+    属主校验通过后才续期记录 TTL。管理员豁免不依赖记录，故不续期。
+    """
     if auth.is_admin:
         return
     rec = await _store().get_session(session_id)
@@ -102,6 +116,7 @@ async def _ensure_session_owner(session_id: str, auth: AuthContext) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
         )
+    await _touch_session(session_id)
 
 
 def _refund_quota(quota_repo: PlaygroundQuotaRepository | None, user_id: str) -> None:
@@ -776,8 +791,14 @@ async def delete_session(
     request: Request,
     auth: AuthContext = Depends(require_auth),
 ) -> Response:
-    """结束 session：校验归属 + 转发 + 释放计数。"""
-    await _ensure_session_owner(session_id, auth)
+    """结束 session：校验归属 + 转发 + 释放计数。
+
+    记录缺失时仍向 runner 转发 DELETE，避免 Redis 重启或 TTL 过期后
+    用户无法结束 skill-runner 侧会话。消息 / stream / beacon 仍 fail-closed。
+    """
+    rec = await _store().get_session(session_id)
+    if rec is not None or auth.is_admin:
+        await _ensure_session_owner(session_id, auth)
     body = await request.body()
     base = await _session_runner_base(session_id)
     resp = await _forward(request, _runner_url(f"sessions/{session_id}", base=base), body)

@@ -123,6 +123,7 @@ def test_playground_pipeline_lua_and_message_counter(monkeypatch, prefix):
     async def run():
         await store.register_session("s", PlaygroundSessionRecord("u", "t", "url"), 100)
         assert await store.get_session("s") == PlaygroundSessionRecord("u", "t", "url")
+        await store.touch_session("s", 100)
         await store.list_user_sessions("u")
         async with store.create_lock("u"):
             pass
@@ -134,6 +135,8 @@ def test_playground_pipeline_lua_and_message_counter(monkeypatch, prefix):
         (prefix + "pg:sess:s"), mapping={"user_id": "u", "token": "t", "runner": "url"}
     )
     pipe.sadd.assert_called_once_with((prefix + "pg:usess:u"), "s")
+    pipe.expire.assert_any_call(prefix + "pg:sess:s", 100)
+    pipe.expire.assert_any_call(prefix + "pg:usess:u", 100)
     pipe.delete.assert_called_once_with(prefix + "pg:sess:s")
     assert client.set.call_args.args[0] == (prefix + "pg:clk:u")
     assert client.eval.call_args.args[2:] == (

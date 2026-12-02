@@ -704,8 +704,9 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("MARKET_PLAYGROUND_MULTI_INSTANCE", "PLAYGROUND_MULTI_INSTANCE"),
     )
-    # 多实例模式下会话注册记录的 Redis TTL 兜底（秒）；应 ≥ skill-runner 会话最大生命周期
-    # 加余量。正常路径由 DELETE/beacon/探活清理，TTL 只兜底异常残留。
+    # 多实例模式下会话注册记录的 Redis TTL（秒）。鉴权通过且记录仍在时会续期，
+    # 避免长会话被固定 TTL 淘汰。正常结束仍由 DELETE/beacon/探活清理；
+    # TTL 同时兜底异常残留。应 ≥ 单次空闲上限加余量。
     playground_session_ttl_seconds: int = Field(
         default=7200,
         ge=60,
