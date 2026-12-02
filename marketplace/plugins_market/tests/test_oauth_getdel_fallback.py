@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import os
 import threading
-from types import SimpleNamespace
 
 os.environ.setdefault("STORE_DB_URL", "mysql+pymysql://test:test@127.0.0.1:3306/test")
 
@@ -25,10 +24,12 @@ class _AtomicLuaClient:
         self.lock = threading.Lock()
         self.eval_calls = 0
 
-    def ping(self) -> bool:
+    @staticmethod
+    def ping() -> bool:
         return True
 
-    def getdel(self, key: str) -> str | None:
+    @staticmethod
+    def getdel(key: str) -> str | None:
         raise AttributeError("GETDEL")
 
     def setex(self, key: str, ttl: int, value: str) -> None:
@@ -44,25 +45,27 @@ class _AtomicLuaClient:
             return value
 
 
-def _store_with_client(client) -> _RedisOAuthStore:
-    store = _RedisOAuthStore.__new__(_RedisOAuthStore)
-    store._r = client
-    return store
+def _store_with_client(monkeypatch, client) -> _RedisOAuthStore:
+    monkeypatch.setattr(
+        "plugins_market.core.oauth_session_store.create_redis_client",
+        lambda **kwargs: client,
+    )
+    return _RedisOAuthStore(host="127.0.0.1", port=6379, db=0, password="")
 
 
-def test_lua_fallback_returns_value_once() -> None:
+def test_lua_fallback_returns_value_once(monkeypatch) -> None:
     client = _AtomicLuaClient()
-    store = _store_with_client(client)
-    store._r.setex("k", 60, "once")
+    store = _store_with_client(monkeypatch, client)
+    store.set_ex("k", "once", 60)
     assert store.get_del("k") == "once"
     assert store.get_del("k") is None
     assert client.eval_calls == 2
 
 
-def test_lua_fallback_is_atomic_under_concurrency() -> None:
+def test_lua_fallback_is_atomic_under_concurrency(monkeypatch) -> None:
     client = _AtomicLuaClient()
-    store = _store_with_client(client)
-    store._r.setex("k", 60, "token")
+    store = _store_with_client(monkeypatch, client)
+    store.set_ex("k", "token", 60)
     results: list[str | None] = [None, None]
 
     def redeem(index: int) -> None:
@@ -78,30 +81,44 @@ def test_lua_fallback_is_atomic_under_concurrency() -> None:
     assert "k" not in client.data
 
 
-def test_response_error_falls_back_to_lua() -> None:
+def test_response_error_falls_back_to_lua(monkeypatch) -> None:
     class Client:
-        def getdel(self, key: str) -> str | None:
+        @staticmethod
+        def ping() -> bool:
+            return True
+
+        @staticmethod
+        def getdel(key: str) -> str | None:
             raise ResponseError("unknown command `GETDEL`")
 
-        def eval(self, script: str, numkeys: int, *keys_and_args: str) -> str:
+        @staticmethod
+        def eval(script: str, numkeys: int, *keys_and_args: str) -> str:
             return "v"
 
-        def pipeline(self):
+        @staticmethod
+        def pipeline():
             raise AssertionError("pipeline must not be used")
 
-    assert _store_with_client(Client()).get_del("k") == "v"
+    assert _store_with_client(monkeypatch, Client()).get_del("k") == "v"
 
 
-def test_connection_error_is_not_swallowed() -> None:
+def test_connection_error_is_not_swallowed(monkeypatch) -> None:
     class Client:
-        def getdel(self, key: str) -> str | None:
+        @staticmethod
+        def ping() -> bool:
+            return True
+
+        @staticmethod
+        def getdel(key: str) -> str | None:
             raise RedisConnectionError("redis down")
 
-        def eval(self, script: str, numkeys: int, *keys_and_args: str) -> str:
+        @staticmethod
+        def eval(script: str, numkeys: int, *keys_and_args: str) -> str:
             raise AssertionError("must not fall back")
 
-        def pipeline(self):
+        @staticmethod
+        def pipeline():
             raise AssertionError("must not fall back")
 
     with pytest.raises(RedisConnectionError):
-        _store_with_client(Client()).get_del("k")
+        _store_with_client(monkeypatch, Client()).get_del("k")
