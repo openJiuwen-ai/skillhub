@@ -1,3 +1,5 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Application namespaces must isolate reads, writes, locks and notifications."""
 
 from __future__ import annotations

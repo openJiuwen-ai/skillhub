@@ -1,5 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Playground 反向代理：/api/v1/playground/* → skill-runner。"""
+
 from __future__ import annotations
 
 import asyncio
