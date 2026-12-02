@@ -169,3 +169,81 @@ def test_service_empty_visible_ids_short_circuit():
     )
     assert data.total == 0
     assert data.items == []
+
+
+def test_keyword_search_with_visible_ids_skips_retrieval(monkeypatch):
+    """visible_asset_ids 非空时跳过检索快路径，关键词在可见集内走 DB。
+
+    检索只取一页候选再后置求交；可见集稀疏时首页交集常为空，会误报 total=0。
+    """
+    called = []
+
+    def _fake_retrieval(*_a, **_kw):
+        called.append(True)
+        return ["unrelated-1", "pub-c"]
+
+    monkeypatch.setattr(
+        "plugins_market.services.plugin.retrieval_search",
+        _fake_retrieval,
+    )
+    monkeypatch.setattr(
+        "plugins_market.services.plugin.get_index_manager",
+        lambda: None,
+    )
+
+    session = _db()
+    _asset(session, "pub-a", display_name="alpha tool", install_count=30)
+    _asset(session, "pub-b", display_name="beta other", install_count=10)
+    _asset(session, "pub-c", display_name="alpha outsider", install_count=90)
+    session.commit()
+
+    data = list_plugins_service(
+        query=PluginListQuery(
+            plugin_type="skill",
+            search_keyword="alpha",
+            page=1,
+            page_size=20,
+            order_by="install_count",
+            desc=True,
+        ),
+        db=session,
+        storage=None,
+        viewer=_guest(),
+        use_retrieval_search=True,
+        visible_asset_ids=["pub-a", "pub-b", "missing"],
+    )
+    assert called == []
+    assert data.total == 1
+    assert [item.asset_id for item in data.items] == ["pub-a"]
+
+
+def test_keyword_search_without_visible_ids_still_uses_retrieval(monkeypatch):
+    """未传可见集时仍走检索快路径，避免误伤普通关键词搜索。"""
+    monkeypatch.setattr(
+        "plugins_market.services.plugin.retrieval_search",
+        lambda *_a, **_kw: ["pub-c"],
+    )
+    monkeypatch.setattr(
+        "plugins_market.services.plugin.get_index_manager",
+        lambda: None,
+    )
+
+    session = _db()
+    _asset(session, "pub-a", display_name="alpha tool", install_count=30)
+    _asset(session, "pub-c", display_name="alpha outsider", install_count=90)
+    session.commit()
+
+    data = list_plugins_service(
+        query=PluginListQuery(
+            plugin_type="skill",
+            search_keyword="alpha",
+            page=1,
+            page_size=20,
+        ),
+        db=session,
+        storage=None,
+        viewer=_guest(),
+        use_retrieval_search=True,
+    )
+    assert [item.asset_id for item in data.items] == ["pub-c"]
+    assert data.total == 1

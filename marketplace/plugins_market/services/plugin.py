@@ -1899,7 +1899,13 @@ def list_plugins_service(
         else:
             recommend_allow_ids = set(visible_asset_ids)
 
-    retrieval_allowed = use_retrieval_search and _should_use_retrieval_search(plugin_type)
+    # 可见 ID 集是稀疏白名单。检索快路径只取一页候选再后置求交，首页常为空。
+    # 有可见集时走下方带 asset_ids 的 DB 查询，让关键词在可见集内生效。
+    retrieval_allowed = (
+        use_retrieval_search
+        and _should_use_retrieval_search(plugin_type)
+        and visible_asset_ids is None
+    )
     if keyword and plugin_type and retrieval_allowed:
         item_ids = retrieval_search(
             get_index_manager(),
