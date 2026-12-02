@@ -32,7 +32,7 @@ def _patch_store(monkeypatch, record):
         touch_session=AsyncMock(),
         allow_message=AsyncMock(return_value=True),
     )
-    monkeypatch.setattr(proxy, "_store", lambda: store)
+    monkeypatch.setattr(proxy, "get_playground_state_store", lambda: store)
     return store
 
 
@@ -43,7 +43,7 @@ def _patch_forward(monkeypatch):
         calls.append(target)
         return Response(content=b"ok", status_code=200)
 
-    monkeypatch.setattr(proxy, "_forward", fake_forward)
+    monkeypatch.setattr(proxy, "forward_to_runner", fake_forward)
     return calls
 
 

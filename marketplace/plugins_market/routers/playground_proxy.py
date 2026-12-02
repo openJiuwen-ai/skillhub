@@ -31,7 +31,9 @@ from plugins_market.repositories.playground_quota_repository import PlaygroundQu
 logger = get_logger(__name__)
 
 # 会话跟踪状态走 state store：单实例=内存，多实例=Redis
-_store = get_playground_state_store
+def _store():
+    # 每次按模块内公开的 get_playground_state_store 取值，便于测试替换实现
+    return get_playground_state_store()
 
 # 进程级单例，避免每次验活新建连接池
 _probe_client: httpx.AsyncClient | None = None
@@ -436,7 +438,7 @@ def _next_midnight_utc() -> str:
     return tomorrow.isoformat()
 
 
-async def _forward(
+async def forward_to_runner(
     request: Request,
     target: str,
     body: bytes,
@@ -597,7 +599,7 @@ async def create_session(
 
     if auth.is_admin:
         # admin 无并发/配额限制
-        resp = await _forward(request, _runner_url("sessions"), body)
+        resp = await forward_to_runner(request, _runner_url("sessions"), body)
         resp, _ = await _register_created_session(resp, auth.acting_user_id)
         return resp
 
@@ -653,7 +655,7 @@ async def create_session(
             }
 
         # 转发；失败则退回配额
-        resp = await _forward(request, _runner_url("sessions"), body)
+        resp = await forward_to_runner(request, _runner_url("sessions"), body)
         if resp.status_code >= 300:
             _refund_quota(quota_repo, auth.acting_user_id)
             return resp
@@ -691,7 +693,7 @@ async def send_message(
             )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    return await _forward(request, _runner_url(f"sessions/{session_id}/messages", base=base), body)
+    return await forward_to_runner(request, _runner_url(f"sessions/{session_id}/messages", base=base), body)
 
 
 # ── File upload (registered before catch-all) ─────────────────────────────────
@@ -803,7 +805,7 @@ async def delete_session(
         await _ensure_session_owner(session_id, auth)
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await _forward(request, _runner_url(f"sessions/{session_id}", base=base), body)
+    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}", base=base), body)
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -819,7 +821,7 @@ async def session_beacon(session_id: str, request: Request) -> Response:
         )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await _forward(request, _runner_url(f"sessions/{session_id}/beacon", base=base), body)
+    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}/beacon", base=base), body)
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -842,4 +844,4 @@ async def playground_proxy(path: str, request: Request) -> Response:
     body = await request.body()
     # SSE 需要流式透传
     is_stream = request.method == "GET" and path.endswith("/stream")
-    return await _forward(request, _runner_url(path, base=base), body, stream=is_stream)
+    return await forward_to_runner(request, _runner_url(path, base=base), body, stream=is_stream)
