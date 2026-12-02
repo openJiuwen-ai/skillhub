@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+from unittest.mock import MagicMock
 
 os.environ.setdefault("STORE_DB_URL", "mysql+pymysql://test:test@127.0.0.1:3306/test")
 
@@ -23,7 +24,6 @@ from plugins_market.schemas.plugin import (
     VISIBLE_ASSET_IDS_MAX,
 )
 from plugins_market.services.plugin import list_plugins_service, normalize_visible_asset_ids
-from unittest.mock import MagicMock
 
 
 def _db():
