@@ -65,7 +65,11 @@ def test_old_version_metadata_survives_package_rename() -> None:
     sha = "ab" * 32
     storage = _HeadStorage({old_key: _head_meta(size=8192, source_size=2048, sha256=sha, permissions="ai")})
     asset = SimpleNamespace(publisher_id=publisher, asset_id=asset_id, name="gomoku2", plugin_type=RUNTIME_APP)
-    version_row = SimpleNamespace(version=version, file_path=f"apps/{publisher}/{asset_id}/{version}/", artifact_sha256="")
+    version_row = SimpleNamespace(
+        version=version,
+        file_path=f"apps/{publisher}/{asset_id}/{version}/",
+        artifact_sha256="",
+    )
 
     meta = _load_app_package_metadata(asset, version_row, storage)
     assert meta is not None
@@ -82,7 +86,11 @@ def test_metadata_uses_current_name_key_when_object_exists() -> None:
     key = _build_artifact_key(publisher, asset_id, version, "gomoku2", RUNTIME_APP)
     storage = _HeadStorage({key: _head_meta(size=100, source_size=50, requires_project=False, has_server_script=True)})
     asset = SimpleNamespace(publisher_id=publisher, asset_id=asset_id, name="gomoku2", plugin_type=RUNTIME_APP)
-    version_row = SimpleNamespace(version=version, file_path=f"apps/{publisher}/{asset_id}/{version}/", artifact_sha256="")
+    version_row = SimpleNamespace(
+        version=version,
+        file_path=f"apps/{publisher}/{asset_id}/{version}/",
+        artifact_sha256="",
+    )
 
     meta = _load_app_package_metadata(asset, version_row, storage)
     assert meta is not None
@@ -95,6 +103,10 @@ def test_metadata_uses_current_name_key_when_object_exists() -> None:
 def test_metadata_is_none_when_no_object_exists() -> None:
     publisher, asset_id, version = "u1", "aid-1", "1.0"
     asset = SimpleNamespace(publisher_id=publisher, asset_id=asset_id, name="gomoku2", plugin_type=RUNTIME_APP)
-    version_row = SimpleNamespace(version=version, file_path=f"apps/{publisher}/{asset_id}/{version}/", artifact_sha256="cc" * 32)
+    version_row = SimpleNamespace(
+        version=version,
+        file_path=f"apps/{publisher}/{asset_id}/{version}/",
+        artifact_sha256="cc" * 32,
+    )
     meta = _load_app_package_metadata(asset, version_row, _HeadStorage({}))
     assert meta is None
