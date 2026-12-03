@@ -734,6 +734,16 @@ def _validate_agent_asset_directory(
     if not manifest_path.is_file():
         errors.append(f"missing required entry: {manifest_rel}")
         return
+    allowed_outer = {name, "plugin.yaml", "icon.png", "README.md"}
+    for entry in sorted(root.iterdir()):
+        if (
+            entry.name in allowed_outer
+            or entry.name in PACK_IGNORE_DIR_NAMES
+            or entry.name.endswith(PACK_IGNORE_SUFFIXES)
+            or entry.name == ".DS_Store"
+        ):
+            continue
+        errors.append(f"unexpected market outer entry: {entry.name}; move payload files into {name}/")
     manifest = _load_json(manifest_path, errors)
     if manifest is None:
         return
