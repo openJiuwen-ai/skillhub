@@ -3626,13 +3626,14 @@ def _load_app_package_metadata(
     """
     if (asset.plugin_type or "").strip().lower() != RUNTIME_APP:
         return None
-    key = _build_artifact_key(
+    fallback_key = _build_artifact_key(
         publisher_id=asset.publisher_id,
         asset_id=asset.asset_id,
         version=version_row.version,
         name=asset.name,
         plugin_type=asset.plugin_type,
     )
+    key = _resolve_artifact_key_from_version_row(storage, version_row, fallback_key)
     head = storage.head_object(key)
     if not head.get("success"):
         return None
