@@ -1341,6 +1341,9 @@ def publish(
     except PublishError:
         _cleanup_uploaded_objects()
         raise
+    except Exception:  # noqa: BLE001
+        _cleanup_uploaded_objects()
+        raise
 
 
     if (

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 os.environ.setdefault("STORE_DB_URL", "mysql+pymysql://test:test@127.0.0.1:3306/test")
@@ -188,3 +189,17 @@ def test_failed_force_overwrite_does_not_delete_live_zip(hub, monkeypatch):
     # zip upload already replaced the live object; it must still be present
     assert live_zip not in hub.storage.deleted
     assert hub.storage.objects[live_zip][0] != b""
+
+
+def test_unexpected_db_error_rolls_back_uploaded_objects(hub, monkeypatch):
+    content = _zip("transient")
+
+    def boom():
+        raise OperationalError("commit", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(hub.db, "commit", boom)
+    with pytest.raises(OperationalError):
+        _publish(hub, content)
+    assert hub.storage.objects == {}
+    assert hub.storage.deleted
+
