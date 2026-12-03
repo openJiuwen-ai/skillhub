@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -128,7 +129,7 @@ def handle_validate(args) -> int:
             "errors": result.errors,
             "warnings": result.warnings,
         }
-        print(json.dumps(payload, ensure_ascii=False))
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
         return 0 if result.ok else 1
     if result.warnings:
         for warning in result.warnings:
