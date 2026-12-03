@@ -926,15 +926,9 @@ def plugin_init(plugin_name: str, base_path: Path, force: bool = False, plugin_t
 
 
 def _validate_market_outer_entries(root: Path, name: str, errors: list[str]) -> None:
-    allowed_outer = {name, "plugin.yaml", "icon.png", "README.md"}
+    allowed_outer = PACK_IGNORE_DIR_NAMES | {name, "plugin.yaml", "icon.png", "README.md", ".DS_Store"}
     for entry in sorted(root.iterdir()):
-        if (
-            entry.name in allowed_outer
-            or entry.name in PACK_IGNORE_DIR_NAMES
-            or entry.name.endswith(PACK_IGNORE_SUFFIXES)
-            or entry.name == ".DS_Store"
-            or entry.is_symlink()
-        ):
+        if entry.name in allowed_outer or entry.name.endswith(PACK_IGNORE_SUFFIXES) or entry.is_symlink():
             continue
         errors.append(f"unexpected market outer entry: {entry.name}; move payload files into {name}/")
 
