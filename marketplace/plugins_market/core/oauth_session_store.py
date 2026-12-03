@@ -9,12 +9,23 @@ import time
 from collections import OrderedDict
 from typing import Protocol
 
+from redis.exceptions import ResponseError
+
 from common.redis_client import create_redis_client
 from common.security.security_utils import SecurityUtils
 from plugins_market.core.config import settings
 from plugins_market.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Redis 2.6+ EVAL: GET then DEL under the server's script lock, used when GETDEL is unavailable.
+_GETDEL_LUA = """
+local v = redis.call('GET', KEYS[1])
+if v ~= false then
+    redis.call('DEL', KEYS[1])
+end
+return v
+"""
 
 
 # 内存兜底 store 的容量上限：防止 Redis 不可用时，攻击者反复发起 OAuth 流程
@@ -138,16 +149,13 @@ class _RedisOAuthStore:
         self._r.delete(key)
 
     def get_del(self, key: str) -> str | None:
-        # 优先用 Redis 原生 GETDEL（Redis >= 6.2）原子取出并删除；
-        # 旧版本不支持时回退到 pipeline(GET+DEL)，单连接下两条命令顺序执行，
-        # 同一 key 的并发兑换最多只有一个能拿到非空值（DEL 幂等）。
+        # Prefer native GETDEL (Redis >= 6.2). Older servers raise ResponseError;
+        # older clients may lack getdel (AttributeError). Pipeline(GET+DEL) is not
+        # atomic across connections, so the fallback is a Lua GET+DEL instead.
         try:
             v = self._r.getdel(key)
-        except Exception:
-            pipe = self._r.pipeline()
-            pipe.get(key)
-            pipe.delete(key)
-            v = pipe.execute()[0]
+        except (ResponseError, AttributeError):
+            v = self._r.eval(_GETDEL_LUA, 1, key)
         return v if isinstance(v, str) else None
 
 
