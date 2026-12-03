@@ -244,6 +244,8 @@ agentichub skill-import ./bundle.zip --fail-fast
 ```bash
 BASE=http://127.0.0.1:8100   # 占位；或已 export OPENJIUWEN_MARKET_URL
 
+# Machine-readable validation for CI (exit 0 on success, 1 on validation failure)
+agentichub validate ./demo-weather --json
 agentichub publish ./demo-weather --token <TOKEN> --market-url $BASE
 agentichub publish -f ./out/demo-weather-0.0.1.zip --token <TOKEN> --market-url $BASE
 agentichub info <asset_id> -v 1.0.0 --market-url $BASE

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import os
 import shutil
 import tempfile
@@ -120,6 +122,14 @@ def handle_init(args) -> int:
 
 def handle_validate(args) -> int:
     result = plugin_validate(Path(args.path).resolve())
+    if args.json:
+        print(json.dumps({
+            "ok": result.ok,
+            "runtime_type": result.runtime_type,
+            "errors": result.errors,
+            "warnings": result.warnings,
+        }, ensure_ascii=False))
+        return 0 if result.ok else 1
     if result.warnings:
         for warning in result.warnings:
             logger.warning("%s", warning)
