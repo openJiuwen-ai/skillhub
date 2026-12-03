@@ -50,7 +50,9 @@ def _patch_forward(monkeypatch):
 def _client(auth: AuthContext | None = None) -> TestClient:
     app = FastAPI()
     if auth is not None:
-        app.dependency_overrides[require_auth] = lambda: auth
+        def _auth_override() -> AuthContext:
+            return auth
+        app.dependency_overrides[require_auth] = _auth_override
     app.include_router(proxy.router, prefix="/api/v1")
     return TestClient(app)
 

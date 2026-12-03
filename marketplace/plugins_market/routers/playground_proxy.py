@@ -30,6 +30,7 @@ from plugins_market.repositories.playground_quota_repository import PlaygroundQu
 
 logger = get_logger(__name__)
 
+
 # 会话跟踪状态走 state store：单实例=内存，多实例=Redis
 def _store():
     # 每次按模块内公开的 get_playground_state_store 取值，便于测试替换实现
@@ -803,6 +804,13 @@ async def delete_session(
     rec = await _store().get_session(session_id)
     if rec is not None or auth.is_admin:
         await _ensure_session_owner(session_id, auth)
+    else:
+        logger.warning(
+            "playground delete_session forwarding without session record "
+            "session_id=%s acting_user_id=%s",
+            session_id,
+            auth.acting_user_id,
+        )
     body = await request.body()
     base = await _session_runner_base(session_id)
     resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}", base=base), body)
