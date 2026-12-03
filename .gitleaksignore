@@ -1,0 +1,18 @@
+# gitleaks 误报指纹豁免清单（fingerprint = commit:file:rule:line，历史提交 SHA 恒定不变）
+# 全部为文档/部署模板中的占位符，非真实凭证
+
+# docker/openshift 部署模板：S3 密钥占位符，由部署时注入真实值
+490e7f9ac9f3eee2eca3eec718bba512c264adc3:docker/openshift/manifests/marketplace-secret.yaml:generic-api-key:13
+# 安装指导文档：S3 密钥占位符示例
+5a243f866e4c420772bf1b91ee4d718d098ac9cd:docs/zh/3. 安装指导/K8s方式安装/SkillHub安装指导.md:generic-api-key:106
+# 接口参考文档：curl 示例中的 Bearer 占位符
+d47dbe163b06ff4b9464df05b89f5788fa25f4a4:docs/zh/7. API参考/TeamSkillsHub-接口参考.md:curl-auth-header:893
+855d11a8593f451b7ce3f0b9703a9d2b0c115972:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:255
+855d11a8593f451b7ce3f0b9703a9d2b0c115972:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:371
+855d11a8593f451b7ce3f0b9703a9d2b0c115972:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:426
+855d11a8593f451b7ce3f0b9703a9d2b0c115972:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:542
+# 接口参考文档：curl 示例中的 Bearer 占位符（b1e060eb 合入 main 时产生，对应保密 issue #287~#290）
+b1e060eb59863a7e16e0a4112f2849940f0cf806:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:255
+b1e060eb59863a7e16e0a4112f2849940f0cf806:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:371
+b1e060eb59863a7e16e0a4112f2849940f0cf806:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:428
+b1e060eb59863a7e16e0a4112f2849940f0cf806:docs/zh/接口文档/v1/TeamSkillsHub-接口参考.md:curl-auth-header:544
