@@ -115,6 +115,8 @@ def test_admin_batch_deletes_multiple_assets_and_skips_missing():
     assert data.failed == 1
     by_id = {item.asset_id: item for item in data.items}
     assert by_id["a1"].ok is True
+    assert by_id["a1"].skill_name == "a1"
+    assert by_id["a1"].skill_display_name == "a1"
     assert by_id["a3"].ok is True
     assert by_id["missing"].ok is False
     assert by_id["missing"].error == "plugin_not_found"

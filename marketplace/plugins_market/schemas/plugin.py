@@ -212,6 +212,9 @@ class PluginBatchDeleteItem(BaseModel):
     ok: bool
     version: Optional[str] = None
     plugin_type: Optional[str] = None
+    asset_type: Optional[str] = None
+    skill_name: Optional[str] = None
+    skill_display_name: Optional[str] = None
     error: Optional[str] = None
     message: Optional[str] = None
 

@@ -1249,7 +1249,7 @@ async def list_plugins(
     "/batch-delete",
     response_model=ResponseModel[PluginBatchDeleteData],
 )
-async def delete_plugins_batch(
+def delete_plugins_batch(
     body: PluginBatchDeleteRequest,
     request: Request,
     auth: AuthContext = Depends(require_auth),
@@ -1263,33 +1263,71 @@ async def delete_plugins_batch(
             actor_name=auth.acting_user_name,
             actor_type="user",
         )
-        data = delete_plugins_batch_service(
-            asset_ids=body.asset_ids,
-            auth=auth,
-            db=db,
-            storage=storage,
-        )
-        for item in data.items:
-            if not item.ok:
-                continue
-            is_skill_like = is_skill_like_plugin_type(item.plugin_type)
-            resource_type = "skill" if is_skill_like else "plugin"
-            audit_log(
-                event_type="SKILL_MANAGE" if is_skill_like else "PLUGIN_MANAGE",
-                action="DELETE",
-                operator_id=auth.acting_user_id,
-                operator_name=auth.acting_user_name,
-                resource_type=resource_type,
-                resource_id=item.asset_id,
-                resource_version=item.version,
-                detail=f"批量删除{resource_type} {item.asset_id} 全部版本",
-                ip_address=auth.ip_address or (request.client.host if request.client else None),
-                user_agent=auth.user_agent or request.headers.get("user-agent"),
-                extra={"deleted_all": True, "batch": True},
+        try:
+            data = delete_plugins_batch_service(
+                asset_ids=body.asset_ids,
+                auth=auth,
+                db=db,
+                storage=storage,
             )
+        except (PublishError, HTTPException) as exc:
+            _raise_with_operation_failure_log("batch delete assets", exc)
+        for item in data.items:
+            is_skill_like = is_skill_like_plugin_type(item.plugin_type)
+            resource_type = (
+                "skill"
+                if is_skill_like
+                else _asset_audit_resource_type(item.asset_type)
+                if item.asset_type
+                else "plugin"
+            )
+            extra = {
+                "deleted_all": True,
+                "batch": True,
+                "skill_name": item.skill_name or None,
+                "skill_display_name": item.skill_display_name or None,
+            }
+            if item.asset_type:
+                extra["asset_type"] = item.asset_type
+                extra["plugin_type"] = item.plugin_type
+            if not item.ok:
+                extra["error"] = item.error
+                extra["message"] = item.message
+            try:
+                audit_log(
+                    event_type="SKILL_MANAGE" if is_skill_like else "PLUGIN_MANAGE",
+                    action="DELETE",
+                    operator_id=auth.acting_user_id,
+                    operator_name=auth.acting_user_name,
+                    resource_type=resource_type,
+                    resource_id=item.asset_id,
+                    resource_version=item.version,
+                    result=Result.SUCCESS if item.ok else Result.FAILED,
+                    detail=(
+                        f"批量删除{resource_type} {item.asset_id} 全部版本"
+                        if item.ok
+                        else (
+                            f"批量删除{resource_type} {item.asset_id} 失败："
+                            f"{item.error or item.message}"
+                        )
+                    ),
+                    ip_address=auth.ip_address or (request.client.host if request.client else None),
+                    user_agent=auth.user_agent or request.headers.get("user-agent"),
+                    extra=extra,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "audit_log DELETE suppressed exception",
+                    error_message=str(exc),
+                    asset_id=item.asset_id,
+                    exc_info=True,
+                )
         _log_operation_completed(
             "batch delete assets",
-            result="success",
+            result=resolve_batch_audit_result(
+                ok_count=data.succeeded,
+                failed_count=data.failed,
+            ),
             succeeded=data.succeeded,
             failed=data.failed,
             total=data.total,

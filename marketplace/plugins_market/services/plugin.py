@@ -2384,7 +2384,11 @@ def delete_plugins_batch_service(
     db: Session,
     storage: S3StorageClient,
 ) -> "PluginBatchDeleteData":
-    from plugins_market.schemas.plugin import PluginBatchDeleteData, PluginBatchDeleteItem
+    from plugins_market.schemas.plugin import (
+        AssetVersionDeleteData,
+        PluginBatchDeleteData,
+        PluginBatchDeleteItem,
+    )
 
     ids = normalize_batch_delete_asset_ids(asset_ids)
     if not ids:
@@ -2399,14 +2403,17 @@ def delete_plugins_batch_service(
                 db=db,
                 storage=storage,
             )
-            items.append(
-                PluginBatchDeleteItem(
-                    asset_id=asset_id,
-                    ok=True,
-                    version=data.version,
-                    plugin_type=data.plugin_type,
-                )
-            )
+            item_kwargs = {
+                "asset_id": asset_id,
+                "ok": True,
+                "version": data.version,
+                "plugin_type": data.plugin_type,
+                "skill_name": data.skill_name,
+                "skill_display_name": data.skill_display_name,
+            }
+            if isinstance(data, AssetVersionDeleteData):
+                item_kwargs["asset_type"] = data.asset_type
+            items.append(PluginBatchDeleteItem(**item_kwargs))
         except HTTPException as exc:
             db.rollback()
             error, message = _batch_delete_error_fields(exc)
