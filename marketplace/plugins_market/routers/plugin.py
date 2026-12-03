@@ -1247,7 +1247,7 @@ async def list_plugins(
     "/query-by-visible-ids",
     response_model=ResponseModel[PluginListResponse],
 )
-async def list_plugins_by_visible_ids(
+def list_plugins_by_visible_ids(
     body: PluginVisibleIdListRequest,
     db: Session = Depends(get_db),
     storage=Depends(get_storage_client),
