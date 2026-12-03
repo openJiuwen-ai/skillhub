@@ -333,8 +333,8 @@ def clawhub_skill_versions(
         raise _http_exception(status.HTTP_404_NOT_FOUND, "skill not found", error="skill_not_found")
     vrepo = MarketAssetVersionRepository(db)
     cap = _clamp_clawhub_limit(limit)
-    rows = vrepo.list_versions(slug, limit=cap)
-    rows = _publicly_visible_skill_versions(item, rows)
+    rows = _publicly_visible_skill_versions(item, vrepo.list_versions(slug))
+    rows = rows[:cap]
     out = [
         mappers.version_list_item(
             r.version,
@@ -531,7 +531,7 @@ async def clawhub_resolve(
 
     vrepo = MarketAssetVersionRepository(db)
     max_n = int(CLAWHUB_RESOLVE_MAX_VERSIONS)
-    rows = _publicly_visible_skill_versions(item, vrepo.list_versions(slug, limit=max_n))
+    rows = _publicly_visible_skill_versions(item, vrepo.list_versions(slug))[:max_n]
     if not rows:
         return {"match": None, "latestVersion": None}
 
