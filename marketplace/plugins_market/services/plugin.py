@@ -2385,7 +2385,6 @@ def delete_plugins_batch_service(
     storage: S3StorageClient,
 ) -> "PluginBatchDeleteData":
     from plugins_market.schemas.plugin import (
-        AssetVersionDeleteData,
         PluginBatchDeleteData,
         PluginBatchDeleteItem,
     )
