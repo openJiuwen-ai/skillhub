@@ -6,6 +6,8 @@ import os
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -168,9 +170,6 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertTrue(any("mcpServers" in e for e in result.errors))
 
     def test_validate_json_reports_status_and_errors(self) -> None:
-        from contextlib import redirect_stdout
-        from io import StringIO
-
         with tempfile.TemporaryDirectory() as tmp:
             root = plugin_init("json-demo", Path(tmp), plugin_type="agent-plugin")
             output = StringIO()
