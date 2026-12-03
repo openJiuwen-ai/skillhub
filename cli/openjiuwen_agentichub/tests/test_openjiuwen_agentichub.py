@@ -269,6 +269,16 @@ class PluginCommandsTest(unittest.TestCase):
             with zipfile.ZipFile(packed) as archive:
                 self.assertIn("extra-file-0.0.1/extra-file/helpers.py", archive.namelist())
 
+    def test_install_accepts_legacy_wrapped_outer_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            root = plugin_init("legacy-demo", directory, plugin_type="agent-plugin")
+            archive = plugin_pack(root, directory / "out")
+            with zipfile.ZipFile(archive, "a") as bundle:
+                bundle.writestr("legacy-demo-0.0.1/helpers.py", "pass\n")
+            installed = plugin_install(archive, extract_dir=directory / "installed")
+            self.assertTrue((installed / "helpers.py").is_file())
+
     def test_pack_excludes_plugin_out_directory(self) -> None:
         """mcp/rest 整目录打包时不应包含插件根目录下的 out/（避免历史 zip 被打进新包）。"""
         with tempfile.TemporaryDirectory() as tmp:
