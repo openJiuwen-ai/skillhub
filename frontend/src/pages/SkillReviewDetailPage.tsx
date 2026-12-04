@@ -22,8 +22,6 @@ type ReviewFinding = {
   recommendation: string
   severity: 'high' | 'medium' | 'low' | 'info'
   category: string
-  capability: string
-  confidence: string
   locationLabel: string
   snippet: string
   semanticEvidence: string
@@ -137,6 +135,8 @@ export default function SkillReviewDetailPage() {
       conclusion: String(summary.conclusion || ''),
       score: typeof summary.score === 'number' ? summary.score : null,
       reviewedAt: summary.finished_at || null,
+      mode: String(summary.review_mode || ''),
+      engine: String(summary.review_engine || ''),
       sections: Array.isArray(detail?.review_sections) ? detail.review_sections : [],
       semanticReview: summary.semantic_review || null,
     }
@@ -144,7 +144,15 @@ export default function SkillReviewDetailPage() {
 
   const evidenceState = useMemo(() => buildEvidenceState(reviewResult, t), [reviewResult, t])
   const semanticReview = useMemo(() => normalizeSemanticReview(reviewResult.semanticReview, t), [reviewResult.semanticReview, t])
-  const hasTerminalReview = isTerminalReviewStatus(reviewResult.status) && evidenceState.sections.length > 0
+  const scannerOnly =
+    reviewResult.mode === 'scanner' ||
+    reviewResult.mode === 'scanner_only' ||
+    reviewResult.engine === 'scanner' ||
+    (!isSkillLikePluginType(detail?.plugin_type) && Boolean(reviewResult.status))
+  const scannerPassedWithoutSections =
+    scannerOnly && reviewResult.status === 'passed' && evidenceState.sections.length === 0
+  const hasTerminalReview = isTerminalReviewStatus(reviewResult.status)
+    && (evidenceState.sections.length > 0 || scannerPassedWithoutSections)
   const reviewDetailUnavailable =
     isSkillLikePluginType(detail?.plugin_type) &&
     !hasTerminalReview &&
@@ -224,7 +232,7 @@ export default function SkillReviewDetailPage() {
                       storageMode: detail?.storage_mode,
                     })}
                   </Typography>
-                  {isSkillLikePluginType(detail?.plugin_type) && hasTerminalReview ? (
+                  {(isSkillLikePluginType(detail?.plugin_type) || scannerOnly) && hasTerminalReview ? (
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <StatusPill status={reviewResult.overall === 'approved' ? 'passed' : 'failed'} label={reviewResult.overall === 'approved' ? t('profile.reviewApproved') : t('profile.reviewRejected')} />
                       <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600">
@@ -255,13 +263,13 @@ export default function SkillReviewDetailPage() {
                   {t('plugins.loading')}
                 </Typography>
               ) : null}
-              {detail && !isSkillLikePluginType(detail.plugin_type) ? (
+              {detail && !isSkillLikePluginType(detail.plugin_type) && !scannerOnly ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                   {t('profile.reviewOnlySkill')}
                 </div>
               ) : null}
 
-              {isSkillLikePluginType(detail?.plugin_type) ? (
+              {isSkillLikePluginType(detail?.plugin_type) || scannerOnly ? (
                 <>
                   {semanticReview ? <SemanticReviewCard review={semanticReview} t={t} /> : null}
                   {reviewDetailUnavailable ? (
@@ -278,6 +286,10 @@ export default function SkillReviewDetailPage() {
                         {t('profile.publishResultReviewing')}
                       </div>
                     )
+                  ) : scannerOnly && reviewResult.status === 'passed' && evidenceState.sections.length === 0 ? (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                      {t('profile.reviewScannerPassedNoFindings')}
+                    </div>
                   ) : evidenceState.sections.length === 0 ? (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
                       {t('profile.reviewNoStructuredEvidence')}
@@ -479,7 +491,11 @@ function MetaText({ label, value }: { label: string; value: string }) {
 
 function EvidenceCard({ finding, t }: { finding: ReviewFinding; t: Translate }) {
   const severityMeta = SEVERITY_META[finding.severity] || SEVERITY_META.info
-  const categoryLabelKey = finding.category ? CATEGORY_LABEL_KEY[finding.category] : ''
+  const categoryLabel = finding.category
+    ? CATEGORY_LABEL_KEY[finding.category]
+      ? t(CATEGORY_LABEL_KEY[finding.category])
+      : finding.category
+    : ''
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
@@ -488,9 +504,9 @@ function EvidenceCard({ finding, t }: { finding: ReviewFinding; t: Translate }) 
       </div>
       <div className="mb-2 flex flex-wrap gap-2 text-xs text-slate-600">
         <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">{finding.sourceLabel}</span>
-        {finding.category ? (
+        {categoryLabel ? (
           <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
-            {categoryLabelKey ? t(categoryLabelKey) : finding.category}
+            {categoryLabel}
           </span>
         ) : null}
         {finding.locationLabel ? <code className="rounded-full bg-slate-100 px-3 py-1 not-italic">{finding.locationLabel}</code> : null}
@@ -660,8 +676,6 @@ function normalizeFindings(section: any, check: any, findings: any[], t: Transla
       recommendation: finding.recommendation || check.recommendation || section.recommendation || '',
       severity: normalizeSeverity(finding.severity),
       category: finding.category || '',
-      capability: finding.capability || check.check_id || '',
-      confidence: String(finding.confidence || '').trim().toLowerCase(),
       locationLabel: formatLocationLabel(sourceEvidence?.location),
       snippet: sourceEvidence?.text || '',
       semanticEvidence: semanticEvidence?.text || systemEvidence?.text || '',

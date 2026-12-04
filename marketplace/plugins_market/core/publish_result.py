@@ -111,9 +111,11 @@ def initial_skill_publish_state(
     *,
     skill_review_enabled: bool,
     is_system_admin_publisher: bool,
+    is_moderated: bool = True,
 ) -> tuple[str, str | None]:
     if is_system_admin_publisher:
         return PUBLISH_RESULT_SUCCESS, MODERATION_APPROVED
     if skill_review_enabled:
-        return PUBLISH_RESULT_REVIEWING, MODERATION_PENDING
+        moderation = MODERATION_PENDING if is_moderated else MODERATION_APPROVED
+        return PUBLISH_RESULT_REVIEWING, moderation
     return PUBLISH_RESULT_PENDING_MODERATION, MODERATION_PENDING

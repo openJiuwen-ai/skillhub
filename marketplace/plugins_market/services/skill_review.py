@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import random
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,8 +20,15 @@ from plugins_market.core.context import (
     set_source_channel,
     set_user_id,
 )
+from plugins_market.core.config import PACKAGE_SCAN_PLUGIN_TYPES, settings
 from plugins_market.core.database import SessionLocal
 from plugins_market.core.logging import get_logger
+from plugins_market.core.moderation import (
+    MODERATION_PENDING,
+    MODERATION_REJECTED,
+    is_package_scan_plugin_type,
+    is_skill_like_plugin_type,
+)
 from plugins_market.core.operation_log import (
     complete_operation_result,
     get_operation_id,
@@ -29,6 +39,7 @@ from plugins_market.core.operation_log import (
 from plugins_market.core.publish_result import (
     PUBLISH_RESULT_FAILED,
     PUBLISH_RESULT_PENDING_MODERATION,
+    PUBLISH_RESULT_REVIEWING,
 )
 from plugins_market.core.s3_storage_client import get_storage_client
 from plugins_market.models.market_assets import (
@@ -42,8 +53,20 @@ from plugins_market.services.site_notifications import (
 )
 from plugins_market.services.skill_review_runtime import (
     SkillReviewSemanticRuntimeError,
+    build_package_name,
+    download_skill_archive,
+    safe_package_filename,
     run_skill_review,
 )
+from plugins_market.services.skill_review_scanners.agentos import run_agentos_scan
+from plugins_market.services.skill_review_scanners.agentos_mapper import (
+    map_findings_to_review_drafts,
+)
+from plugins_market.services.skill_review_scanners.base import (
+    ScannerExecutionError,
+)
+from skill_review.aggregation.review_aggregator import aggregate_review_result
+from skill_review.domain.types import ReviewFindingDraft, SkillReviewExecution
 
 logger = get_logger(__name__)
 
@@ -280,8 +303,8 @@ def build_review_summary(review: MarketSkillReviewDB | None) -> dict[str, Any] |
         "attention_count": attention_count,
         "dimension_count": dimension_count,
         "review_mode": review.review_mode,
-        "review_engine": semantic_review.get("engine") if semantic_review else None,
-        "model_name": semantic_review.get("model_name") if semantic_review else None,
+        "review_engine": (semantic_review.get("engine") if semantic_review else None) or review.review_engine,
+        "model_name": (semantic_review.get("model_name") if semantic_review else None) or review.model_name,
         "trace_id": review.trace_id,
         "semantic_review": semantic_review,
     }
@@ -335,6 +358,82 @@ def _snapshot_version_for_review(version_row: MarketAssetVersionDB) -> SimpleNam
         file_path=version_row.file_path,
         artifact_sha256=version_row.artifact_sha256,
     )
+
+
+def _scanner_target_kind(plugin_type: str | None) -> str:
+    return "skill" if is_skill_like_plugin_type(plugin_type) else "package"
+
+
+def _is_review_target_enabled(plugin_type: str | None) -> bool:
+    """Whether this asset type should run any system review at all."""
+    if is_skill_like_plugin_type(plugin_type):
+        return settings.skill_review_enabled
+    return bool(
+        settings.package_scan_enabled
+        and is_package_scan_plugin_type(
+            plugin_type, PACKAGE_SCAN_PLUGIN_TYPES
+        )
+    )
+
+
+async def _execute_review_with_scanners(
+    *,
+    asset: Any,
+    version_row: Any,
+    storage: Any,
+    asset_id: str,
+    version: str,
+) -> tuple[Any, int]:
+    target_kind = _scanner_target_kind(asset.plugin_type)
+    scanner_review = bool(
+        (
+            target_kind == "skill"
+            and settings.skill_review_enabled
+            and settings.skill_review_engine == "agentos"
+        )
+        or (target_kind == "package" and _is_review_target_enabled(asset.plugin_type))
+    )
+
+    if not scanner_review:
+        return run_skill_review(asset=asset, version_row=version_row, storage=storage), now_ms()
+
+    with tempfile.TemporaryDirectory(prefix="skill_review_scan_") as scan_tmp:
+        archive_path = Path(scan_tmp) / safe_package_filename(
+            build_package_name(asset, version_row)
+        )
+        download_skill_archive(
+            asset=asset,
+            version_row=version_row,
+            storage=storage,
+            archive_path=archive_path,
+        )
+        if not archive_path.is_file():
+            raise ScannerExecutionError(
+                "扫描归档未生成",
+                failures=[
+                    {
+                        "scanner_name": "agentos",
+                        "error": "scan archive was not created",
+                        "error_type": "invalid_response",
+                    }
+                ],
+            )
+        finished_at = now_ms()
+        findings = await _run_agentos_step(archive_path, target_kind)
+        review_result = aggregate_review_result(
+            findings,
+            target_kind=target_kind,
+        )
+        execution = SkillReviewExecution(
+            review_result=review_result,
+            raw_output={"target_kind": target_kind},
+            review_mode="scanner",
+            review_engine="scanner",
+            model_name=None,
+            policy_version="scanner-only-v1",
+            trace_id=f"scan_{asset_id}_{version}_{finished_at}",
+        )
+        return execution, finished_at
 
 
 def _normalize_artifact_sha256(value: Any) -> str:
@@ -424,7 +523,7 @@ def _recalculate_skill_asset_aggregate(db: Session, asset: MarketAssetDB | None)
     _apply_skill_asset_aggregate_from_versions(db, asset.asset_id)
 
 
-def _set_review_completed(
+def _write_review_result(
     *,
     db: Session,
     asset: MarketAssetDB,
@@ -436,7 +535,7 @@ def _set_review_completed(
     review_result = execution.review_result or {}
     passed = review_result.get("overall") == "approved"
     review.review_status = REVIEW_STATUS_PASSED if passed else REVIEW_STATUS_FAILED
-    review.review_failed_reason = None if passed else str(review_result.get("conclusion") or "Skill 审查未通过")[:2000]
+    review.review_failed_reason = None if passed else str(review_result.get("conclusion") or "审查未通过")[:2000]
     review.review_mode = execution.review_mode
     review.review_engine = execution.review_engine
     review.model_name = execution.model_name
@@ -453,8 +552,12 @@ def _set_review_completed(
     review.updated_at = finished_at
     if passed:
         version_row.publish_result = PUBLISH_RESULT_PENDING_MODERATION
+        version_row.moderation_status = MODERATION_PENDING
+        version_row.moderation_reject_reason = None
     else:
         version_row.publish_result = PUBLISH_RESULT_FAILED
+        version_row.moderation_status = MODERATION_REJECTED
+        version_row.moderation_reject_reason = str(review.review_failed_reason or "审查未通过")[:2000]
     publisher_id = (asset.publisher_id or "").strip()
     db.add(review)
     db.add(version_row)
@@ -462,9 +565,8 @@ def _set_review_completed(
     db.commit()
 
     # 审计原则：仅记录"状态变更/替代人审"类事件。
-    # - 通过：审查本身未改变 publish_result，紧接着的 PENDING_MOD_SET 才是状态变更，
-    #   单独写 AUTO_REVIEW_PASS 与之语义重复，故不再记录（细节走运行日志）。
-    # - 未通过：系统代替人做了拒绝决策，必须记录。
+    # - 通过：写入待审核，记录 PENDING_MOD_SET。
+    # - 未通过：系统代替人做了拒绝决策，记录 AUTO_REVIEW_FAIL。
     review_extra = {
         "score": review.score,
         "overall": review.overall,
@@ -541,6 +643,8 @@ def _set_review_system_failed(
         db.add(review)
     if version_row is not None:
         version_row.publish_result = PUBLISH_RESULT_FAILED
+        version_row.moderation_status = MODERATION_REJECTED
+        version_row.moderation_reject_reason = str(reason or "审查未通过")[:2000]
         db.add(version_row)
     if asset is not None:
         publisher_id = (asset.publisher_id or "").strip()
@@ -576,6 +680,10 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
 
     Returns True when the reviewed artifact was superseded and a fresh review should be scheduled.
     """
+    return asyncio.run(_async_run_publish_review(asset_id, version))
+
+
+async def _async_run_publish_review(asset_id: str, version: str) -> bool:
     db = SessionLocal()
     try:
         asset = db.query(MarketAssetDB).filter(MarketAssetDB.asset_id == asset_id).first()
@@ -600,6 +708,25 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
                 version=version,
             ),
         )
+            return False
+
+        if not _is_review_target_enabled(asset.plugin_type):
+            logger.info(
+                "skill review skipped for non-whitelisted asset type: asset_id=%s version=%s plugin_type=%s",
+                asset_id,
+                version,
+                asset.plugin_type,
+            )
+            if version_row.publish_result == PUBLISH_RESULT_REVIEWING:
+                _set_review_system_failed(
+                    db=db,
+                    asset=asset,
+                    version_row=version_row,
+                    review=_get_review(db, asset_id, version_row.version_id),
+                    reason="扫描配置在审查开始前已关闭，请重新发布。",
+                    internal_reason="review skipped before start: target no longer enabled",
+                    finished_at=now_ms(),
+                )
             return False
 
         # 给后续 audit_log 设 user_id 为发布者，便于审计页按操作者过滤
@@ -635,7 +762,14 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
             "skill review",
             **operation_log_fields(stage="run_review", result="started", asset_id=asset_id, version=version),
         )
-        execution = run_skill_review(asset=asset_for_review, version_row=version_for_review, storage=storage)
+        review_execution = await _execute_review_with_scanners(
+            asset=asset_for_review,
+            version_row=version_for_review,
+            storage=storage,
+            asset_id=asset_id,
+            version=version,
+        )
+        execution, finished_at = review_execution
         logger.info(
             "skill review",
             **operation_log_fields(
@@ -647,7 +781,7 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
                 review_engine=getattr(execution, "review_engine", None),
             ),
         )
-        finished_at = now_ms()
+
         completion_review_status = None
         max_writeback_attempts = 1 + len(REVIEW_WRITEBACK_RETRY_BACKOFF_SECONDS)
         for attempt_index in range(max_writeback_attempts):
@@ -691,7 +825,7 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
                 )
                 return True
             try:
-                _set_review_completed(
+                _write_review_result(
                     db=db,
                     asset=asset,
                     version_row=version_row,
@@ -773,6 +907,11 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
                     },
                     "error": internal_reason[:4000],
                 }
+            elif isinstance(exc, ScannerExecutionError):
+                raw_output = {
+                    "scanner_failures": exc.failures,
+                    "error": internal_reason[:4000],
+                }
             _set_review_system_failed(
                 db=db,
                 asset=asset,
@@ -821,6 +960,30 @@ def run_skill_publish_review(asset_id: str, version: str) -> bool:
         return False
     finally:
         db.close()
+
+
+async def _run_agentos_step(
+    archive_path: Path,
+    target_kind: str,
+) -> list[ReviewFindingDraft]:
+    """Run the AgentOS scan, failing closed on any scanner error.
+
+    A scan that never completed must not look like a clean scan.
+    """
+    result = await run_agentos_scan(archive_path, target_kind)
+    if not result.success:
+        raise ScannerExecutionError(
+            f"扫描器执行失败，阻断发布：{result.scanner_name}",
+            failures=[
+                {
+                    "scanner_name": result.scanner_name,
+                    "success": False,
+                    "error": result.error,
+                    "error_type": result.error_type,
+                }
+            ],
+        )
+    return map_findings_to_review_drafts(result.findings)
 
 
 def _run_skill_review_task(

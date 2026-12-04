@@ -39,6 +39,7 @@ from plugins_market.core.moderation import (
     MODERATION_PENDING,
     MODERATION_REJECTED,
     is_moderated_market_asset_type,
+    is_package_scan_plugin_type,
     is_skill_like_plugin_type,
     is_wrapped_agent_asset_type,
     moderated_asset_type_label,
@@ -89,7 +90,7 @@ from plugins_market.services.site_notifications import (
     notify_publisher_skill_manual_review_rejected,
     notify_review_admins_new_skill_submission,
 )
-from plugins_market.core.config import settings
+from plugins_market.core.config import PACKAGE_SCAN_PLUGIN_TYPES, settings
 from plugins_market.retrieval.index_manager import get_index_manager
 from plugins_market.retrieval.search import retrieval_search  # noqa: F401  (被测试 monkeypatch)
 from plugins_market.validation import extract_plugin_metadata
@@ -233,8 +234,8 @@ def _normalize_agent_list_query(query: PluginListQuery) -> PluginListQuery:
 
 
 def _moderation_for_publish(*, user_id: str, plugin_type: str | None) -> tuple[str | None, str | None]:
-    """非 moderated 类型始终已通过；Skill/SwarmSkill/五类 Agent 由普通用户发布为审核中，系统管理员发布为通过。"""
-    if not is_moderated_market_asset_type(plugin_type):
+    """Reviewed assets wait for human moderation; untouched non-moderated assets pass directly."""
+    if not is_moderated_market_asset_type(plugin_type) and not _asset_uses_package_scan(plugin_type):
         return MODERATION_APPROVED, None
     if (user_id or "").strip() == (settings.system_admin_user or "").strip():
         return MODERATION_APPROVED, None
@@ -281,8 +282,8 @@ def _latest_version_row_from_asset_versions(
 
 def _apply_skill_asset_aggregate_from_versions(db: Session, asset_id: str) -> None:
     """
-    按版本行重算 moderated 资产的 market_assets 聚合：moderation_status、moderation_reject_reason、
-    public_latest_version、publish_result。非 moderated 则视为已通过，public_latest 跟随 latest。
+    按版本行重算受审查资产的 market_assets 聚合：moderation_status、moderation_reject_reason、
+    public_latest_version、publish_result。未被审查的非 moderated 资产直接视为已通过。
     调用方在事务内执行；不 commit。
     """
     # SessionLocal uses autoflush=False. Flush first so aggregate queries can see
@@ -293,7 +294,13 @@ def _apply_skill_asset_aggregate_from_versions(db: Session, asset_id: str) -> No
     asset = asset_repo.get_by_asset_id(asset_id)
     if not asset:
         return
-    if not is_moderated_market_asset_type(asset.plugin_type):
+    moderation_status = str(getattr(asset, "moderation_status", None) or "").strip().upper()
+    package_scan_asset = _asset_uses_package_scan(asset.plugin_type) or (
+        getattr(asset, "publish_result", None)
+        in (PUBLISH_RESULT_REVIEWING, PUBLISH_RESULT_PENDING_MODERATION, PUBLISH_RESULT_FAILED)
+        or moderation_status in (MODERATION_PENDING, MODERATION_REJECTED)
+    )
+    if not is_moderated_market_asset_type(asset.plugin_type) and not package_scan_asset:
         asset.moderation_status = MODERATION_APPROVED
         asset.moderation_reject_reason = None
         asset.public_latest_version = asset.latest_version
@@ -326,7 +333,17 @@ def _apply_skill_asset_aggregate_from_versions(db: Session, asset_id: str) -> No
                 if ct > pct or (ct == pct and (v.version or "") > (public_row.version or "")):
                     public_row = v
 
-    if any_approved:
+    latest_version_row = _latest_version_row_from_asset_versions(versions, asset.latest_version)
+    latest_publish_result = _resolved_version_publish_result_value(latest_version_row)
+    has_publish_state = any(_resolved_version_publish_result_value(v) for v in versions)
+    has_moderation_state = any(
+        str(getattr(v, "moderation_status", None) or "").strip() for v in versions
+    )
+    legacy_row = not has_publish_state and not has_moderation_state
+    if legacy_row:
+        asset.moderation_status = MODERATION_APPROVED
+        asset.moderation_reject_reason = None
+    elif any_approved:
         asset.moderation_status = MODERATION_APPROVED
         asset.moderation_reject_reason = None
     elif any_pending:
@@ -337,8 +354,7 @@ def _apply_skill_asset_aggregate_from_versions(db: Session, asset_id: str) -> No
         asset.moderation_reject_reason = (latest_rejected.moderation_reject_reason or None) if latest_rejected else None
 
     asset.public_latest_version = public_row.version if public_row else None
-    latest_version_row = _latest_version_row_from_asset_versions(versions, asset.latest_version)
-    asset.publish_result = _resolved_version_publish_result_value(latest_version_row)
+    asset.publish_result = latest_publish_result
     db.add(asset)
 
 
@@ -521,20 +537,33 @@ def _get_system_failed_review(
     return review
 
 
+def _asset_uses_package_scan(plugin_type: str | None) -> bool:
+    return bool(
+        settings.package_scan_enabled
+        and not is_skill_like_plugin_type(plugin_type)
+        and is_package_scan_plugin_type(plugin_type, PACKAGE_SCAN_PLUGIN_TYPES)
+    )
+
+
 def _restart_same_artifact_system_review_if_needed(
     db: Session,
     asset: MarketAssetDB,
     version_row: MarketAssetVersionDB,
-    needs_skill_review: bool,
+    needs_system_review: bool,
 ) -> bool:
-    if not needs_skill_review:
+    if not needs_system_review:
         return False
     review = _get_system_failed_review(db, version_row)
     if review is None:
         return False
     ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     version_row.publish_result = PUBLISH_RESULT_REVIEWING
-    version_row.moderation_status = MODERATION_PENDING
+    if is_moderated_market_asset_type(asset.plugin_type) or _asset_uses_package_scan(
+        asset.plugin_type
+    ):
+        version_row.moderation_status = MODERATION_PENDING
+    else:
+        version_row.moderation_status = MODERATION_APPROVED
     version_row.moderation_reject_reason = None
     initialize_skill_review(
         db=db,
@@ -561,6 +590,23 @@ def _ensure_skill_review_model_configured(needs_skill_review: bool) -> None:
             "MARKET_SKILL_REVIEW_MODEL_API_KEY、MARKET_SKILL_REVIEW_MODEL_NAME 后重试"
         ),
         error_code="SKILLHUB_REVIEW_MODEL_NOT_CONFIGURED",
+        error_class="upstream",
+    )
+
+
+def _ensure_agentos_scan_configured(needs_scan: bool) -> None:
+    if not needs_scan:
+        return
+    if settings.agentos_scan_url.strip():
+        return
+    raise BusinessError(
+        code=503,
+        error="agentos_scan_not_configured",
+        message=(
+            "安全扫描已开启，但未配置扫描服务地址；"
+            "请配置 SCANNER_AGENTOS_URL 后重试"
+        ),
+        error_code="SKILLHUB_AGENTOS_SCAN_NOT_CONFIGURED",
         error_class="upstream",
     )
 
@@ -841,8 +887,8 @@ def publish(
             error_code="SKILLHUB_PLUGIN_VERSION_INVALID",
             error_class="validation",
         )
-    # 开关：开启后拒绝 tools / mcp-stdio / restful-api 等非 moderated 类型；
-    # 放行审核类型与应用（审核或系统身份免审由 _moderation_for_publish 处理）。
+    # 开启后拒绝 tools / mcp-stdio / restful-api 等非 moderated 类型；
+    # Agent 资产（含 agent-mcp）走审核流程，不受此开关影响。
     if settings.block_nonskill_plugin_publish and not is_moderated_market_asset_type(rt):
         raise PublishError(
             code=403,
@@ -985,18 +1031,30 @@ def publish(
     needs_skill_review = bool(
         supports_system_skill_review and settings.skill_review_enabled and not is_system_admin_publisher
     )
+    needs_package_scan = (
+        _asset_uses_package_scan(plugin_type) and not is_system_admin_publisher
+    )
+    needs_system_review = needs_skill_review or needs_package_scan
     notify_review_admins_after_publish = bool(
-        is_moderated_publish and not needs_skill_review and not is_system_admin_publisher
+        is_moderated_publish and not needs_system_review and not is_system_admin_publisher
     )
     initial_publish_result: str | None = None
-    if is_moderated_publish:
+    if is_moderated_publish or needs_package_scan:
         initial_publish_result, _ = initial_skill_publish_state(
-            skill_review_enabled=bool(supports_system_skill_review and settings.skill_review_enabled),
+            skill_review_enabled=bool(needs_skill_review or needs_package_scan),
             is_system_admin_publisher=is_system_admin_publisher,
+            is_moderated=bool(is_moderated_publish or needs_package_scan),
         )
-    initial_version_publish_result = initial_publish_result if is_moderated_publish else PUBLISH_RESULT_SUCCESS
+    if is_moderated_publish or needs_package_scan:
+        initial_version_publish_result = initial_publish_result
+    else:
+        initial_version_publish_result = PUBLISH_RESULT_SUCCESS
     _validate_asset_name_immutable_for_skill(existing_asset, name, plugin_type)
-    _ensure_skill_review_model_configured(needs_skill_review)
+    _ensure_skill_review_model_configured(needs_skill_review and settings.skill_review_engine == "legacy")
+    _ensure_agentos_scan_configured(
+        needs_package_scan
+        or (needs_skill_review and settings.skill_review_engine == "agentos")
+    )
     # This also applies to system publishers and same-artifact retries.
     validate_skillpack_for_publish(
         content=content, name=name, version=version, plugin_type=publish_plugin_type,
@@ -1026,7 +1084,7 @@ def publish(
             db,
             asset_for_result,
             existing_version,
-            needs_skill_review,
+            needs_system_review,
         ):
             db.commit()
             db.refresh(asset_for_result)
@@ -1182,7 +1240,7 @@ def publish(
             )
             db.add(asset_obj)
             db.add(version_obj)
-            if needs_skill_review:
+            if needs_system_review:
                 initialize_skill_review(
                     db=db,
                     asset_id=asset_id,
@@ -1278,7 +1336,7 @@ def publish(
                     publish_result=initial_version_publish_result,
                 )
                 db.add(version_row)
-            if needs_skill_review:
+            if needs_system_review:
                 initialize_skill_review(
                     db=db,
                     asset_id=asset_id,
@@ -1436,8 +1494,6 @@ def _filter_skill_version_strings_for_viewer(
     viewer: ViewerContext,
     db: Session | None = None,
 ) -> List[str]:
-    if not is_moderated_market_asset_type(plugin_type):
-        return [r.version for r in vrows]
     return [row.version for row in vrows if viewer.can_see_skill_version_row(asset, row, db)]
 
 
@@ -2005,7 +2061,12 @@ def _skill_visible_to_marketplace_viewer(
     if (getattr(asset, "visibility", None) or "public").strip().lower() == "private":
         return False
     if not is_moderated_market_asset_type(asset.plugin_type):
-        return True
+        publish_result = (getattr(asset, "publish_result", None) or "").strip()
+        public_latest = (getattr(asset, "public_latest_version", None) or "").strip()
+        moderation_status = str(getattr(asset, "moderation_status", None) or "").strip().upper()
+        if not public_latest and moderation_status in ("", "APPROVED"):
+            return publish_result in ("", PUBLISH_RESULT_SUCCESS)
+        return bool(public_latest)
     return is_skill_asset_publicly_visible(
         publish_result=getattr(asset, "publish_result", None),
         moderation_status=getattr(asset, "moderation_status", None),
@@ -2075,15 +2136,18 @@ def get_plugin_version_detail_service(
         raise _http_exception(status.HTTP_404_NOT_FOUND, "Version not found")
 
     is_skill_plugin = is_skill_like_plugin_type(asset.plugin_type)
+    is_package_scan_asset = _asset_uses_package_scan(asset.plugin_type)
     resolved_publish_result = _resolved_version_publish_result_value(version_row)
-    skill_review_visible = bool(is_skill_plugin and settings.skill_review_enabled)
+    review_visible = bool(
+        (is_skill_plugin and settings.skill_review_enabled) or is_package_scan_asset
+    )
     review_row = None
     needs_review_row_for_reason = bool(
-        is_skill_plugin
+        (is_skill_plugin or is_package_scan_asset)
         and resolved_publish_result == PUBLISH_RESULT_FAILED
         and (getattr(version_row, "moderation_status", None) or "").strip().upper() != MODERATION_REJECTED
     )
-    if is_skill_plugin and (skill_review_visible or needs_review_row_for_reason):
+    if review_visible or needs_review_row_for_reason:
         review_row = (
             db.query(MarketSkillReviewDB)
             .filter(
@@ -2092,7 +2156,7 @@ def get_plugin_version_detail_service(
             )
             .first()
         )
-    review_summary = build_review_summary(review_row) if skill_review_visible else None
+    review_summary = build_review_summary(review_row) if review_visible else None
     view_count_value = int(asset.view_count or 0)
     try:
         updated_rows = asset_repo.increase_view_count_atomic(asset_id=asset.asset_id)
@@ -2174,14 +2238,14 @@ def get_plugin_version_detail_service(
         preview_url=_preview_presigned_url_from_file_path(
             storage, version_row.file_path, version_row.has_preview
         ),
-        review_status=review_row.review_status if skill_review_visible and review_row else None,
-        review_failed_reason=review_row.review_failed_reason if skill_review_visible and review_row else None,
+        review_status=review_row.review_status if review_visible and review_row else None,
+        review_failed_reason=review_row.review_failed_reason if review_visible and review_row else None,
         review_summary=review_summary,
-        review_sections=review_row.sections_json if skill_review_visible and review_row else None,
-        review_mode=review_row.review_mode if skill_review_visible and review_row else None,
+        review_sections=review_row.sections_json if review_visible and review_row else None,
+        review_mode=review_row.review_mode if review_visible and review_row else None,
         review_engine=review_summary.get("review_engine") if review_summary else None,
         model_name=review_summary.get("model_name") if review_summary else None,
-        trace_id=review_row.trace_id if skill_review_visible and review_row else None,
+        trace_id=review_row.trace_id if review_visible and review_row else None,
         install_count=int(asset.install_count or 0),
         view_count=view_count_value,
         update_time=_version_detail_update_time_ms(asset, version_row),

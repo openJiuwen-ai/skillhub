@@ -9,11 +9,29 @@ from skill_review.domain.types import ReviewFindingDraft
 FINDING_PENALTY = {"high": 25, "medium": 12, "low": 4, "info": 1}
 
 
-def aggregate_review_result(findings: list[ReviewFindingDraft]) -> dict[str, Any]:
-    sections = [_build_section(section, findings) for section in list_review_sections()]
+def aggregate_review_result(
+    findings: list[ReviewFindingDraft],
+    *,
+    only_sections_with_findings: bool = False,
+    target_kind: str = "skill",
+) -> dict[str, Any]:
+    section_defs = list_review_sections(target_kind)
+    check_section_keys: dict[str, set[str]] = {}
+    for section in section_defs:
+        for check in section["checks"]:
+            check_section_keys.setdefault(check["check_id"], set()).add(section["key"])
+    sections = [
+        _build_section(section, findings, check_section_keys)
+        for section in section_defs
+    ]
     all_findings = _flatten_section_findings(sections)
     overall = "rejected" if _has_blocking_finding(all_findings) else "approved"
     risk = _derive_risk(all_findings)
+    visible_sections = (
+        [section for section in sections if section["metrics"]["finding_count"] > 0]
+        if only_sections_with_findings
+        else sections
+    )
     return {
         "review_id": f"rv_{int(time.time() * 1000)}",
         "score": _average_score(sections),
@@ -22,12 +40,19 @@ def aggregate_review_result(findings: list[ReviewFindingDraft]) -> dict[str, Any
         "conclusion": _build_conclusion(overall, sections),
         "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "metrics": _build_review_metrics(sections),
-        "sections": sections,
+        "sections": visible_sections,
     }
 
 
-def _build_section(section: dict[str, Any], findings: list[ReviewFindingDraft]) -> dict[str, Any]:
-    checks = [_build_check(section, check, findings) for check in section["checks"]]
+def _build_section(
+    section: dict[str, Any],
+    findings: list[ReviewFindingDraft],
+    check_section_keys: dict[str, set[str]],
+) -> dict[str, Any]:
+    checks = [
+        _build_check(section, check, findings, check_section_keys)
+        for check in section["checks"]
+    ]
     metrics = _build_section_metrics(checks)
     status = _derive_section_status(checks)
     return {
@@ -61,12 +86,16 @@ def _build_check(
     section: dict[str, Any],
     check: dict[str, str],
     findings: list[ReviewFindingDraft],
+    check_section_keys: dict[str, set[str]],
 ) -> dict[str, Any]:
-    check_findings = [
-        _normalize_finding(finding, index)
-        for index, finding in enumerate(findings)
-        if finding.check_id == check["check_id"]
-    ]
+    check_findings = []
+    for index, finding in enumerate(findings):
+        if finding.check_id != check["check_id"]:
+            continue
+        owner_keys = check_section_keys.get(finding.check_id, set())
+        if finding.section_key != section["key"] and finding.section_key in owner_keys:
+            continue
+        check_findings.append(_normalize_finding(finding, index))
     status = _derive_check_status(check_findings)
     return {
         "check_id": check["check_id"],

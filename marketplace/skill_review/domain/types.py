@@ -3,7 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-SectionKey = Literal["auditability", "instruction", "data_asset", "execution", "authorization", "supply_chain"]
+SectionKey = Literal[
+    "auditability",
+    "instruction",
+    "data_asset",
+    "execution",
+    "authorization",
+    "supply_chain",
+    "package_integrity",
+    "mcp_security",
+]
 Severity = Literal["high", "medium", "low", "info"]
 Confidence = Literal["high", "medium", "low"]
 GateRecommendation = Literal["block", "attention", "info"]

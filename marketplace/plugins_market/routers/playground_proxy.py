@@ -24,6 +24,7 @@ from plugins_market.core.playground_state import (
     PlaygroundSessionRecord,
     get_playground_state_store,
 )
+from plugins_market.core.publish_result import is_skill_version_publicly_visible
 from plugins_market.repositories.playground_quota_repository import PlaygroundQuotaRepository
 
 logger = get_logger(__name__)
@@ -40,6 +41,25 @@ def _get_probe_client() -> httpx.AsyncClient:
     if _probe_client is None:
         _probe_client = httpx.AsyncClient(timeout=5.0)
     return _probe_client
+
+
+def _skill_version_is_playable(
+    version_moderation: str | None,
+    version_publish_result: str | None,
+    asset_publish_result: str | None = None,
+    asset_public_latest_version: str | None = None,
+    version: str | None = None,
+) -> bool:
+    """Return whether a version may be executed in the playground."""
+    if version_moderation not in (None, "APPROVED"):
+        return False
+    return is_skill_version_publicly_visible(
+        asset_publish_result=asset_publish_result,
+        asset_public_latest_version=asset_public_latest_version,
+        version=version,
+        version_publish_result=version_publish_result,
+        version_moderation_status=version_moderation,
+    )
 
 
 def _runner_url(path: str = "", base: str = "") -> str:
@@ -297,6 +317,7 @@ async def _inject_skill_content(body: bytes) -> bytes:
             build_package_name,
             download_archive,
             resolve_archive_key,
+            safe_package_filename,
         )
     except ImportError as exc:
         logger.warning("playground proxy: import failed, skip skill content injection: %s", exc)
@@ -325,12 +346,22 @@ async def _inject_skill_content(body: bytes) -> bytes:
                 logger.warning("playground proxy: version not found: %s@%s", skill_id, version)
                 return body
             version_moderation = getattr(row, "moderation_status", None)
-            if version_moderation not in (None, "APPROVED"):
+            version_publish_result = getattr(row, "publish_result", None)
+            if not _skill_version_is_playable(
+                version_moderation,
+                version_publish_result,
+                getattr(asset, "publish_result", None),
+                getattr(asset, "public_latest_version", None),
+                getattr(row, "version", None),
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail={
                         "error": "skill_not_approved",
-                        "message": f"该 Skill 版本尚未通过审核（状态：{version_moderation}），无法在 Playground 中执行",
+                        "message": (
+                            "该 Skill 版本尚未通过审核（状态："
+                            f"{version_moderation or version_publish_result}），无法在 Playground 中执行"
+                        ),
                     },
                 )
             package_name = build_package_name(asset, row)
@@ -340,7 +371,7 @@ async def _inject_skill_content(body: bytes) -> bytes:
         # S3 下载放线程池
         def _download() -> bytes:
             with tempfile.TemporaryDirectory(prefix="playground_proxy_") as tmp:
-                local = Path(tmp) / package_name
+                local = Path(tmp) / safe_package_filename(package_name)
                 download_archive(storage, archive_key, local)
                 return local.read_bytes()
 
