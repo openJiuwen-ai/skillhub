@@ -193,6 +193,39 @@ class AssetVersionDeleteData(PluginVersionDeleteData):
     ]
 
 
+BATCH_DELETE_ASSET_IDS_MAX = 100
+
+
+class PluginBatchDeleteRequest(BaseModel):
+    """POST /api/v1/plugins/batch-delete 的请求体。"""
+
+    asset_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=BATCH_DELETE_ASSET_IDS_MAX,
+        description="要删除的资产 ID 列表，删除每个资产的全部版本",
+    )
+
+
+class PluginBatchDeleteItem(BaseModel):
+    asset_id: str
+    ok: bool
+    version: Optional[str] = None
+    plugin_type: Optional[str] = None
+    asset_type: Optional[str] = None
+    skill_name: Optional[str] = None
+    skill_display_name: Optional[str] = None
+    error: Optional[str] = None
+    message: Optional[str] = None
+
+
+class PluginBatchDeleteData(BaseModel):
+    total: int
+    succeeded: int
+    failed: int
+    items: list[PluginBatchDeleteItem]
+
+
 class PluginTemplatePresignData(BaseModel):
     """GET /plugins/publish-template 返回的预签名下载信息。"""
 
