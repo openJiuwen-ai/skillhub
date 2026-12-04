@@ -1,11 +1,21 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import json
+import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from common.redis_namespace import normalize_redis_key_prefix
 from pydantic import AliasChoices, Field, field_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+try:
+    from dotenv import dotenv_values
+except ImportError:  # python-dotenv is optional in some deployment images
+    dotenv_values = None
+
+PACKAGE_SCAN_PLUGIN_TYPES = frozenset({"tools", "mcp-stdio", "restful-api"})
 
 DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
 DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
@@ -34,6 +44,114 @@ def _default_privacy_statement_file() -> str:
 
 def _default_publish_guide_file() -> str:
     return _default_marketplace_markdown("publish-guide.md")
+
+
+def _env_float(name: str, default: float, env: dict[str, str] | None = None) -> float:
+    """Read a float env var, falling back to *default* on bad input."""
+    source = os.environ if env is None else env
+    try:
+        return float(source.get(name, str(default)))
+    except (ValueError, TypeError):
+        return default
+
+
+def _scanner_env_values() -> dict[str, str]:
+    """Merge process env with the project ``.env`` file.
+
+    Pydantic reads ``.env`` into the Settings model, not into ``os.environ``.
+    Scanner keys are loaded dynamically here, so read the same files to keep
+    the documented ``.env`` path working.
+    """
+    values = dict(os.environ)
+    candidates = [
+        Path.cwd() / ".env",
+        Path(__file__).resolve().parents[3] / ".env",
+    ]
+    if dotenv_values is None:
+        return values
+    for path in candidates:
+        if not path.is_file():
+            continue
+        for key, value in dotenv_values(path).items():
+            if value is not None and key not in values:
+                values[key] = value
+    return values
+
+
+@dataclass
+class ScannerConfigEntry:
+    """Individual scanner configuration entry.
+
+    Populated from ``SCANNER_<NAME>_*`` env vars.  ``url`` / ``auth_token`` /
+    polling settings configure the scanner's HTTP service.
+    """
+
+    enabled: bool = False
+    timeout_seconds: int = 300
+    url: str = ""
+    auth_token: str = ""
+    poll_interval_seconds: float = 1.0
+    connect_timeout_seconds: float = 5.0
+
+
+def _load_scanner_configs() -> dict[str, ScannerConfigEntry]:
+    """Scan SCANNER_<NAME>_* env vars and build scanner config dict.
+
+    For each SCANNER_<NAME>_ENABLED env var found:
+      - scanner name = lowercased <NAME>
+      - enabled = True if value is truthy ("true", "1", "yes")
+      - timeout_seconds = from SCANNER_<NAME>_TIMEOUT_SECONDS (default 300)
+      - url / auth_token / poll_interval_seconds / connect_timeout_seconds
+        from the matching SCANNER_<NAME>_* env vars
+
+    Non-numeric values fall back to defaults (do not crash Settings).
+    """
+    configs: dict[str, ScannerConfigEntry] = {}
+    env = {str(key).upper(): str(value) for key, value in _scanner_env_values().items()}
+
+    def scanner_value(name: str, suffix: str, default: str) -> str:
+        # Accept both the documented SCANNER_* form and the MARKET_* form used
+        # by the rest of the settings, regardless of the key's casing.
+        upper_name = name.upper()
+        for prefix in (f"MARKET_SCANNER_{upper_name}", f"SCANNER_{upper_name}"):
+            key = f"{prefix}_{suffix}"
+            if key in env:
+                return env[key]
+        return default
+
+    for env_key in env:
+        match = re.match(
+            r"^(?:MARKET_)?SCANNER_([A-Z0-9_]+)_"
+            r"(?:ENABLED|URL|AUTH_TOKEN|TIMEOUT_SECONDS|"
+            r"POLL_INTERVAL_SECONDS|CONNECT_TIMEOUT_SECONDS)$",
+            env_key,
+        )
+        if not match:
+            continue
+        name = match.group(1).lower()
+        if name in configs:
+            continue
+        try:
+            timeout_seconds = int(scanner_value(name, "TIMEOUT_SECONDS", "300"))
+        except (ValueError, TypeError):
+            timeout_seconds = 300
+        configs[name] = ScannerConfigEntry(
+            enabled=scanner_value(name, "ENABLED", "").strip().lower() in ("true", "1", "yes"),
+            timeout_seconds=timeout_seconds,
+            url=scanner_value(name, "URL", "").strip(),
+            auth_token=scanner_value(name, "AUTH_TOKEN", "").strip(),
+            poll_interval_seconds=_env_float(
+                f"MARKET_SCANNER_{name.upper()}_POLL_INTERVAL_SECONDS",
+                _env_float(f"SCANNER_{name.upper()}_POLL_INTERVAL_SECONDS", 1.0, env),
+                env,
+            ),
+            connect_timeout_seconds=_env_float(
+                f"MARKET_SCANNER_{name.upper()}_CONNECT_TIMEOUT_SECONDS",
+                _env_float(f"SCANNER_{name.upper()}_CONNECT_TIMEOUT_SECONDS", 5.0, env),
+                env,
+            ),
+        )
+    return configs
 
 
 class Settings(BaseSettings):
@@ -578,12 +696,28 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Skill 发布自动审查总开关
-    skill_review_enabled: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("MARKET_SKILL_REVIEW_ENABLED", "SKILL_REVIEW_ENABLED"),
+    # Skill 发布审查引擎：off、legacy、agentos。
+    # off 保持原流程；legacy 只跑原语义审查；agentos 只跑安全扫描器。
+    skill_review_engine: str = Field(
+        default="legacy",
+        validation_alias=AliasChoices(
+            "MARKET_SKILL_REVIEW_ENGINE",
+            "SKILL_REVIEW_ENGINE",
+        ),
     )
 
+    # 非 Skill 资产的包扫描引擎：off、agentos。
+    package_review_engine: str = Field(
+        default="off",
+        validation_alias=AliasChoices(
+            "MARKET_PACKAGE_REVIEW_ENGINE",
+            "PACKAGE_REVIEW_ENGINE",
+        ),
+    )
+
+    # 兼容内部调用：由上面的 engine 推导，不再直接读取环境变量。
+    skill_review_enabled: bool = Field(default=False, exclude=True)
+    package_scan_enabled: bool = Field(default=False, exclude=True)
     # 开关：允许审核员审核自己发布的 Skill。默认关闭（安全优先）；如需自审自审场景，置
     # MARKET_ALLOW_SELF_MODERATION=true。仅当发布者同时也是拥有审核权限的市场审核员时才生效，
     # 不会绕过 is_market_moderation_admin 权限校验。
@@ -644,6 +778,12 @@ class Settings(BaseSettings):
             "MARKET_SKILL_REVIEW_MODEL_TIMEOUT_SECONDS",
             "SKILL_REVIEW_MODEL_TIMEOUT_SECONDS",
         ),
+    )
+
+    # Scanner 插件配置：动态从 SCANNER_<NAME>_{ENABLED,TIMEOUT_SECONDS,URL,AUTH_TOKEN,
+    # POLL_INTERVAL_SECONDS,CONNECT_TIMEOUT_SECONDS} 环境变量加载。空 dict = 无 scanner 注册。
+    skill_review_scanners: dict[str, ScannerConfigEntry] = Field(
+        default_factory=_load_scanner_configs,
     )
 
     # 接口日志开关（默认开启）
@@ -829,11 +969,30 @@ class Settings(BaseSettings):
         s = "" if v is None else str(v).strip()
         return s or "system_admin"
 
-    class Config:
-        env_prefix = "MARKET_"
-        env_file = "../../../.env"
-        case_sensitive = False
-        extra = "ignore"
+    def model_post_init(self, __context: object) -> None:
+        skill_engine = (self.skill_review_engine or "off").strip().lower()
+        package_engine = (self.package_review_engine or "off").strip().lower()
+        if skill_engine not in {"off", "legacy", "agentos"}:
+            skill_engine = "off"
+        if package_engine not in {"off", "agentos"}:
+            package_engine = "off"
+        self.skill_review_engine = skill_engine
+        self.package_review_engine = package_engine
+        self.skill_review_enabled = skill_engine != "off"
+        self.package_scan_enabled = package_engine == "agentos"
+        if "agentos" in {skill_engine, package_engine}:
+            entry = self.skill_review_scanners.get("agentos")
+            if entry is None:
+                entry = ScannerConfigEntry()
+                self.skill_review_scanners["agentos"] = entry
+            entry.enabled = True
+
+    model_config = SettingsConfigDict(
+        env_prefix="MARKET_",
+        env_file="../../../.env",
+        case_sensitive=False,
+        extra="ignore",
+    )
 
 
 def parse_review_admin_usernames_value(raw: str) -> list[str]:
