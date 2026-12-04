@@ -252,6 +252,34 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertTrue(any(n.replace("\\", "/").endswith("plugin.yaml") for n in names))
             self.assertTrue(any(n.replace("\\", "/").endswith("pack-demo/manifest.json") for n in names))
 
+    def test_validate_rejects_files_outside_wrapped_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("extra-file", Path(tmp), plugin_type="agent-plugin")
+            misplaced = root / "helpers.py"
+            misplaced.write_text("pass\n", encoding="utf-8")
+
+            validation = plugin_validate(root)
+            self.assertFalse(validation.ok)
+            self.assertTrue(any("helpers.py" in error for error in validation.errors))
+            with self.assertRaisesRegex(ValueError, "helpers.py"):
+                plugin_pack(root)
+
+            misplaced.rename(root / "extra-file" / misplaced.name)
+            self.assertTrue(plugin_validate(root).ok)
+            packed = plugin_pack(root)
+            with zipfile.ZipFile(packed) as archive:
+                self.assertIn("extra-file-0.0.1/extra-file/helpers.py", archive.namelist())
+
+    def test_install_accepts_legacy_wrapped_outer_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            root = plugin_init("legacy-demo", directory, plugin_type="agent-plugin")
+            archive = plugin_pack(root, directory / "out")
+            with zipfile.ZipFile(archive, "a") as bundle:
+                bundle.writestr("legacy-demo-0.0.1/helpers.py", "pass\n")
+            installed = plugin_install(archive, extract_dir=directory / "installed")
+            self.assertTrue((installed / "helpers.py").is_file())
+
     def test_pack_excludes_plugin_out_directory(self) -> None:
         """mcp/rest 整目录打包时不应包含插件根目录下的 out/（避免历史 zip 被打进新包）。"""
         with tempfile.TemporaryDirectory() as tmp:
