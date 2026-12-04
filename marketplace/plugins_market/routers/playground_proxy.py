@@ -1,5 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 """Playground 反向代理：/api/v1/playground/* → skill-runner。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +30,11 @@ from plugins_market.repositories.playground_quota_repository import PlaygroundQu
 
 logger = get_logger(__name__)
 
+
 # 会话跟踪状态走 state store：单实例=内存，多实例=Redis
-_store = get_playground_state_store
+def _store():
+    # 每次按模块内公开的 get_playground_state_store 取值，便于测试替换实现
+    return get_playground_state_store()
 
 # 进程级单例，避免每次验活新建连接池
 _probe_client: httpx.AsyncClient | None = None
@@ -70,25 +75,53 @@ async def _release_session(session_id: str) -> None:
     await _store().release_session(session_id)
 
 
+async def _touch_session(session_id: str) -> None:
+    """校验通过且记录存在时续期 TTL；键不存在则不重建。"""
+    await _store().touch_session(
+        session_id, settings.playground_session_ttl_seconds
+    )
+
+
 async def _check_session_token(session_id: str, request: Request) -> bool:
-    """能力令牌校验：EventSource/sendBeacon 带不了 header，用 ?pt= 查询参数。"""
+    """能力令牌校验：EventSource/sendBeacon 带不了 header，用 ?pt= 查询参数。
+
+    会话记录或令牌缺失时拒绝（fail-closed），避免仅凭已知 session_id 绕过鉴权。
+    令牌匹配后才续期记录 TTL。
+    """
     rec = await _store().get_session(session_id)
     if rec is None or not rec.token:
-        return True
+        return False
     supplied = request.query_params.get("pt", "")
-    return secrets.compare_digest(supplied, rec.token)
+    if not secrets.compare_digest(supplied, rec.token):
+        return False
+    await _touch_session(session_id)
+    return True
 
 
 async def _ensure_session_owner(session_id: str, auth: AuthContext) -> None:
-    """归属校验：记录不存在时放行（避免重启锁死）。"""
+    """归属校验：记录不存在或归属为空时拒绝（fail-closed）。管理员豁免不变。
+
+    属主校验通过后才续期记录 TTL。管理员豁免不依赖记录，故不续期。
+    """
     if auth.is_admin:
         return
     rec = await _store().get_session(session_id)
-    if rec is not None and rec.user_id and rec.user_id != auth.acting_user_id:
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "session_not_found", "message": "会话不存在或已失效"},
+        )
+    if not rec.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "session_orphaned", "message": "会话归属缺失，拒绝操作"},
+        )
+    if rec.user_id != auth.acting_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
         )
+    await _touch_session(session_id)
 
 
 def _refund_quota(quota_repo: PlaygroundQuotaRepository | None, user_id: str) -> None:
@@ -406,7 +439,7 @@ def _next_midnight_utc() -> str:
     return tomorrow.isoformat()
 
 
-async def _forward(
+async def forward_to_runner(
     request: Request,
     target: str,
     body: bytes,
@@ -567,7 +600,7 @@ async def create_session(
 
     if auth.is_admin:
         # admin 无并发/配额限制
-        resp = await _forward(request, _runner_url("sessions"), body)
+        resp = await forward_to_runner(request, _runner_url("sessions"), body)
         resp, _ = await _register_created_session(resp, auth.acting_user_id)
         return resp
 
@@ -623,7 +656,7 @@ async def create_session(
             }
 
         # 转发；失败则退回配额
-        resp = await _forward(request, _runner_url("sessions"), body)
+        resp = await forward_to_runner(request, _runner_url("sessions"), body)
         if resp.status_code >= 300:
             _refund_quota(quota_repo, auth.acting_user_id)
             return resp
@@ -661,7 +694,7 @@ async def send_message(
             )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    return await _forward(request, _runner_url(f"sessions/{session_id}/messages", base=base), body)
+    return await forward_to_runner(request, _runner_url(f"sessions/{session_id}/messages", base=base), body)
 
 
 # ── File upload (registered before catch-all) ─────────────────────────────────
@@ -763,11 +796,24 @@ async def delete_session(
     request: Request,
     auth: AuthContext = Depends(require_auth),
 ) -> Response:
-    """结束 session：校验归属 + 转发 + 释放计数。"""
-    await _ensure_session_owner(session_id, auth)
+    """结束 session：校验归属 + 转发 + 释放计数。
+
+    记录缺失时仍向 runner 转发 DELETE，避免 Redis 重启或 TTL 过期后
+    用户无法结束 skill-runner 侧会话。消息 / stream / beacon 仍 fail-closed。
+    """
+    rec = await _store().get_session(session_id)
+    if rec is not None or auth.is_admin:
+        await _ensure_session_owner(session_id, auth)
+    else:
+        logger.warning(
+            "playground delete_session forwarding without session record "
+            "session_id=%s acting_user_id=%s",
+            session_id,
+            auth.acting_user_id,
+        )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await _forward(request, _runner_url(f"sessions/{session_id}", base=base), body)
+    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}", base=base), body)
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -783,7 +829,7 @@ async def session_beacon(session_id: str, request: Request) -> Response:
         )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await _forward(request, _runner_url(f"sessions/{session_id}/beacon", base=base), body)
+    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}/beacon", base=base), body)
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -806,4 +852,4 @@ async def playground_proxy(path: str, request: Request) -> Response:
     body = await request.body()
     # SSE 需要流式透传
     is_stream = request.method == "GET" and path.endswith("/stream")
-    return await _forward(request, _runner_url(path, base=base), body, stream=is_stream)
+    return await forward_to_runner(request, _runner_url(path, base=base), body, stream=is_stream)
