@@ -312,6 +312,7 @@
     "reviewEvidence": "证据明细",
     "reviewNoEvidence": "当前检查项未发现命中证据。",
     "reviewNoStructuredEvidence": "当前没有可展示的结构化审查结果。",
+    "reviewScannerPassedNoFindings": "扫描已通过，未发现风险。",
     "reviewChooseCheck": "请选择左侧能力项查看详情。",
     "reviewOnlySemanticHint": "该问题来自 AI 语义补充结论，当前没有可定位的源码片段。",
     "reviewNoSourceSnippet": "当前没有可展示的源码片段。",

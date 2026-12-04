@@ -312,6 +312,7 @@
     "reviewEvidence": "Evidence",
     "reviewNoEvidence": "No matched evidence for this check.",
     "reviewNoStructuredEvidence": "No structured review result is available to display.",
+    "reviewScannerPassedNoFindings": "Scan passed with no findings.",
     "reviewChooseCheck": "Choose a check from the left to inspect details.",
     "reviewOnlySemanticHint": "This issue comes from AI semantic findings and has no exact source snippet.",
     "reviewNoSourceSnippet": "No source snippet is available for this finding.",

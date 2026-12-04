@@ -61,6 +61,12 @@ def is_moderated_market_asset_type(plugin_type: str | None) -> bool:
     return normalize_market_plugin_type(plugin_type) in MODERATED_MARKET_ASSET_TYPES
 
 
+def is_package_scan_plugin_type(plugin_type: str | None, configured_types: set[str]) -> bool:
+    """该资产类型是否启用 package scan。"""
+    normalized = {normalize_market_plugin_type(item) for item in configured_types}
+    return normalize_market_plugin_type(plugin_type) in normalized
+
+
 def moderated_asset_type_label(plugin_type: str | None) -> str:
     """审核/错误文案中的资产类型中文简称。"""
     labels = {
