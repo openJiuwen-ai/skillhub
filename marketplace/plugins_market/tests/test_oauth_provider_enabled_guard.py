@@ -37,3 +37,15 @@ def test_normalize_oauth_provider_allows_enabled_github():
 
     with patch.object(auth_mod.settings, "github_oauth_enabled", True):
         assert auth_mod.normalize_oauth_provider_header("github") == "github"
+
+
+def test_normalize_oauth_provider_stays_compatible_when_all_flags_default_false():
+    from plugins_market.core import auth as auth_mod
+
+    with (
+        patch.object(auth_mod.settings, "gitcode_oauth_enabled", False),
+        patch.object(auth_mod.settings, "github_oauth_enabled", False),
+        patch.object(auth_mod.settings, "agentos_oauth_enabled", False),
+    ):
+        assert auth_mod.normalize_oauth_provider_header("gitcode") == "gitcode"
+        assert auth_mod.normalize_oauth_provider_header("github") == "github"
