@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
@@ -129,7 +130,10 @@ def handle_validate(args) -> int:
             "errors": result.errors,
             "warnings": result.warnings,
         }
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        # Use a separate handler so JSON output does not inherit diagnostic formatting.
+        output_logger = logging.Logger("agentichub.validate", level=logging.INFO)
+        output_logger.addHandler(logging.StreamHandler(sys.stdout))
+        output_logger.info("%s", json.dumps(payload, ensure_ascii=False))
         return 0 if result.ok else 1
     if result.warnings:
         for warning in result.warnings:
