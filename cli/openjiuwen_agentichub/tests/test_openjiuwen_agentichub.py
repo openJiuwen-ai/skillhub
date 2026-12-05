@@ -7,6 +7,8 @@ import os
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -167,6 +169,25 @@ class PluginCommandsTest(unittest.TestCase):
             result = plugin_validate(plugin_root)
             self.assertFalse(result.ok)
             self.assertTrue(any("mcpServers" in e for e in result.errors))
+
+    def test_validate_json_reports_status_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("json-demo", Path(tmp), plugin_type="agent-plugin")
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["validate", str(root), "--json"]), 0)
+            passed = json.loads(output.getvalue())
+            self.assertTrue(passed["ok"])
+            self.assertEqual(passed["runtime_type"], "agent-plugin")
+            self.assertEqual(passed["errors"], [])
+
+            (root / "json-demo" / "manifest.json").unlink()
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["validate", str(root), "--json"]), 1)
+            failed = json.loads(output.getvalue())
+            self.assertFalse(failed["ok"])
+            self.assertTrue(any("manifest.json" in msg for msg in failed["errors"]))
 
     def test_validate_fails_with_missing_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

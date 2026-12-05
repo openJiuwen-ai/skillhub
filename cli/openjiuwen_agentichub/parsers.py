@@ -33,6 +33,7 @@ def _add_init_parser(plugin_subparsers) -> None:
 def _add_validate_parser(plugin_subparsers) -> None:
     validate_parser = plugin_subparsers.add_parser("validate", help="Validate plugin directory")
     validate_parser.add_argument("path", help="Plugin root path")
+    validate_parser.add_argument("--json", action="store_true", help="Print a JSON validation result")
 
 
 def _add_pack_parser(plugin_subparsers) -> None:
