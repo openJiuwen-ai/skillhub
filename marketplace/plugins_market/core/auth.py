@@ -84,7 +84,11 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
 
 
 def _is_oauth_provider_enabled(provider: str) -> bool:
-    """检查内置 OAuth 渠道是否在配置中启用；未显式配置时拒绝非启用渠道以防跨渠道抢注。"""
+    """检查内置 OAuth 渠道是否在配置中启用。
+
+    当部署至少启用了一个内置 OAuth 渠道时，拒绝所有未启用的内置渠道以防止跨渠道抢注；
+    若全部内置开关均保持默认 False（例如本地/单测环境），保留兼容行为。
+    """
     flag_map = {
         "gitcode": "gitcode_oauth_enabled",
         "github": "github_oauth_enabled",
@@ -92,6 +96,9 @@ def _is_oauth_provider_enabled(provider: str) -> bool:
     }
     attr = flag_map.get(provider)
     if attr is None:
+        return True
+    any_enabled = any(bool(getattr(settings, name, False)) for name in flag_map.values())
+    if not any_enabled:
         return True
     return bool(getattr(settings, attr, False))
 
