@@ -90,7 +90,7 @@ class HuaweiCloudIAM:
             pass
 
     @staticmethod
-    def _parse_expire_ts(expires_at: Optional[str]) -> float:
+    def parse_expire_ts(expires_at: Optional[str]) -> float:
         if not expires_at:
             return 0.0
         try:
@@ -185,7 +185,7 @@ class HuaweiCloudIAM:
             logger.info("Successfully obtained IAM token")
             with self._token_lock:
                 expire_at = token_data.get("expires_at")
-                expire_ts = self._parse_expire_ts(expire_at)
+                expire_ts = self.parse_expire_ts(expire_at)
                 self._cached_token = token
                 self._token_expire_at_ts = expire_ts or (time.time() + 300)
                 self._token_scope = scope_tuple
@@ -270,7 +270,7 @@ class HuaweiCloudIAM:
                 }
                 with self._token_lock:
                     self._cached_sts = out
-                    self._sts_expire_at_ts = self._parse_expire_ts(expires_at) or (time.time() + 300)
+                    self._sts_expire_at_ts = self.parse_expire_ts(expires_at) or (time.time() + 300)
                     self._sts_scope = scope
                 return out
             except httpx.HTTPError as e:

@@ -95,17 +95,21 @@ class _ScriptedClient:
 
 
 def _make_iam(
-    token_responses: list[httpx.Response], sts_responses: list[httpx.Response]
+    monkeypatch: pytest.MonkeyPatch,
+    token_responses: list[httpx.Response],
+    sts_responses: list[httpx.Response],
 ) -> tuple[HuaweiCloudIAM, _ScriptedClient]:
     iam = HuaweiCloudIAM(username="user", password="pass", iam_endpoint=_IAM_EP)
     client = _ScriptedClient(token_responses, sts_responses)
-    iam._client = client
+    # 通过 monkeypatch 注入假客户端（字符串成员名，避免类外访问受保护成员）
+    monkeypatch.setattr(iam, "_client", client)
     return iam, client
 
 
-def test_sts_401_refreshes_token_and_recovers() -> None:
+def test_sts_401_refreshes_token_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
     """STS 首次 401：失效 token 缓存，重新密码认证换新 token，重试一次成功。"""
     iam, client = _make_iam(
+        monkeypatch,
         token_responses=[_token_response("tok-1"), _token_response("tok-2")],
         sts_responses=[_sts_401(), _sts_ok(access="AK-FRESH")],
     )
@@ -118,13 +122,14 @@ def test_sts_401_refreshes_token_and_recovers() -> None:
     assert client.sts_auth_tokens == ["tok-1", "tok-2"]
 
 
-def test_sts_401_reuses_dead_cached_token_before_retry() -> None:
+def test_sts_401_reuses_dead_cached_token_before_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """复现线上形态：token 缓存未到期（无需重新认证）但服务端已判死。
 
     第一次调用成功后 token/STS 均入缓存；STS 过期后再调用，首个 STS 请求
     仍携带缓存的旧 token 并收到 401，随后才强制换新 token 自愈。
     """
     iam, client = _make_iam(
+        monkeypatch,
         token_responses=[
             _token_response("tok-1"),  # 首次调用：密码认证
             _token_response("tok-2"),  # 401 后：强制重新认证
@@ -147,9 +152,10 @@ def test_sts_401_reuses_dead_cached_token_before_retry() -> None:
     assert client.sts_auth_tokens == ["tok-1", "tok-1", "tok-2"]
 
 
-def test_sts_401_twice_raises_after_single_retry() -> None:
+def test_sts_401_twice_raises_after_single_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """重试后仍 401：按原行为抛 RuntimeError，不无限循环。"""
     iam, client = _make_iam(
+        monkeypatch,
         token_responses=[_token_response("tok-1"), _token_response("tok-2")],
         sts_responses=[_sts_401(), _sts_401()],
     )
@@ -161,9 +167,10 @@ def test_sts_401_twice_raises_after_single_retry() -> None:
     assert client.sts_calls == 2
 
 
-def test_sts_non_401_error_does_not_retry() -> None:
+def test_sts_non_401_error_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """非 401（如 500）与凭证失效无关，不触发重新认证重试。"""
     iam, client = _make_iam(
+        monkeypatch,
         token_responses=[_token_response("tok-1")],
         sts_responses=[_sts_500()],
     )
@@ -175,9 +182,10 @@ def test_sts_non_401_error_does_not_retry() -> None:
     assert client.sts_calls == 1
 
 
-def test_sts_cached_within_validity() -> None:
+def test_sts_cached_within_validity(monkeypatch: pytest.MonkeyPatch) -> None:
     """STS 有效期内复用缓存，不额外请求 IAM。"""
     iam, client = _make_iam(
+        monkeypatch,
         token_responses=[_token_response("tok-1")],
         sts_responses=[_sts_ok()],
     )
@@ -190,7 +198,7 @@ def test_sts_cached_within_validity() -> None:
     assert client.sts_calls == 1
 
 
-def test_parse_expire_ts_treats_naive_as_utc() -> None:
+def testparse_expire_ts_treats_naive_as_utc() -> None:
     """naive 时间串按 UTC 解析，与带 Z 后缀的结果一致。
 
     回归点：容器本地时区为 UTC+8 时，旧实现把 naive UTC 串当本地时间，
@@ -198,19 +206,19 @@ def test_parse_expire_ts_treats_naive_as_utc() -> None:
     """
     expected = datetime(2026, 11, 20, 2, 22, 42, tzinfo=timezone.utc).timestamp()
 
-    assert HuaweiCloudIAM._parse_expire_ts("2026-11-20T02:22:42") == expected
+    assert HuaweiCloudIAM.parse_expire_ts("2026-11-20T02:22:42") == expected
     assert (
-        HuaweiCloudIAM._parse_expire_ts("2026-11-20T02:22:42Z")
-        == HuaweiCloudIAM._parse_expire_ts("2026-11-20T02:22:42")
-        == HuaweiCloudIAM._parse_expire_ts("2026-11-20T02:22:42+00:00")
+        HuaweiCloudIAM.parse_expire_ts("2026-11-20T02:22:42Z")
+        == HuaweiCloudIAM.parse_expire_ts("2026-11-20T02:22:42")
+        == HuaweiCloudIAM.parse_expire_ts("2026-11-20T02:22:42+00:00")
     )
     # 微秒 + Z（华为云实际返回格式）不受影响
-    assert HuaweiCloudIAM._parse_expire_ts("2026-11-20T02:22:42.931000Z") == pytest.approx(
+    assert HuaweiCloudIAM.parse_expire_ts("2026-11-20T02:22:42.931000Z") == pytest.approx(
         expected + 0.931
     )
 
 
-def test_parse_expire_ts_invalid_falls_back_to_zero() -> None:
-    assert HuaweiCloudIAM._parse_expire_ts(None) == 0.0
-    assert HuaweiCloudIAM._parse_expire_ts("") == 0.0
-    assert HuaweiCloudIAM._parse_expire_ts("not-a-date") == 0.0
+def testparse_expire_ts_invalid_falls_back_to_zero() -> None:
+    assert HuaweiCloudIAM.parse_expire_ts(None) == 0.0
+    assert HuaweiCloudIAM.parse_expire_ts("") == 0.0
+    assert HuaweiCloudIAM.parse_expire_ts("not-a-date") == 0.0
