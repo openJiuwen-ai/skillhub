@@ -48,6 +48,12 @@ def router_register(app: FastAPI) -> None:
         )
         # 启动即初始化状态存储：多实例开关开着但没配 Redis 属配置错误，
         # 在这里快速失败，而不是等第一个请求 500
+        # A missing credential must never turn the runner into a public control plane.
+        if not settings.skill_runner_control_api_token:
+            raise RuntimeError(
+                "PLAYGROUND_ENABLED=true 需要配置 SKILL_RUNNER_CONTROL_API_TOKEN；"
+                "请通过 Secret 同时注入 marketplace 和 skill-runner"
+            )
         get_playground_state_store()
         app.include_router(playground_proxy_router, prefix="/api/v1")
         get_logger("marketplace").info(

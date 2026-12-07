@@ -9,7 +9,11 @@ import pytest
 import yaml
 
 from plugins_market.core.errors import PublishError
-from plugins_market.imports.publish_wrap import PublishMetadataOverrides, prepare_publish_zip_content
+from plugins_market.imports.publish_wrap import (
+    PublishMetadataOverrides,
+    _extract_wrapped_native_entry,
+    prepare_publish_zip_content,
+)
 from plugins_market.validation import extract_plugin_metadata
 
 
@@ -246,6 +250,88 @@ def test_prepare_publish_wraps_skill_zip_with_dir_placeholder_file(tmp_path: Pat
         member.replace("\\", "/").endswith("/scripts/run.sh")
         for member in zipfile.ZipFile(io.BytesIO(wrapped)).namelist()
     )
+
+
+def _zip_entry_bytes(path: Path) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(path, path.relative_to(path.parent).as_posix())
+    return buf.getvalue()
+
+
+def _wrapped_entry_with_bad_path(entry: Path, payload_path: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in entry.rglob("*"):
+            if path.is_file():
+                zf.write(path, path.relative_to(entry.parent).as_posix())
+        zf.writestr(payload_path, "not allowed outside the extraction directory")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "demo-skill-1.0.0/demo-skill/../../../f001-escaped.txt",
+        "demo-skill-1.0.0/demo-skill/..\\..\\f001-backslash.txt",
+        "demo-skill-1.0.0/demo-skill/C:/f001-drive.txt",
+        "/demo-skill-1.0.0/demo-skill/f001-absolute.txt",
+        "demo-skill-1.0.0/../f001-plugin-path.txt",
+    ],
+)
+def test_wrapped_native_rejects_traversal_without_outside_writes(
+    tmp_path: Path, bad_path: str,
+) -> None:
+    entry = tmp_path / "demo-skill-1.0.0"
+    _write_wrapped_skill(entry)
+    dest = tmp_path / "extract"
+    dest.mkdir()
+
+    with pytest.raises(PublishError) as raised:
+        _extract_wrapped_native_entry(
+            _wrapped_entry_with_bad_path(entry, bad_path), dest,
+        )
+
+    assert raised.value.status_code == 400
+    assert list(dest.iterdir()) == []
+    assert not (tmp_path / "f001-escaped.txt").exists()
+    assert not (tmp_path / "f001-backslash.txt").exists()
+
+
+def test_wrapped_native_rejects_symlink_before_extraction(tmp_path: Path) -> None:
+    entry = tmp_path / "demo-skill-1.0.0"
+    _write_wrapped_skill(entry)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for path in entry.rglob("*"):
+            if path.is_file():
+                zf.write(path, path.relative_to(entry.parent).as_posix())
+        link = zipfile.ZipInfo("demo-skill-1.0.0/demo-skill/link")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        zf.writestr(link, "../../outside")
+    dest = tmp_path / "extract"
+    dest.mkdir()
+
+    with pytest.raises(PublishError, match="符号链接"):
+        _extract_wrapped_native_entry(buf.getvalue(), dest)
+    assert list(dest.iterdir()) == []
+
+
+def test_wrapped_native_rejects_duplicate_normalized_paths(tmp_path: Path) -> None:
+    entry = tmp_path / "demo-skill-1.0.0"
+    _write_wrapped_skill(entry)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for path in entry.rglob("*"):
+            if path.is_file():
+                zf.write(path, path.relative_to(entry.parent).as_posix())
+        zf.writestr("demo-skill-1.0.0/demo-skill/./SKILL.md", "overwritten")
+    dest = tmp_path / "extract"
+    dest.mkdir()
+
+    with pytest.raises(PublishError, match="重复文件路径"):
+        _extract_wrapped_native_entry(buf.getvalue(), dest)
 
 
 def test_prepare_publish_leaves_wrapped_package_when_overrides_match(tmp_path: Path) -> None:

@@ -662,6 +662,14 @@ class Settings(BaseSettings):
         default="http://127.0.0.1:8900",
         validation_alias=AliasChoices("MARKET_SKILL_RUNNER_URL", "SKILL_RUNNER_URL"),
     )
+    # Shared credential used only for authenticated marketplace -> runner requests.
+    skill_runner_control_api_token: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SKILL_RUNNER_CONTROL_API_TOKEN",
+            "MARKET_SKILL_RUNNER_CONTROL_API_TOKEN",
+        ),
+    )
     # Playground 每日配额：每用户每自然日最多创建的 session 数（0 = 不限制；管理员始终不受限）
     playground_daily_limit: int = Field(
         default=20,
