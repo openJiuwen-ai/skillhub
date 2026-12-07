@@ -216,14 +216,12 @@ class BM25Finder:
             return BM25FinderResult(hits=[], query_text=query_text,
                                     elapsed_ms=round((perf_counter() - started) * 1000, 2))
         unique_query_terms = list(dict.fromkeys(query_terms))
-        # The final word may still be partial while typing in the Hub search box.
         tail = re.search(r"[a-z0-9]+\Z", query_text.rstrip().lower())
         prefix = tail.group() if tail else ""
         prefix_freqs: Dict[int, int] = {}
         if prefix:
             completions = {term for term in self._doc_freqs if term.startswith(prefix)}
             if completions and completions != {prefix}:
-                # Treat all completions as one query term with a shared document frequency.
                 for index, freqs in enumerate(self._doc_term_freqs):
                     matches = freqs.keys() & completions
                     if matches:
