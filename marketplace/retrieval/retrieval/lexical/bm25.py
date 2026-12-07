@@ -216,6 +216,19 @@ class BM25Finder:
             return BM25FinderResult(hits=[], query_text=query_text,
                                     elapsed_ms=round((perf_counter() - started) * 1000, 2))
         unique_query_terms = list(dict.fromkeys(query_terms))
+        # The final word may still be partial while typing in the Hub search box.
+        tail = re.search(r"[a-z0-9]+\Z", query_text.rstrip().lower())
+        prefix = tail.group() if tail else ""
+        prefix_freqs: Dict[int, int] = {}
+        if prefix:
+            completions = {term for term in self._doc_freqs if term.startswith(prefix)}
+            if completions and completions != {prefix}:
+                # Treat all completions as one query term with a shared document frequency.
+                for index, freqs in enumerate(self._doc_term_freqs):
+                    matches = freqs.keys() & completions
+                    if matches:
+                        prefix_freqs[index] = sum(freqs[term] for term in matches)
+        query_counts = Counter(query_terms)
         required_term_matches = _resolve_required_term_matches(
             unique_query_term_count=len(unique_query_terms),
             min_matches=self._config.min_query_term_matches,
@@ -227,7 +240,9 @@ class BM25Finder:
         for index, document in enumerate(self._documents):
             if document.payload in excluded:
                 continue
-            score, matched_terms = self._score_document(index=index, query_terms=query_terms)
+            score, matched_terms = self._score_document(
+                index=index, query_counts=query_counts, prefix=prefix, prefix_freqs=prefix_freqs,
+            )
             if score <= 0.0:
                 continue
             if matched_terms < required_term_matches:
@@ -291,25 +306,29 @@ class BM25Finder:
             self._doc_freqs.update(term_freqs.keys())
         self._avg_doc_length = total_length / max(1, len(self._documents))
 
-    def _score_document(self, *, index: int, query_terms: Sequence[str]) -> tuple[float, int]:
+    def _score_document(
+        self, *, index: int, query_counts: Counter[str], prefix: str, prefix_freqs: Dict[int, int],
+    ) -> tuple[float, int]:
         term_freqs = self._doc_term_freqs[index]
         doc_length = self._doc_lengths[index]
         score = 0.0
         matched_terms = 0
-        query_counts = Counter(query_terms)
         for term, qf in query_counts.items():
             tf = term_freqs.get(term, 0)
+            doc_freq = self._doc_freqs.get(term, 0)
+            if not tf and term == prefix:
+                tf = prefix_freqs.get(index, 0)
+                doc_freq = len(prefix_freqs)
             if tf <= 0:
                 continue
             matched_terms += 1
-            idf = self._idf(term)
+            idf = self._idf(doc_freq)
             denom = tf + self._config.k1 * (1.0 - self._config.b + self._config.b *
                                             (doc_length / max(self._avg_doc_length, 1e-9)))
             score += qf * idf * (((tf * (self._config.k1 + 1.0)) / max(denom, 1e-9)) + self._config.delta)
         return score, matched_terms
 
-    def _idf(self, term: str) -> float:
-        doc_freq = self._doc_freqs.get(term, 0)
+    def _idf(self, doc_freq: int) -> float:
         total_docs = len(self._documents)
         return math.log1p((total_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
