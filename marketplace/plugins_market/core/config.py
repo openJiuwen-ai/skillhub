@@ -290,6 +290,23 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_RETRIEVAL_INDEX_MAX_VERSIONS", "RETRIEVAL_INDEX_MAX_VERSIONS"),
     )
 
+    # 检索模块：事件增量 flush 总开关。队列无人写入时 flush 空转跳过，行为零变化；
+    # 置 false 可一键回退到「仅全量重建」形态。
+    retrieval_index_flush_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("MARKET_RETRIEVAL_INDEX_FLUSH_ENABLED", "RETRIEVAL_INDEX_FLUSH_ENABLED"),
+    )
+
+    # 检索模块：增量 flush 攒批窗口（秒）。窗口越大产出的索引版本数越少，
+    # 新资产可搜延迟的上限越高；默认 300s = 最坏 5 分钟可搜。
+    retrieval_index_flush_interval_seconds: int = Field(
+        default=300,
+        validation_alias=AliasChoices(
+            "MARKET_RETRIEVAL_INDEX_FLUSH_INTERVAL_SECONDS",
+            "RETRIEVAL_INDEX_FLUSH_INTERVAL_SECONDS",
+        ),
+    )
+
     # 检索模块：索引定时重建的 cron 表达式（标准 5 字段，默认每小时整点触发）
     retrieval_rebuild_cron: str = Field(
         default="0 * * * *",

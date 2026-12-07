@@ -468,6 +468,50 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
         misfire_grace_time=60,
     )
+    if settings.retrieval_index_flush_enabled and redis_client is not None:
+        from apscheduler.triggers.interval import IntervalTrigger
+
+        from plugins_market.retrieval.index_flush import IndexFlushOptions, run_index_flush
+
+        _index_flush_options = IndexFlushOptions(
+            group_prefixes={
+                "skill": skill_prefix,
+                "plugin": plugin_prefix,
+                **agent_prefixes,
+            },
+            storage=storage,
+            redis_client=redis_client,
+            index_manager=index_manager,
+            uri_scheme=uri_scheme,
+            max_index_versions=settings.retrieval_index_max_versions,
+        )
+
+        def _run_index_flush() -> None:
+            started = time.monotonic()
+            logger.info("index flush run begin")
+            run_index_flush(_index_flush_options)
+            elapsed = time.monotonic() - started
+            logger.info("index flush run end [elapsed=%.1fs]", elapsed)
+
+        async def _index_flush_job() -> None:
+            loop = asyncio.get_running_loop()
+            # 常态秒级;混合窗口含 embedding 时放宽。须小于 flush 锁 TTL(900s)。
+            try:
+                await asyncio.wait_for(loop.run_in_executor(None, _run_index_flush), timeout=600)
+            except asyncio.TimeoutError:
+                logger.error("index flush timed out after 10 minutes")
+            except Exception as exc:
+                logger.exception("index flush failed: %s", exc)
+
+        scheduler.add_job(
+            _index_flush_job,
+            IntervalTrigger(
+                seconds=max(60, int(settings.retrieval_index_flush_interval_seconds or 300))
+            ),
+            id="index_flush",
+            replace_existing=True,
+            misfire_grace_time=60,
+        )
     scheduler.start()
     app.state.retrieval_scheduler = scheduler
     app.state.retrieval_redis = redis_client
