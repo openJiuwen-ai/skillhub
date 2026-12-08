@@ -30,6 +30,14 @@ services:
   mysql:
     image: mysql:8.0
     restart: unless-stopped
+    # 限制 MySQL 容器的 stdout/stderr 日志；binlog 等文件日志需单独管理。
+    # 已有容器需重建后生效，restart 不会更新日志配置。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+        compress: "true"
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
