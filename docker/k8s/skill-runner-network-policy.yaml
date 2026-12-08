@@ -1,0 +1,36 @@
+# 限制 skill-runner 控制面和 worker 的 LLM 代理入口。
+# 认证仍由应用强制执行；本策略是集群内的网络纵深防线。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: skill-runner-ingress
+  namespace: skillhub-system
+spec:
+  podSelector:
+    matchLabels:
+      app: skill-runner
+  policyTypes:
+    - Ingress
+  ingress:
+    # 仅 marketplace 可以调用 /api/v1/playground/*。网络层无法限制 HTTP 路径，
+    # runner 仍须校验 SKILL_RUNNER_CONTROL_API_TOKEN。
+    - from:
+        - podSelector:
+            matchLabels:
+              app: skillhub-backend
+      ports:
+        - port: 8900
+          protocol: TCP
+    # worker 只使用 /internal/llm/*，须持 per-session pod token；
+    # 即使拿到网络可达性，也不能访问需要 marketplace 凭证的控制面。
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: skillhub-workers
+          podSelector:
+            matchLabels:
+              app: skill-agent-worker
+              managed-by: skill-runner
+      ports:
+        - port: 8900
+          protocol: TCP

@@ -37,8 +37,9 @@ class CreateSessionRequest(BaseModel):
     team_mode: str = ""
     # ZIP package base64（marketplace proxy 编码），skill-runner 解码后交给 SkillBundle
     package_bytes_b64: str = ""
-    # marketplace 注入的调用方用户 ID，用于 llm_proxy 侧的每日 token 计量
-    user_id: str = ""
+    # JSON user_id is not a supported identity input. The marketplace-user-id header
+    # is set by the proxy after browser authentication and is protected by service auth.
+    model_config = {"extra": "forbid"}
 
 
 class CreateSessionResponse(BaseModel):

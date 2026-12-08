@@ -1,5 +1,6 @@
 # skill-runner Deployment + Service
-# 依赖：namespace.yaml、skill-runner-config.yaml、Secret skill-runner-llm
+# 依赖：namespace.yaml、skill-runner-config.yaml、Secret skill-runner-llm、
+# Secret skillhub-secrets（包含 SKILL_RUNNER_CONTROL_API_TOKEN）
 
 apiVersion: apps/v1
 kind: Deployment
@@ -32,6 +33,8 @@ spec:
                 name: skill-runner-env
             - secretRef:
                 name: skill-runner-llm
+            - secretRef:
+                name: skillhub-secrets
           env:
             - name: POD_IP
               valueFrom:

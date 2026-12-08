@@ -85,7 +85,8 @@ docker/k8s/
 ├── marketplace-deploy.yaml    # marketplace Deployment + Service
 ├── frontend-deploy.yaml       # frontend Deployment + Service
 ├── skill-runner-config.yaml   # skill-runner ConfigMap（非敏感配置）
-└── skill-runner-deploy.yaml   # skill-runner Deployment + Service
+├── skill-runner-deploy.yaml   # skill-runner Deployment + Service
+└── skill-runner-network-policy.yaml # runner 控制面与 LLM 代理入口隔离
 ```
 
 非敏感配置放在 ConfigMap，密码和密钥放在 Secret。部署文件通过 `envFrom` 同时引用两者。
@@ -390,11 +391,14 @@ SKILL_RUNNER_LLM_API_BASE: "https://your-llm-service/v1"
 SKILL_RUNNER_LLM_MODEL_NAME: "your-model-name"
 ```
 
-**3）创建 LLM 密钥 Secret**（将 `REPLACE_WITH_LLM_API_KEY` 替换为真实值）：
+**3）创建 LLM 密钥和控制面认证 Secret**（将 `REPLACE_WITH_*` 替换为真实值；控制面凭证请使用独立的随机长字符串）：
 
 ```bash
 kubectl -n skillhub-system create secret generic skill-runner-llm --from-literal=SKILL_RUNNER_LLM_API_KEY='REPLACE_WITH_LLM_API_KEY' --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n skillhub-system patch secret skillhub-secrets --type='merge' -p='{"stringData":{"SKILL_RUNNER_CONTROL_API_TOKEN":"REPLACE_WITH_RANDOM_SECRET"}}'
 ```
+
+同一 `skillhub-secrets` 已注入 marketplace 和 skill-runner。不要复用浏览器 OAuth、管理员 token、LLM Key 或 worker token。升级已有部署时，应先写入此 Secret，再同步滚动更新两端；否则一端要求认证而另一端未带凭证会导致请求返回 401/503。
 
 **4）开启在线体验开关并部署**：
 
@@ -405,6 +409,7 @@ kubectl -n skillhub-system create secret generic skill-runner-llm --from-literal
 ```bash
 kubectl apply -f docker/k8s/skill-runner-config.yaml
 kubectl apply -f docker/k8s/skill-runner-deploy.yaml
+kubectl apply -f docker/k8s/skill-runner-network-policy.yaml
 kubectl apply -f docker/k8s/marketplace-config.yaml
 kubectl -n skillhub-system rollout restart deployment/skillhub-backend
 ```
@@ -420,6 +425,7 @@ kubectl -n skillhub-system rollout restart deployment/skillhub-backend
 ## 10 卸载
 
 ```bash
+kubectl delete -f docker/k8s/skill-runner-network-policy.yaml
 kubectl delete -f docker/k8s/skill-runner-deploy.yaml
 kubectl delete -f docker/k8s/skill-runner-config.yaml
 kubectl delete -f docker/k8s/frontend-deploy.yaml

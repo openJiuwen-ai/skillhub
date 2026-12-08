@@ -123,15 +123,15 @@ def _validate_zip_entry_path(name: str) -> None:
             error="invalid_plugin_structure",
             message=f"插件包含绝对路径条目：{name!r}",
         )
-    # Windows drive letter (protect clients on Windows)
-    if _WIN_DRIVE_RE.match(normalized):
+    # Windows drive letter at the beginning or in any nested segment.
+    parts = normalized.split("/")
+    if any(_WIN_DRIVE_RE.match(part) for part in parts):
         raise PublishError(
             code=400,
             error="invalid_plugin_structure",
             message=f"插件包含 Windows 盘符路径条目：{name!r}",
         )
     # Path traversal
-    parts = normalized.split("/")
     if ".." in parts:
         raise PublishError(
             code=400,

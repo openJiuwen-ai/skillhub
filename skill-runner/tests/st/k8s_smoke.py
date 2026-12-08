@@ -15,6 +15,12 @@ import httpx
 
 BASE = os.environ.get("SMOKE_BASE", "http://127.0.0.1:8900")
 RUN_LLM = os.environ.get("SMOKE_LLM", "0") == "1"
+CONTROL_TOKEN = os.environ["SKILL_RUNNER_CONTROL_API_TOKEN"]
+# Direct smoke calls represent one marketplace identity; normal browser requests get this header from the proxy.
+HEADERS = {
+    "Authorization": f"Bearer {CONTROL_TOKEN}",
+    "marketplace-user-id": "k8s-smoke",
+}
 API = f"{BASE}/api/v1/playground"
 
 
@@ -40,7 +46,7 @@ async def _one_turn(client: httpx.AsyncClient, sid: str, content: str, timeout: 
 
 async def main() -> int:
     failures: list[str] = []
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=120, headers=HEADERS) as client:
         health = (await client.get(f"{BASE}/health")).json()
         logger.info("health: %s", health)
         if health.get("executor") != "k8s":

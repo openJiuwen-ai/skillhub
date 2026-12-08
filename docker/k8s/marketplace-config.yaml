@@ -48,6 +48,8 @@ data:
   MARKET_REVIEW_ADMIN_USERNAMES: ""
 
   # 在线体验（暂不启用；端口见通信矩阵第 16 条）
+  # 开启前在 skillhub-secrets 中配置 SKILL_RUNNER_CONTROL_API_TOKEN，
+  # 同一 Secret 同时注入 marketplace 和 skill-runner。
   PLAYGROUND_ENABLED: "false"
   SKILL_RUNNER_URL: "http://skill-runner:8900"
   PLAYGROUND_DAILY_LIMIT: "20"
