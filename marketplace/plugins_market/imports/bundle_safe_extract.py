@@ -59,12 +59,9 @@ def normalize_zip_entry_name(raw: str) -> str | None:
     if not norm:
         return None
 
-    if norm.startswith("/") or norm.startswith("\\"):
-        raise ValueError("illegal zip entry path")
-    if ZIP_ENTRY_WINDOWS_DRIVE_PATTERN.match(norm):
-        raise ValueError("illegal zip entry path")
-
     parts = norm.split("/")
+    if any(ZIP_ENTRY_WINDOWS_DRIVE_PATTERN.match(part) for part in parts):
+        raise ValueError("illegal zip entry path")
     if ".." in parts:
         raise ValueError("illegal zip entry path")
 

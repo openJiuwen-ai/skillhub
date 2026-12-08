@@ -582,7 +582,6 @@ def test_publish_validation_rejects_fullwidth_comma_tag():
 
 def test_list_plugin_tags_skips_featured_tags_with_zero_count():
     """MARKET_FEATURED_TAGS 中无可见资产使用的标签（count=0）不应展示，避免点击后空结果。"""
-    import asyncio
     from unittest.mock import patch
 
     from plugins_market.routers.plugin import list_plugin_tags
@@ -597,23 +596,19 @@ def test_list_plugin_tags_skips_featured_tags_with_zero_count():
     class _FakeSettings:
         market_featured_tags = "ghost-tag, python, cli, ghost-tag"
 
-    async def _run():
-        with patch(
-            "plugins_market.routers.plugin.MarketAssetRepository",
-            return_value=_FakeRepo({"python": 5, "cli": 2, "auto": 9}),
-        ), patch(
-            "plugins_market.routers.plugin.settings",
-            _FakeSettings(),
-        ), patch(
-            "plugins_market.routers.plugin.cache_get",
-            return_value=None,
-        ), patch(
-            "plugins_market.routers.plugin.cache_set",
-        ):
-            res = await list_plugin_tags(db=None, plugin_type="skill", limit=10)
-        return res
-
-    res = asyncio.run(_run())
+    with patch(
+        "plugins_market.routers.plugin.MarketAssetRepository",
+        return_value=_FakeRepo({"python": 5, "cli": 2, "auto": 9}),
+    ), patch(
+        "plugins_market.routers.plugin.settings",
+        _FakeSettings(),
+    ), patch(
+        "plugins_market.routers.plugin.cache_get",
+        return_value=None,
+    ), patch(
+        "plugins_market.routers.plugin.cache_set",
+    ):
+        res = list_plugin_tags(db=None, plugin_type="skill", limit=10)
     ordered = [(t.tag, t.count) for t in res.data]
     # ghost-tag 不在 count_map（count=0）被跳过；存在的 featured 按配置顺序排前，其余按次数补齐
     assert ordered == [("python", 5), ("cli", 2), ("auto", 9)]
@@ -622,7 +617,6 @@ def test_list_plugin_tags_skips_featured_tags_with_zero_count():
 
 def test_list_plugin_tags_keyword_mode_skips_featured():
     """keyword 在场时走子串搜索分支：跳过运营置顶，按 repo 返回的 count 降序原序。"""
-    import asyncio
     from unittest.mock import patch
 
     from plugins_market.routers.plugin import list_plugin_tags
@@ -644,24 +638,20 @@ def test_list_plugin_tags_keyword_mode_skips_featured():
     class _FakeSettings:
         market_featured_tags = "python, cli"
 
-    async def _run():
-        fake = _FakeRepo({"python": 5, "pypy": 8, "cli": 2, "rust": 1})
-        with patch(
-            "plugins_market.routers.plugin.MarketAssetRepository",
-            return_value=fake,
-        ), patch(
-            "plugins_market.routers.plugin.settings",
-            _FakeSettings(),
-        ), patch(
-            "plugins_market.routers.plugin.cache_get",
-            return_value=None,
-        ), patch(
-            "plugins_market.routers.plugin.cache_set",
-        ):
-            res = await list_plugin_tags(db=None, plugin_type="skill", limit=50, keyword="py")
-        return res, fake
-
-    res, fake = asyncio.run(_run())
+    fake = _FakeRepo({"python": 5, "pypy": 8, "cli": 2, "rust": 1})
+    with patch(
+        "plugins_market.routers.plugin.MarketAssetRepository",
+        return_value=fake,
+    ), patch(
+        "plugins_market.routers.plugin.settings",
+        _FakeSettings(),
+    ), patch(
+        "plugins_market.routers.plugin.cache_get",
+        return_value=None,
+    ), patch(
+        "plugins_market.routers.plugin.cache_set",
+    ):
+        res = list_plugin_tags(db=None, plugin_type="skill", limit=50, keyword="py")
     ordered = [(t.tag, t.count) for t in res.data]
     # 走了 keyword 分支（keyword 透传给 repo、limit 透传），没走默认 featured 分支
     assert fake.last_kwargs == {"plugin_type": "skill", "keyword": "py", "limit": 50}

@@ -156,22 +156,27 @@ def _strip_client_content(body: bytes) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _inject_user_id(body: bytes, user_id: str) -> bytes:
-    """把 user_id 注入 JSON body 供 skill-runner token 计量。
+def _runner_headers() -> dict[str, str]:
+    token = settings.skill_runner_control_api_token
+    if not token:
+        raise _runner_unavailable()
+    return {"Authorization": f"Bearer {token}"}
 
-    解析或序列化失败时返回原 body（保留旧行为：转发由 skill-runner 自行处理），
-    但记一条 warning 便于排查 Content-Type 异常或上游格式问题。
-    """
-    try:
-        payload = json.loads(body)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        logger.warning("playground proxy: cannot decode body to inject user_id: %s", exc)
-        return body
-    if not isinstance(payload, dict):
-        logger.warning("playground proxy: body is not a JSON object, skip user_id inject")
-        return body
-    payload["user_id"] = user_id
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+def _runner_user_headers(user_id: str) -> dict[str, str]:
+    return {"marketplace-user-id": user_id}
+
+
+async def _trusted_session_user_id(session_id: str, fallback: str = "") -> str:
+    """Keep runner ownership anchored to the marketplace session registration."""
+    rec = await _store().get_session(session_id)
+    user_id = rec.user_id.strip() if rec and rec.user_id else fallback.strip()
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "missing_session_owner", "message": "会话缺少可信归属信息"},
+        )
+    return user_id
 
 
 async def _session_still_alive(session_id: str) -> bool:
@@ -179,7 +184,13 @@ async def _session_still_alive(session_id: str) -> bool:
     base = await _session_runner_base(session_id)
     client = _get_probe_client()
     try:
-        r = await client.get(_runner_url(f"sessions/{session_id}", base=base))
+        r = await client.get(
+            _runner_url(f"sessions/{session_id}", base=base),
+            headers={
+                **_runner_headers(),
+                **_runner_user_headers(await _trusted_session_user_id(session_id)),
+            },
+        )
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
         if base:
             # 实例级地址不可达=实例已死
@@ -425,6 +436,10 @@ _HOP_BY_HOP = frozenset(
         "upgrade",
         "host",
         "content-length",
+        # Browser credentials are never forwarded to the trusted control plane.
+        "authorization",
+        "x-system-token",
+        "marketplace-user-id",
     }
 )
 
@@ -439,7 +454,7 @@ def _next_midnight_utc() -> str:
     return tomorrow.isoformat()
 
 
-async def forward_to_runner(
+async def _forward(
     request: Request,
     target: str,
     body: bytes,
@@ -449,6 +464,7 @@ async def forward_to_runner(
 ) -> Response:
     """转发请求到 skill-runner。stream=True 返回 StreamingResponse。"""
     fwd_headers = _filtered_headers(request.headers)
+    fwd_headers.update(_runner_headers())
     if extra_headers:
         fwd_headers.update(extra_headers)
     # 令牌不外泄给上游
@@ -589,18 +605,18 @@ async def create_session(
     auth: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> Response:
-    """创建 session：鉴权 + 并发检查 + 配额。"""
+    """鉴权 + 并发检查 + 配额；内容注入在锁外执行，避免 ZIP 下载阻塞其他请求。"""
     body = await request.body()
 
-    # _inject_skill_content 在 lock 外执行，避免 ZIP 下载阻塞并发请求
+    # 非 admin 客户端不能提供执行内容；user_id 仅通过认证后的内部头传递。
     if not auth.is_admin:
         body = _strip_client_content(body)
     body = await _inject_skill_content(body)
-    body = _inject_user_id(body, auth.acting_user_id)
+    user_headers = _runner_user_headers(auth.acting_user_id)
 
     if auth.is_admin:
         # admin 无并发/配额限制
-        resp = await forward_to_runner(request, _runner_url("sessions"), body)
+        resp = await _forward(request, _runner_url("sessions"), body, user_headers)
         resp, _ = await _register_created_session(resp, auth.acting_user_id)
         return resp
 
@@ -656,7 +672,7 @@ async def create_session(
             }
 
         # 转发；失败则退回配额
-        resp = await forward_to_runner(request, _runner_url("sessions"), body)
+        resp = await _forward(request, _runner_url("sessions"), body, user_headers)
         if resp.status_code >= 300:
             _refund_quota(quota_repo, auth.acting_user_id)
             return resp
@@ -694,7 +710,18 @@ async def send_message(
             )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    return await forward_to_runner(request, _runner_url(f"sessions/{session_id}/messages", base=base), body)
+    user_id = await _trusted_session_user_id(session_id, auth.acting_user_id)
+    if user_id != auth.acting_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
+        )
+    return await _forward(
+        request,
+        _runner_url(f"sessions/{session_id}/messages", base=base),
+        body,
+        extra_headers=_runner_user_headers(user_id),
+    )
 
 
 # ── File upload (registered before catch-all) ─────────────────────────────────
@@ -762,11 +789,13 @@ async def upload_file(
     base = await _session_runner_base(session_id)
     target = _runner_url(f"sessions/{session_id}/files", base=base)
     timeout = httpx.Timeout(connect=5.0, read=60.0, write=60.0, pool=10.0)
+    headers = {"content-type": "application/json", **_runner_headers()}
+    headers.update(_runner_user_headers(
+        await _trusted_session_user_id(session_id, auth.acting_user_id),
+    ))
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            upstream = await client.post(
-                target, content=payload, headers={"content-type": "application/json"},
-            )
+            upstream = await client.post(target, content=payload, headers=headers)
     except httpx.HTTPError as exc:
         logger.warning("playground upload proxy unreachable: %s (url=%s)", exc, target)
         raise _runner_unavailable() from exc
@@ -813,7 +842,18 @@ async def delete_session(
         )
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}", base=base), body)
+    user_id = await _trusted_session_user_id(session_id, auth.acting_user_id)
+    if user_id != auth.acting_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
+        )
+    resp = await _forward(
+        request,
+        _runner_url(f"sessions/{session_id}", base=base),
+        body,
+        extra_headers=_runner_user_headers(user_id),
+    )
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -827,9 +867,16 @@ async def session_beacon(session_id: str, request: Request) -> Response:
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "invalid_session_token", "message": "无效的会话令牌"},
         )
+    # The shared token proves the caller is marketplace, not that it is a trusted user.
+    user_id = await _trusted_session_user_id(session_id)
     body = await request.body()
     base = await _session_runner_base(session_id)
-    resp = await forward_to_runner(request, _runner_url(f"sessions/{session_id}/beacon", base=base), body)
+    resp = await _forward(
+        request,
+        _runner_url(f"sessions/{session_id}/beacon", base=base),
+        body,
+        extra_headers=_runner_user_headers(user_id),
+    )
     if _should_release_session(resp.status_code, base):
         await _release_session(session_id)
     return resp
@@ -849,7 +896,16 @@ async def playground_proxy(path: str, request: Request) -> Response:
                 detail={"error": "invalid_session_token", "message": "无效的会话令牌"},
             )
         base = await _session_runner_base(parts[1])
+        extra_headers = _runner_user_headers(await _trusted_session_user_id(parts[1]))
+    else:
+        extra_headers = None
     body = await request.body()
     # SSE 需要流式透传
     is_stream = request.method == "GET" and path.endswith("/stream")
-    return await forward_to_runner(request, _runner_url(path, base=base), body, stream=is_stream)
+    return await _forward(
+        request,
+        _runner_url(path, base=base),
+        body,
+        extra_headers=extra_headers,
+        stream=is_stream,
+    )

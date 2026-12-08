@@ -52,8 +52,8 @@ class Settings(BaseSettings):
 
     # Global opt-in for all additional identity providers; built-in OAuth is unchanged.
     identity_extensions_enabled: bool = False
-    # Optional YAML file; individual channel switches cannot override the global gate.
-    identity_extensions_config: str = ""
+    # YAML body injected by the optional identity ConfigMap; no file loading.
+    identity_extensions_config_yaml: str = ""
 
     # Skill 审核管理员：env 中逗号分隔或 JSON 数组（如 ["a","b"]），须为 str 以便 pydantic-settings 不作 JSON 预解析
     review_admin_usernames: str = Field(
@@ -96,7 +96,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_REDIS_USERNAME", "REDIS_USERNAME"),
     )
     redis_password: str = Field(default="", validation_alias="MARKET_REDIS_PASSWORD")
-    redis_key_prefix: str = Field(default="", validation_alias="REDIS_KEY_PREFIX")
+    redis_key_prefix: str = Field(
+        default="",
+        validation_alias=AliasChoices("MARKET_REDIS_KEY_PREFIX", "REDIS_KEY_PREFIX"),
+    )
 
     @field_validator("redis_key_prefix", mode="before")
     @classmethod
@@ -658,6 +661,14 @@ class Settings(BaseSettings):
     skill_runner_url: str = Field(
         default="http://127.0.0.1:8900",
         validation_alias=AliasChoices("MARKET_SKILL_RUNNER_URL", "SKILL_RUNNER_URL"),
+    )
+    # Shared credential used only for authenticated marketplace -> runner requests.
+    skill_runner_control_api_token: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SKILL_RUNNER_CONTROL_API_TOKEN",
+            "MARKET_SKILL_RUNNER_CONTROL_API_TOKEN",
+        ),
     )
     # Playground 每日配额：每用户每自然日最多创建的 session 数（0 = 不限制；管理员始终不受限）
     playground_daily_limit: int = Field(

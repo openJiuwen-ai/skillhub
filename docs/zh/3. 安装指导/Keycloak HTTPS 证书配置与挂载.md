@@ -1,6 +1,6 @@
 # Keycloak HTTPS 证书配置与挂载
 
-本文适用于已经部署 Skillhub 和 Keycloak 的服务器环境，介绍 `ssl_verify: true` 下的证书信任、插件配置和文件挂载。通用配置适用于直接运行、Docker Compose、Kubernetes 和 OpenShift；平台相关操作在对应小节单独说明。本文不安装 Keycloak、数据库或对象存储，也不修改 GitCode/GitHub/AgentOS 的认证实现。
+本文适用于已经部署 Skillhub 和 Keycloak 的服务器环境，介绍 `ssl_verify: true` 下的证书信任、插件环境变量配置和可选 CA 文件挂载。通用配置适用于直接运行、Docker Compose、Kubernetes 和 OpenShift；平台相关操作在对应小节单独说明。本文不安装 Keycloak、数据库或对象存储，也不修改 GitCode/GitHub/AgentOS 的认证实现。
 
 仓库 Kubernetes/OpenShift 基础清单的第三方登录总开关保持关闭；本文配置和公共可选渠道示例也为 `enabled: false`。只有部署者完成以下配置并显式打开两个开关后才启用该渠道。`ssl_verify` 只控制插件后端 HTTP 请求的证书校验，默认 `true`；它不控制浏览器证书信任、ID Token 验签或业务权限。
 
@@ -27,12 +27,12 @@ Kubernetes/OpenShift 部署先在 Deployment 的 YAML 中找到实际后端容�
 | --- | --- | --- |
 | 后端普通 ConfigMap | `skillhub-backend-config` | `marketplace-env` |
 | 后端业务 Secret | `skillhub-backend-secrets` | `skillhub-secrets` |
-| 插件 ConfigMap | `skillhub-identity-extensions` | 按实际命名，和卷引用一致 |
+| 插件 ConfigMap | `skillhub-identity-extensions` | 按实际命名，和 `envFrom` 引用一致 |
 | CA ConfigMap | `skillhub-ca-bundle` | 按实际命名，和卷引用一致 |
 
-确认前后端镜像包含身份扩展功能，后端镜像包含 `ssl_verify` 字段。旧镜像可能因不认识该字段而拒绝当前渠道；使用本次构建的唯一版本标签或最终摘要，不能只重启仍指向旧镜像的 Pod。配置挂载本身不需要重新构建镜像。
+确认前后端镜像包含身份扩展功能，后端镜像支持 `ssl_verify` 字段和 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 正文入口。部署时使用明确的版本标签或最终镜像摘要。日常更新配置无需重新构建镜像，但须重启全部后端进程。
 
-后端多副本或多进程运行时，先配置共享 Redis 地址、ACL 用户、密码及一致的 `REDIS_KEY_PREFIX`。确认后端日志为 OAuth Redis PING 成功；Redis 初始化失败可能回退进程内存，Pod 探针通过不能证明临时登录状态已共享。数据库、Bucket 和现有业务配置按[安装指导](README.md)准备；OpenShift 另见[基础部署指导](../../../docker/openshift/DEPLOYMENT.md)。已有数据库先按[升级说明](升级说明.md)核对迁移，启动建表不会自动补齐已有表的字段。
+后端多副本或多进程运行时，先配置共享 Redis 地址、ACL 用户、密码及一致的命名空间前缀。K8s 和 `.env.example` 使用 `REDIS_KEY_PREFIX`，OpenShift 使用 `MARKET_REDIS_KEY_PREFIX`，两种名称均支持，所有副本须使用相同的有效值；详细规则见[Redis 配置说明](../配置切换-Redis_DCS与MinIO_OBS.md)。确认后端日志为 OAuth Redis PING 成功；Redis 初始化失败可能回退进程内存，Pod 探针通过不能证明临时登录状态已共享。数据库、Bucket 和现有业务配置按[安装指导](README.md)准备；OpenShift 另见[基础部署指导](../../../docker/openshift/DEPLOYMENT.md)。已有数据库先按[升级说明](升级说明.md)核对迁移，启动建表不会自动补齐已有表的字段。
 
 ## 2. 确认 Keycloak 可用并配置客户端
 
@@ -74,36 +74,27 @@ HTTPX 默认使用公共 CA，并支持通过 `SSL_CERT_FILE` 指定自定义证
 
 ## 4. 准备插件配置、证书和密钥
 
-仓库只维护一份[原始插件配置](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)。复制到部署配置目录并命名为 `identity-extensions.yaml`，替换示例地址、客户端 ID 和回调地址；已有渠道时合并到现有 `providers`，不要覆盖其他渠道。渠道 ID 统一示例为 `keycloak`，默认 `enabled: false`，`settings.ssl_verify: true`。准备正式启用时，再按第 5 节显式开启渠道和总开关。Client Secret 通过运行环境的密钥管理机制注入，不写入此文件。
+仓库只维护一份[插件 ConfigMap 模板](../../../config/identity-extensions/identity-extensions-configmap.example.yaml)。复制到受控部署目录，命名为 `identity-extensions-configmap.yaml`，修改其中 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 的正文：顶层为 `providers`，渠道示例为 `keycloak`，默认 `enabled: false`、`ssl_verify: true`。填写实际 Issuer、客户端 ID 和回调地址；已有渠道合并到 `providers`，不要覆盖。Client Secret 通过现有密钥管理机制注入，不写进 ConfigMap。
 
-虽然模板文件名含 `configmap`，其内容是顶层为 `providers` 的原始插件 YAML，不含 `apiVersion`、`kind` 或 `data`，可以直接供 Skillhub 读取；不能作为 Kubernetes 资源直接执行 `apply -f` 或通过 Import YAML 导入。Kubernetes/OpenShift 从这份文件生成 ConfigMap，不再维护第二份嵌套配置模板。
+模板现在是包含 `apiVersion`、`kind`、`metadata`、`data` 的完整 Kubernetes ConfigMap。插件加载器只接收该数据键的多行字符串正文，不接收整个资源清单或文件路径。直接运行和 Compose 也复用同一个数据键的内容，无需插件 YAML 文件挂载。仅内部 CA 场景仍需要提供 CA 文件。
 
-
-直接运行时，将配置文件和可选 CA 包放在后端进程可读的受控目录；Docker Compose 使用只读文件挂载；Kubernetes/OpenShift 使用 ConfigMap 卷。下面的 ConfigMap 操作适用于 Kubernetes/OpenShift，所有资源须在同一命名空间/Project。创建可选资源不会自动启用登录，不要递归批量导入尚未填写的示例。
+新环境按以下步骤创建独立插件 ConfigMap 并注入后端环境变量；准备阶段保持两个开关关闭。
 
 ### 4.1 创建身份配置 ConfigMap
 
-Kubernetes 和 OpenShift 使用同一份原始配置作为输入。以下命令从仓库根目录执行，先按实际部署填写输入文件；生产部署可使用其受控副本，并替换 `--from-file` 右侧的路径。示例命名空间 `skillhub` 替换为后端实际命名空间/Project。准备阶段保持渠道和总开关关闭。
+以下命令在填写后的清单目录执行；命名空间 `skillhub` 替换为后端实际命名空间/Project，仓库 K8s 模板默认是 `skillhub-system`。插件 ConfigMap 保持独立，与后端 Deployment 在同一命名空间。
 
 ```sh
-kubectl -n skillhub create configmap skillhub-identity-extensions \
-  --from-file=identity-extensions.yaml=./config/identity-extensions/identity-extensions-configmap.example.yaml \
-  --dry-run=client -o yaml | kubectl -n skillhub apply -f -
+kubectl -n skillhub apply -f ./identity-extensions-configmap.yaml
+# OpenShift 可改用：
+oc -n skillhub apply -f ./identity-extensions-configmap.yaml
 ```
 
-OpenShift 也可使用 `oc`，输入文件、数据键及挂载路径保持相同：
+不再用 `create configmap --from-file` 包装这个文件，否则会把整个 ConfigMap 清单误当作插件正文。
 
-```sh
-oc -n skillhub create configmap skillhub-identity-extensions \
-  --from-file=identity-extensions.yaml=./config/identity-extensions/identity-extensions-configmap.example.yaml \
-  --dry-run=client -o yaml | oc -n skillhub apply -f -
-```
+只使用 OpenShift 控制台时，进入 **Workloads → ConfigMaps → Create ConfigMap → YAML view**，粘贴填写后的完整清单；或使用 Form view：Name 填 `skillhub-identity-extensions`，Key 填 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML`，Value 只粘贴以 `providers:` 为顶层的插件正文。已有同名对象则编辑其数据，保留全部已配置渠道。
 
-`--from-file` 左侧的 `identity-extensions.yaml` 是 ConfigMap 的数据键，右侧是输入文件路径。必须显式指定这个数据键，不能让模板文件名变成数据键，否则现有 `subPath: identity-extensions.yaml` 找不到文件。`--dry-run=client` 只生成资源，管道右侧的 `apply` 才创建或更新 ConfigMap。
-
-只使用 OpenShift 控制台时，进入 **Workloads → ConfigMaps → Create ConfigMap → Form view**：Name 填 `skillhub-identity-extensions`；Key 填 `identity-extensions.yaml`；Value 粘贴填写后的原始插件 YAML 全文，或通过文件上传填入该值。不要把原始文件导入 YAML 资源视图。已有同名 ConfigMap 时更新该数据键，不需要另建一份源码模板。
-
-创建后确认 `data.identity-extensions.yaml` 的正文以 `providers` 为顶层。正式启用时将部署配置中的 `providers.keycloak.enabled` 改为 `true`，再次生成/更新 ConfigMap，并按第 6 节重启全部后端副本；`settings.ssl_verify` 保持 YAML 布尔值 `true`，不要加引号。
+创建后确认数据键拼写正确。正式启用时将正文内 `providers.keycloak.enabled` 改为 `true`，在后端普通 ConfigMap 中打开总开关，随后滚动重启全部后端副本；`settings.ssl_verify` 保持 YAML 布尔值 `true`，不要加引号。更新 ConfigMap 不会自动更新运行中容器的环境变量。
 
 ### 4.2 创建 CA ConfigMap（仅内部 CA 场景）
 
@@ -127,12 +118,11 @@ Kubernetes/OpenShift 打开后端实际引用的业务 Secret，追加 `SKILLHUB
 
 `MARKET_OAUTH_FRONTEND_ORIGIN` 是 GitCode、GitHub、AgentOS 和第三方插件（如 Keycloak）共用的前端回跳地址，只需配置一次。OpenShift 配置模板的注释示例位于登录/审核公共配置区域，紧随 `MARKET_GITHUB_OAUTH_ENABLED`，Keycloak 同样使用它；部署时在后端实际引用的 ConfigMap 的 `data` 下取消该项注释，填写浏览器实际访问的前端地址，包含协议、实际端口及路径前缀。根路径示例为 `https://hub.example.com`，`/hub` 部署为 `https://hub.example.com/hub`；已有正确值时沿用，不重复添加同名项。保存后滚动重启全部后端副本。此项不代替各渠道的启用开关、客户端凭据和回调地址。
 
-以下是后端进程所需的环境变量。Kubernetes/OpenShift 在后端实际引用的普通 ConfigMap 的 `data` 中合并；Docker Compose 放到现有后端服务的 `environment` 中；直接运行则使用现有服务管理器注入。保留其余配置：
+Kubernetes/OpenShift 的插件正文只由独立 ConfigMap 注入，不要在普通 ConfigMap 或容器 `env` 重复设置 `MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML`；直接运行和 Docker Compose 则按第 6 节注入同名正文环境变量。以下是后端进程所需的公共环境变量。Kubernetes/OpenShift 在后端实际引用的普通 ConfigMap 的 `data` 中合并；Docker Compose 放到现有后端服务的 `environment` 中；直接运行则使用现有服务管理器注入。保留其余配置：
 
 ```yaml
 data:
   MARKET_IDENTITY_EXTENSIONS_ENABLED: "true"
-  MARKET_IDENTITY_EXTENSIONS_CONFIG: "/app/config/identity-extensions.yaml"
   MARKET_OAUTH_FRONTEND_ORIGIN: "https://hub.example.com"
   MARKET_REVIEW_ADMIN_USERNAMES: "reviewer01"
   # 仅内部 CA 路线：必须同时完成下一节的证书文件挂载。
@@ -143,34 +133,35 @@ data:
 
 公共 CA 路线省略 `SSL_CERT_FILE`；若部署已有自定义证书包配置，应先核对它是否被其他服务使用，再决定保留或更新。`SSL_CERT_FILE` 是完整容器文件路径，设置环境变量不会创建文件。`MARKET_OAUTH_FRONTEND_ORIGIN` 负责登录完成后的前端回跳，插件 `redirect_uri` 负责接收授权码，不能相互替代。`/hub` 构建的前端基地址可为 `https://hub.example.com/hub`，回调仍可使用根 `/api/v1/.../callback`，须确保该路径被网关转发。
 
-## 6. 按部署方式提供文件
+## 6. 按部署方式注入配置与提供 CA 文件
 
 ### 6.1 直接运行后端
 
-将第 4 节的配置保存为后端进程可读的文件，使 `MARKET_IDENTITY_EXTENSIONS_CONFIG` 指向其绝对路径。内部 CA 场景同样让 `SSL_CERT_FILE` 指向实际的 `ca-bundle.pem`。例如配置文件放在 `/etc/skillhub/identity-extensions.yaml`，CA 包放在 `/etc/skillhub/certs/ca-bundle.pem`，环境变量就填写这两个路径。
+将模板中 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 的值作为完整多行字符串注入后端环境变量。不要传模板文件路径，也不要传包含 `apiVersion` 的整个 ConfigMap 文本。Linux 交互式启动可从填写后的清单抽取正文，避免维护第二份插件参数：
 
-`/app` 是本文容器内路径约定，并非 Skillhub 强制要求。直接运行不需要 ConfigMap 或卷，但文件必须存在、可读。通过现有密钥管理机制注入 Client Secret 后，重启后端服务，并在其实际运行环境中执行第 8 节检查。
+```sh
+export MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML="$(python3.11 -c 'import yaml; print(yaml.safe_load(open("identity-extensions-configmap.yaml", encoding="utf-8"))["data"]["MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML"], end="")')"
+```
+
+服务管理器启动的后端应由管理员将同一正文配置到实际服务的环境变量中，当前终端的 `export` 不会改变已有服务。通过现有密钥机制注入 Client Secret，打开两个开关后重启服务。
+
+内部 CA 场景还需让 `SSL_CERT_FILE` 指向进程实际可读的 CA 包，例如 `/etc/skillhub/certs/ca-bundle.pem`；公共 CA 已受信任时无需自定义文件。`/app` 只是容器内示例路径，并非强制要求。
 
 ### 6.2 Docker Compose
 
-在现有 Compose 文件旁准备 `config/identity-extensions.yaml` 和内部 CA 场景所需的 `certs/ca-bundle.pem`，合并到现有后端服务。服务名以实际为准，仓库 Compose 使用 `backend`：
+先按第 6.1 节从填写后的清单向执行 Compose 的终端导入正文，再在现有后端服务的 `environment` 中显式传入。服务名以实际为准，仓库使用 `backend`：
 
 ```yaml
 services:
   backend:
     environment:
       MARKET_IDENTITY_EXTENSIONS_ENABLED: "true"
-      MARKET_IDENTITY_EXTENSIONS_CONFIG: "/app/config/identity-extensions.yaml"
+      MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML: "${MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML:?请先注入完整插件 YAML 正文}"
       MARKET_OAUTH_FRONTEND_ORIGIN: "https://hub.example.com"
       MARKET_REVIEW_ADMIN_USERNAMES: "reviewer01"
+      # 以下环境变量和挂载仅内部 CA 场景需要。
       SSL_CERT_FILE: "/app/certs/ca-bundle.pem"
     volumes:
-      - type: bind
-        source: ./config/identity-extensions.yaml
-        target: /app/config/identity-extensions.yaml
-        read_only: true
-        bind:
-          create_host_path: false
       - type: bind
         source: ./certs/ca-bundle.pem
         target: /app/certs/ca-bundle.pem
@@ -179,29 +170,43 @@ services:
           create_host_path: false
 ```
 
-上述内容是合并片段，不是完整 Compose 配置。保留现有镜像、启动命令、环境变量、挂载和依赖；已有审核名单时追加。Client Secret 继续通过现有受控方式注入为 `SKILLHUB_ENTERPRISE_SECRET`，不在示例中写明文。公共 CA 已被信任时省略 CA 文件挂载及 `SSL_CERT_FILE`。同时将插件文件中的渠道 `enabled` 改为 `true`。
+这是合并片段，保留镜像、启动参数、现有环境变量和其他卷。也可在 `environment` 的同名键下用 `|` 直接填写从模板复制的正文，但不能传整个 ConfigMap 清单。不要挂载插件 YAML；公共 CA 已受信任时省略 CA 卷和 `SSL_CERT_FILE`。Client Secret 沿用现有受控注入，渠道开关同时改为 `true`。
 
-相对路径按实际 Compose 项目目录解析。使用现有的 Compose 文件及覆盖文件重建后端容器，使环境变量和挂载生效；仅执行容器 restart 不会应用新的环境变量或挂载定义。随后进入新后端容器执行第 8 节检查。
+使用现有 Compose 编排及覆盖文件重建后端容器，使新环境变量生效；仅 restart 已有容器不会应用新的环境变量定义。随后在新容器执行第 8 节检查。
 
 ### 6.3 Kubernetes / OpenShift
 
-ConfigMap 卷、`mountPath`、`subPath` 和只读挂载均为 Kubernetes 通用机制。仓库提供的[原始身份配置、CA 和挂载补丁示例](../../../config/identity-extensions/)位于公共目录 `config/identity-extensions/`。原始身份配置按第 4.1 节生成 ConfigMap；CA ConfigMap 和 Deployment 挂载补丁采用标准 Kubernetes API。用于其他集群时，按实际 Deployment、容器、命名空间及 ConfigMap 名称调整；例如仓库 Kubernetes 后端容器名为 `marketplace`，OpenShift 模板为 `backend`，不能直接照搬容器名。
+在现有后端容器的 `envFrom` 列表追加独立 ConfigMap 引用，保留普通 ConfigMap 和业务 Secret 引用：
 
-在现有后端 Deployment 中合并[可选挂载补丁](../../../config/identity-extensions/marketplace-deployment-tls.patch.example.yaml)的对应字段。这是战略合并补丁，不是完整资源，不能直接作为完整 Deployment 应用。OpenShift 可打开 **Workloads → Deployments → skillhub-backend → YAML**，只把相关字段合并到已有 YAML：
+```yaml
+# 后端容器下；不是完整 Deployment。
+envFrom:
+  # 保留已有 configMapRef 和 secretRef，再追加：
+  - configMapRef:
+      name: skillhub-identity-extensions
+      optional: true
+```
 
-1. 在 `spec.template.spec.volumes` 列表中追加 `identity-extensions` 和 `identity-ca-bundle`。已有同名卷时核对并更新，不能添加重复项。
-2. 在已有 `containers` 中找到实际后端容器（OpenShift 模板为 `name: backend`，Kubernetes 模板为 `name: marketplace`），在它的 `volumeMounts` 列表中追加两个只读挂载。不要新建第二个 `containers` 或第二个 `backend` 容器。
-3. 保留原来的镜像、POD_IP、启动命令、`envFrom`、探针、资源限制和其他挂载。已有部署的 ConfigMap/Secret 引用名称不需要改成模板名称。
-4. 公共 CA 路线只保留身份配置卷，删除补丁中 `identity-ca-bundle` 的卷和挂载两项，不设置自定义 `SSL_CERT_FILE`。
+仓库 K8s/OpenShift Deployment 已包含这个可选引用。`optional: true` 允许第三方登录关闭时不创建插件 ConfigMap；总开关开启而正文缺失时扩展登录不可用并记录告警。正文变量只在该独立 ConfigMap 设置，避免普通 ConfigMap、Secret 或容器 `env` 中同名值覆盖。
+
+只使用 OpenShift 控制台时，打开 **Workloads → Deployments → skillhub-backend → YAML**，在实际后端容器的 `envFrom` 中追加上述条目。容器名按实际：仓库 K8s 为 `marketplace`，OpenShift 为 `backend`。同一命名空间中先创建 ConfigMap，再更新 Deployment。
+
+内部 CA 场景另行合并[CA 挂载补丁](../../../config/identity-extensions/marketplace-deployment-tls.patch.example.yaml)。补丁仅包含证书卷，不包含插件 YAML 卷，也不是完整 Deployment，不能覆盖原有资源。保留镜像、启动参数、探针、其他环境变量和卷。
 
 | 卷名 | ConfigMap / 数据键 | 容器 `mountPath` | `subPath` |
 | --- | --- | --- | --- |
-| `identity-extensions` | `skillhub-identity-extensions` / `identity-extensions.yaml` | `/app/config/identity-extensions.yaml` | `identity-extensions.yaml` |
-| `identity-ca-bundle` | `skillhub-ca-bundle` / `ca-bundle.pem` | `/app/certs/ca-bundle.pem` | `ca-bundle.pem` |
+| `identity-ca-bundle`（仅内部 CA） | `skillhub-ca-bundle` / `ca-bundle.pem` | `/app/certs/ca-bundle.pem` | `ca-bundle.pem` |
 
-卷名在 `volumes` 和 `volumeMounts` 中一致；`subPath` 对应卷内文件，证书包的 `items.key` 对应 ConfigMap 数据键。`defaultMode: 420` 为 `0644`，允许非 root 容器读取。无需进入容器手工 `mkdir`、复制证书、运行 `update-ca-trust` 或修改系统文件。
+`volumes` 在 `spec.template.spec` 下，`volumeMounts` 在后端容器下；只读挂载，不固定 UID，保持 OpenShift 的随机非 root UID 行为。仅设置 `SSL_CERT_FILE` 不会创建文件。公共 CA 路线无需任何身份配置或 CA 文件挂载，但仍通过 `envFrom` 注入插件正文。
 
-保存 Pod 模板变更后 Deployment 会自动滚动更新。单纯更新 ConfigMap/Secret 不会自动让所有旧 Pod 加载新配置；应通过部署工具滚动重启，例如 `kubectl -n <命名空间> rollout restart deployment/<后端Deployment名称>`。OpenShift 可在 Deployment 的 Actions 中使用 **Restart rollout**，按钮译名依版本而异。插件配置、环境变量和 CA 包均在更新后检查全部副本。
+保存后滚动重启全部后端副本，例如：
+
+```sh
+kubectl -n skillhub rollout restart deployment/skillhub-backend
+kubectl -n skillhub rollout status deployment/skillhub-backend
+```
+
+OpenShift 可使用 `oc`，或在 Deployment 的 Actions 中执行 Restart rollout。每次更新插件 ConfigMap、Secret 或 CA 包都须更新全部后端进程；环境变量和注册表不会热更新。
 
 ## 7. Kubernetes / OpenShift：确认滚动更新没有被配额阻止
 
@@ -217,17 +222,17 @@ ConfigMap 卷、`mountPath`、`subPath` 和只读挂载均为 Kubernetes 通用�
 
 ## 8. 在实际后端运行环境验证证书与登录
 
-### 8.1 确认挂载和证书信任
+### 8.1 确认插件环境变量和证书信任
 
 在实际后端运行环境执行以下检查：直接运行时使用后端服务相同的环境变量和用户；Docker Compose 进入重建后的后端容器；Kubernetes/OpenShift 进入新 Pod 的实际后端容器（OpenShift 可打开 Pod 的 **Terminal**）。内部 CA 路线执行，直接运行时替换为第 6.1 节的实际路径：
 
 ```sh
 printenv SSL_CERT_FILE
-ls -l /app/config/identity-extensions.yaml /app/certs/ca-bundle.pem
+ls -l /app/certs/ca-bundle.pem
 test -r /app/certs/ca-bundle.pem && echo "证书文件存在且可读"
 ```
 
-预期路径与第 6 节所选部署方式一致；两个文件均存在且可读。对每个后端副本分别检查，不使用旧容器或旧 Pod 的 Terminal 标签页。下方脚本按环境变量读取实际路径。
+预期 CA 文件路径与第 6 节一致，文件存在且可读。插件正文在环境变量中，不应再寻找插件 YAML 文件。对每个后端副本分别检查，不使用旧容器或旧 Pod 的 Terminal 标签页。下方脚本按环境变量读取实际路径。
 
 下面的只读脚本适用于两条 CA 路线，从实际插件配置读取 Issuer，不输出 Client Secret 或 Token。渠道更名时修改 `channel`：
 
@@ -243,7 +248,7 @@ import yaml
 
 channel = "keycloak"
 config = yaml.safe_load(
-    Path(os.environ["MARKET_IDENTITY_EXTENSIONS_CONFIG"]).read_text(encoding="utf-8")
+    os.environ["MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML"]
 )["providers"][channel]["settings"]
 assert config.get("ssl_verify", True) is True, "请保持 ssl_verify: true"
 issuer = config["issuer"].rstrip("/")
@@ -281,12 +286,13 @@ PY
 3. 在浏览器开发者工具 Network 中查看 `/api/v1/auth/me`：发布者 `data.login` 是预期用户名、`is_market_moderation_admin` 为 `false`；独立会话中审核员对应标志为 `true`。默认不允许自己审核自己发布的资产。
 4. 使用已下载的 Skill 包执行[用户指南中的上传和审核步骤](<../4. 用户指南/Keycloak 登录与 Skill 发布审核.md>)，分别验证发布、审核通过、公开检索与下载。它们沿用现有鉴权和业务逻辑，`ssl_verify: true` 同样覆盖后续 UserInfo 查询。
 
-完成标准：所有后端进程或容器副本已更新，所需文件可读，校验证书的 Discovery/JWKS 请求成功，完整登录和 `/auth/me` 身份正确，Skill 发布与不同审核员审批成功。`/api/health` 成功不能替代数据库结构、Redis 共享、证书或业务验证。
+完成标准：所有后端进程或容器副本已更新，插件环境变量已注入，所需 CA 文件可读，校验证书的 Discovery/JWKS 请求成功，完整登录和 `/auth/me` 身份正确，Skill 发布与不同审核员审批成功。`/api/health` 成功不能替代数据库结构、Redis 共享、证书或业务验证。
 
 ## 9. 故障排查与证书更新
 
 | 现象 | 检查与处理 |
 | --- | --- |
+| 扩展渠道为空、提示未配置 | 检查镜像是否支持环境变量正文入口、总开关和渠道开关、独立 ConfigMap 的正文数据键及 `envFrom`；应用配置后重启全部副本 |
 | Discovery 返回 `Application is not available` | 检查 Keycloak 副本数、就绪状态、Service 后端和 Route 路径/端口 |
 | `CERTIFICATE_VERIFY_FAILED`、`self-signed certificate in certificate chain` | 确认新 Pod 读取了实际 CA 包，根 CA 正确，服务器提供必要中间链；保留 `ssl_verify: true` 解决信任问题 |
 | `SSL_CERT_FILE` 有值，但 `ls` 找不到文件 | 检查实际 Pod 所属 ReplicaSet、卷是否挂到 `backend`、ConfigMap 名称和键、路径大小写，查新 Pod 的 `FailedMount` 事件 |

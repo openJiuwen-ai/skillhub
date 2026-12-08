@@ -41,6 +41,9 @@ def _parse_port(raw: str) -> int:
 @dataclass(frozen=True)
 class Settings:
     # Executor backend: "k8s" 控制面，每 session 起 pod | "local" worker pod 内
+    # Independent marketplace-to-runner credential. Never reuse browser OAuth tokens.
+    # K8s control planes refuse to start without this; local tests set it explicitly.
+    control_api_token: str = os.environ.get("SKILL_RUNNER_CONTROL_API_TOKEN", "")
     executor: str = os.environ.get("SKILL_RUNNER_EXECUTOR", "k8s")
 
     session_timeout_seconds: int = int(os.environ.get("SKILL_RUNNER_SESSION_TIMEOUT", "1800"))

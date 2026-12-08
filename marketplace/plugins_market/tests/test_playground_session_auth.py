@@ -43,7 +43,7 @@ def _patch_forward(monkeypatch):
         calls.append(target)
         return Response(content=b"ok", status_code=200)
 
-    monkeypatch.setattr(proxy, "forward_to_runner", fake_forward)
+    monkeypatch.setattr(proxy, "_forward", fake_forward)
     return calls
 
 

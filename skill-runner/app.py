@@ -10,11 +10,12 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI, HTTPException, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 
 from .config import instance_base_url, settings
@@ -32,7 +33,26 @@ from .session_store import store
 
 logger = logging.getLogger("skill_runner")
 
-router = APIRouter(prefix="/playground", tags=["playground"])
+
+async def require_control_plane_caller(
+    authorization: str | None = Header(default=None),
+) -> None:
+    """Authenticate the marketplace control-plane caller, never a browser token."""
+    expected = settings.control_api_token
+    supplied = (
+        authorization[7:].strip()
+        if authorization and authorization.lower().startswith("bearer ")
+        else ""
+    )
+    if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+        raise HTTPException(status_code=401, detail="unauthorized control-plane caller")
+
+
+router = APIRouter(
+    prefix="/playground",
+    tags=["playground"],
+    dependencies=[Depends(require_control_plane_caller)],
+)
 _executor: SandboxExecutor | None = None
 
 # ── 后台任务引用集：防止 GC 静默回收 fire-and-forget 任务 ──────────────────────
@@ -71,7 +91,10 @@ def _redact_event(ev: dict) -> dict:
 
 
 @router.post("/sessions", response_model=CreateSessionResponse)
-async def create_session(req: CreateSessionRequest) -> CreateSessionResponse:
+async def create_session(
+    req: CreateSessionRequest,
+    marketplace_user_id: str = Header(default=""),
+) -> CreateSessionResponse:
     if await store.active_count() >= settings.max_concurrent_sessions:
         raise HTTPException(
             status_code=429,
@@ -119,9 +142,13 @@ async def create_session(req: CreateSessionRequest) -> CreateSessionResponse:
             req.skill_id, req.version,
         )
 
+    user_id = marketplace_user_id.strip()
+    if not user_id:
+        raise HTTPException(status_code=403, detail="missing authenticated marketplace identity")
     session = await store.create(req.skill_id, req.version, req.skill_type)
     session.system_prompt = system_prompt or ""
-    session.user_id = req.user_id
+    # Identity arrives only in the authenticated internal header; JSON cannot set it.
+    session.user_id = user_id
     if skill_bundle is not None:
         session.extra["skill_bundle"] = skill_bundle
 
@@ -153,11 +180,22 @@ async def _init_session(session) -> None:
         await session.events.put(sse_event("done"))
 
 
+def _require_session_owner(session, user_id: str) -> None:
+    """Always require the proxy's authenticated identity; legacy sessions fail closed."""
+    if not session.user_id or user_id != session.user_id:
+        raise HTTPException(status_code=403, detail="not your session")
+
+
 @router.post("/sessions/{session_id}/messages", response_model=SendMessageResponse)
-async def send_message(session_id: str, req: SendMessageRequest) -> SendMessageResponse:
+async def send_message(
+    session_id: str,
+    req: SendMessageRequest,
+    marketplace_user_id: str = Header(default=""),
+) -> SendMessageResponse:
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    _require_session_owner(session, marketplace_user_id)
     if session.status == SessionStatus.STARTING:
         raise HTTPException(status_code=503, detail="session still initializing")
     if session.status in (SessionStatus.DONE, SessionStatus.ERROR):
@@ -216,11 +254,16 @@ async def _drive_turn(session_id: str, content: str) -> None:
 
 
 @router.post("/sessions/{session_id}/files")
-async def upload_file(session_id: str, req: UploadFileRequest) -> dict:
+async def upload_file(
+    session_id: str,
+    req: UploadFileRequest,
+    marketplace_user_id: str = Header(default=""),
+) -> dict:
     """写入上传文件到会话沙箱（安全校验已在 marketplace 完成）。"""
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    _require_session_owner(session, marketplace_user_id)
     if session.status in (SessionStatus.DONE, SessionStatus.ERROR):
         raise HTTPException(status_code=410, detail="session already ended")
     import base64
@@ -251,11 +294,12 @@ async def upload_file(session_id: str, req: UploadFileRequest) -> dict:
 
 
 @router.get("/sessions/{session_id}")
-async def get_session(session_id: str) -> dict:
+async def get_session(session_id: str, marketplace_user_id: str = Header(default="")) -> dict:
     """查询会话状态。"""
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    _require_session_owner(session, marketplace_user_id)
     return {
         "session_id": session.session_id,
         "status": session.status,
@@ -266,10 +310,11 @@ async def get_session(session_id: str) -> dict:
 
 
 @router.get("/sessions/{session_id}/stream")
-async def stream(session_id: str) -> StreamingResponse:
+async def stream(session_id: str, marketplace_user_id: str = Header(default="")) -> StreamingResponse:
     session = await store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="session not found")
+    _require_session_owner(session, marketplace_user_id)
 
     async def gen():
         event_id = 0
@@ -307,15 +352,22 @@ async def stream(session_id: str) -> StreamingResponse:
 
 
 @router.post("/sessions/{session_id}/beacon")
-async def end_session_beacon(session_id: str) -> Response:
+async def end_session_beacon(
+    session_id: str,
+    marketplace_user_id: str = Header(default=""),
+) -> Response:
     """sendBeacon 入口，逻辑同 DELETE。"""
-    return await end_session(session_id)
+    return await end_session(session_id, marketplace_user_id)
 
 
 @router.delete("/sessions/{session_id}")
-async def end_session(session_id: str) -> Response:
+async def end_session(
+    session_id: str,
+    marketplace_user_id: str = Header(default=""),
+) -> Response:
     session = await store.get(session_id)
     if session is not None:
+        _require_session_owner(session, marketplace_user_id)
         drive = _drive_tasks.pop(session_id, None)
         if drive is not None and not drive.done():
             drive.cancel()
@@ -398,6 +450,10 @@ async def lifespan(api_app: FastAPI):
     global _executor
     from .log_redaction import configure_sensitive_log_redaction
     configure_sensitive_log_redaction()
+    if settings.executor == "k8s" and not settings.control_api_token:
+        raise RuntimeError(
+            "SKILL_RUNNER_CONTROL_API_TOKEN must be configured for the K8s control plane"
+        )
     _executor = get_executor()
     logger.info("skill-runner started: in-process session state, single-replica control plane")
 

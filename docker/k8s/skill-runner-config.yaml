@@ -6,6 +6,11 @@
 #   kubectl -n skillhub-system create secret generic skill-runner-llm \
 #     --from-literal=SKILL_RUNNER_LLM_API_KEY='REPLACE_WITH_LLM_API_KEY'
 #
+# marketplace / runner 共用的控制面凭证放入 skillhub-secrets：
+#   kubectl -n skillhub-system create secret generic skillhub-secrets \
+#     --from-literal=SKILL_RUNNER_CONTROL_API_TOKEN='REPLACE_WITH_RANDOM_SECRET'
+# 该凭证与浏览器 OAuth、管理员 token、LLM Key、worker token 相互独立。
+#
 # 多实例时追加 Redis 密码：
 #   --from-literal=SKILL_RUNNER_REDIS_PASSWORD='REPLACE_WITH_REDIS_PASSWORD'
 

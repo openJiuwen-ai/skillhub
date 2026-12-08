@@ -126,7 +126,7 @@ docker buildx build --secret id=index_url,src=/path/to/private-index-url \
 | Redis 服务启用密码认证 | `MARKET_REDIS_PASSWORD` | Redis 地址、端口等放 ConfigMap；多 Backend 副本需要共享状态，本轮单副本不用 Redis |
 | OBS 动态 IAM 凭据 | `HUAWEICLOUD_USERNAME`、`HUAWEICLOUD_PASSWORD` | ConfigMap 设 `MARKET_CREDENTIALS_MODE=dynamic`，并指定 `HUAWEICLOUD_PROJECT_ID` 或 `HUAWEICLOUD_PROJECT_NAME` 等非敏感项 |
 | GitHub 或 AgentOS OAuth | `MARKET_GITHUB_OAUTH_CLIENT_ID`、`MARKET_GITHUB_OAUTH_CLIENT_SECRET`；或 `MARKET_AGENTOS_OAUTH_CLIENT_ID`、`MARKET_AGENTOS_OAUTH_CLIENT_SECRET` | 各自的启用开关和回调地址放 ConfigMap |
-| Keycloak 插件 | `SKILLHUB_ENTERPRISE_SECRET`，或插件 `client_secret_env` 指定的实际键名 | 追加到后端现有业务 Secret；普通开关放 ConfigMap，插件 YAML 与可选 CA 通过独立 ConfigMap 挂载，见 [完整步骤](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>) |
+| Keycloak 插件 | `SKILLHUB_ENTERPRISE_SECRET`，或插件 `client_secret_env` 指定的实际键名 | 追加到后端现有业务 Secret；普通开关放普通 ConfigMap，插件正文由独立 ConfigMap 通过 `envFrom` 注入，仅可选 CA 文件需要挂载，见 [完整步骤](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>) |
 | 系统管理员令牌 | `SYSTEM_ADMIN_TOKEN` | 仅使用 `X-System-Token` 管理接口时需要 |
 | 检索、推荐或 AI 审查 | `MARKET_RETRIEVAL_EMBEDDING_API_KEY`、`MARKET_RETRIEVAL_MODEL_API_KEY`、`MARKET_REC_EMBEDDING_API_KEY`、`MARKET_SKILL_REVIEW_MODEL_API_KEY` 等按启用能力填写 | 模型地址、名称及开关放 ConfigMap；本轮 AI 审查关闭 |
 | 启用加密或推荐服务认证 | `SERVER_AES_MASTER_KEY`、`MARKET_MILVUS_PASSWORD` 等按实际能力填写 | 加密模式、Milvus 地址等非敏感项放 ConfigMap |
@@ -164,7 +164,7 @@ data:
   MARKET_OAUTH_FRONTEND_ORIGIN: "https://hub.example.com"
 ```
 
-前端部署在 `/hub` 时填写 `https://hub.example.com/hub`。已有正确的生效值时沿用即可，不为每个渠道重复添加，也不创建同名重复键。保存后滚动重启全部后端副本。此项仅控制前端回跳，各渠道仍需分别配置启用开关、凭据和回调地址；第三方插件还需打开总开关和渠道开关并挂载配置。
+前端部署在 `/hub` 时填写 `https://hub.example.com/hub`。已有正确的生效值时沿用即可，不为每个渠道重复添加，也不创建同名重复键。保存后滚动重启全部后端副本。此项仅控制前端回跳，各渠道仍需分别配置启用开关、凭据和回调地址；第三方插件还需打开总开关和渠道开关并通过独立 ConfigMap 注入正文。
 
 ### 5.1 GitCode 登录
 
@@ -189,11 +189,11 @@ data:
 完整控制台操作、证书包制作和故障定位见 [Keycloak HTTPS 登录配置](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)。这些配置与 GitCode 可并存，不修改原有 GitCode/GitHub/AgentOS 开关、凭据或回调。
 
 1. 确认 Keycloak 至少有一个就绪 Pod，Discovery 返回 JSON；配置客户端、业务账号及实际渠道对应的回调地址。
-2. 填写公共目录的[唯一原始插件配置](../../config/identity-extensions/identity-extensions-configmap.example.yaml)。该文件顶层为 `providers`，不是 ConfigMap 清单；按[通用指南第 4.1 节](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md#41-创建身份配置-configmap>)使用 `oc create configmap --from-file` 或控制台表单创建 ConfigMap，数据键固定为 `identity-extensions.yaml`。示例渠道统一为 `keycloak`，默认关闭；准备启用时改为 `enabled: true`，保持 `ssl_verify: true`。
+2. 填写公共目录的[唯一插件 ConfigMap 模板](../../config/identity-extensions/identity-extensions-configmap.example.yaml)。这是完整 ConfigMap 清单；插件正文在 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML`。在同一 Project 直接 `oc apply -f <填写后的清单>` 或通过控制台 YAML 视图导入，无需使用 `--from-file` 包装。示例渠道为 `keycloak`，默认关闭；准备启用时改为 `enabled: true`，保持 `ssl_verify: true`。
 3. 内部 CA 场景创建真实的 `skillhub-ca-bundle`，在后端普通 ConfigMap 中添加 `SSL_CERT_FILE=/app/certs/ca-bundle.pem`；已受信任的公共 CA 无需自定义证书包或此环境变量。
-4. 将 Client Secret 追加到后端现有业务 Secret。更新总开关、配置文件路径、前端地址和审核员名单，再将挂载补丁合并到已有 Deployment；所有资源位于同一 Project。
+4. 将 Client Secret 追加到后端现有业务 Secret。更新总开关、前端地址和审核员名单；在后端容器的 `envFrom` 追加独立 `skillhub-identity-extensions` ConfigMap 引用（仓库模板已包含，`optional: true`），仅内部 CA 场景合并证书挂载补丁；所有资源位于同一 Project。
 5. 检查 Deployment Conditions、Events、ReplicaSet 配额及新 Pod 的所有者。`Available=True` 或探针成功不代表新模板已经部署，不能继续使用旧 ReplicaSet 的 Pod 验证新增挂载。
-6. 在每个新后端 Pod 内确认挂载文件可读、开启证书校验访问 Discovery 返回 `200`，再分别验证发布者登录、Skill 发布和审核员审批。后端多副本时，先确认 OAuth 使用共享 Redis 且 PING 成功，没有退回进程内存。
+6. 在每个新后端 Pod 内确认插件正文环境变量已注入、可选 CA 文件可读，开启证书校验访问 Discovery 返回 `200`，再分别验证发布者登录、Skill 发布和审核员审批。后端多副本时，先确认 OAuth 使用共享 Redis 且 PING 成功，没有退回进程内存。
 
 ## 6. 日志、限制与回退
 
