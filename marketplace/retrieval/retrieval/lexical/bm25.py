@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
 from time import perf_counter
@@ -14,6 +15,7 @@ from retrieval.truncation import ScoreTruncationConfig, truncate_sorted_by_score
 
 
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_MIN_PREFIX_LENGTH = 2
 _CJK_BLOCK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
 _CAMEL_CASE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
@@ -135,6 +137,7 @@ class BM25Finder:
         self._doc_freqs: Counter[str] = Counter()
         self._avg_doc_length = 0.0
         self._build_index()
+        self._build_prefix_index()
 
     @classmethod
     def from_choices(cls, *, choices: Sequence[object], config: BM25FinderConfig | None = None) -> "BM25Finder":
@@ -196,7 +199,29 @@ class BM25Finder:
         instance._doc_lengths = [int(document.doc_length) for document in index.documents]
         instance._doc_freqs = Counter({str(term): int(freq) for term, freq in dict(index.doc_freqs or {}).items()})
         instance._avg_doc_length = float(index.avg_doc_length or 0.0)
+        instance._build_prefix_index()
         return instance
+
+    def _build_prefix_index(self) -> None:
+        self._postings: dict[str, dict[int, int]] = {}
+        for index, frequencies in enumerate(self._doc_term_freqs):
+            for term, count in frequencies.items():
+                if len(term) >= _MIN_PREFIX_LENGTH and term.isascii():
+                    self._postings.setdefault(term, {})[index] = count
+        self._prefix_terms = sorted(self._postings)
+
+    def _prefix_frequencies(self, prefix: str) -> Counter[int]:
+        frequencies: Counter[int] = Counter()
+        start = bisect_left(self._prefix_terms, prefix)
+        for index in range(start, len(self._prefix_terms)):
+            term = self._prefix_terms[index]
+            if not term.startswith(prefix):
+                break
+            if term != prefix:
+                frequencies.update(self._postings[term])
+        if frequencies and prefix in self._postings:
+            frequencies.update(self._postings[prefix])
+        return frequencies
 
     def retrieve_top_k(
         self,
@@ -204,10 +229,12 @@ class BM25Finder:
         query: str | Sequence[Dict[str, str]],
         top_k: int | None = None,
         exclude_payloads: Iterable[str] = (),
+        config: BM25FinderConfig | None = None,
     ) -> BM25FinderResult:
+        config = config or self._config
         started = perf_counter()
         query_text = normalize_query_text(query)
-        resolved_top_k = max(1, int(top_k if top_k is not None else self._config.top_k))
+        resolved_top_k = max(1, int(top_k if top_k is not None else config.top_k))
         if not self._documents:
             return BM25FinderResult(hits=[], query_text=query_text,
                                     elapsed_ms=round((perf_counter() - started) * 1000, 2))
@@ -218,19 +245,12 @@ class BM25Finder:
         unique_query_terms = list(dict.fromkeys(query_terms))
         tail = re.search(r"[a-z0-9]+\Z", query_text.rstrip().lower())
         prefix = tail.group() if tail else ""
-        prefix_freqs: Dict[int, int] = {}
-        if prefix:
-            completions = {term for term in self._doc_freqs if term.startswith(prefix)}
-            if completions and completions != {prefix}:
-                for index, freqs in enumerate(self._doc_term_freqs):
-                    matches = freqs.keys() & completions
-                    if matches:
-                        prefix_freqs[index] = sum(freqs[term] for term in matches)
+        prefix_freqs = self._prefix_frequencies(prefix) if len(prefix) >= _MIN_PREFIX_LENGTH else {}
         query_counts = Counter(query_terms)
         required_term_matches = _resolve_required_term_matches(
             unique_query_term_count=len(unique_query_terms),
-            min_matches=self._config.min_query_term_matches,
-            min_ratio=self._config.min_query_term_match_ratio,
+            min_matches=config.min_query_term_matches,
+            min_ratio=config.min_query_term_match_ratio,
         )
         excluded = {str(value) for value in exclude_payloads}
         scored: List[tuple[float, int, BM25Document]] = []
@@ -239,7 +259,7 @@ class BM25Finder:
             if document.payload in excluded:
                 continue
             score, matched_terms = self._score_document(
-                index=index, query_counts=query_counts, prefix=prefix, prefix_freqs=prefix_freqs,
+                index=index, query_counts=query_counts, prefix=prefix, prefix_freqs=prefix_freqs, config=config,
             )
             if score <= 0.0:
                 continue
@@ -252,10 +272,10 @@ class BM25Finder:
             scored,
             score_getter=lambda item: float(item[0]),
             config=ScoreTruncationConfig(
-                min_score=self._config.min_score,
-                relative_min_score=self._config.relative_min_score,
-                autocut_jumps=self._config.autocut_jumps,
-                autocut_min_relative_drop=self._config.autocut_min_relative_drop,
+                min_score=config.min_score,
+                relative_min_score=config.relative_min_score,
+                autocut_jumps=config.autocut_jumps,
+                autocut_min_relative_drop=config.autocut_min_relative_drop,
             ),
         )
         hits = [
@@ -306,6 +326,7 @@ class BM25Finder:
 
     def _score_document(
         self, *, index: int, query_counts: Counter[str], prefix: str, prefix_freqs: Dict[int, int],
+        config: BM25FinderConfig,
     ) -> tuple[float, int]:
         term_freqs = self._doc_term_freqs[index]
         doc_length = self._doc_lengths[index]
@@ -321,9 +342,9 @@ class BM25Finder:
                 continue
             matched_terms += 1
             idf = self._idf(doc_freq)
-            denom = tf + self._config.k1 * (1.0 - self._config.b + self._config.b *
-                                            (doc_length / max(self._avg_doc_length, 1e-9)))
-            score += qf * idf * (((tf * (self._config.k1 + 1.0)) / max(denom, 1e-9)) + self._config.delta)
+            length_ratio = doc_length / max(self._avg_doc_length, 1e-9)
+            denom = tf + config.k1 * (1.0 - config.b + config.b * length_ratio)
+            score += qf * idf * (((tf * (config.k1 + 1.0)) / max(denom, 1e-9)) + config.delta)
         return score, matched_terms
 
     def _idf(self, doc_freq: int) -> float:
