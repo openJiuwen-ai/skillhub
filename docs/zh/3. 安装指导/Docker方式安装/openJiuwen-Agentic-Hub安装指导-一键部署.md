@@ -308,7 +308,7 @@ docker compose -f docker/docker-compose.yml --env-file .env down -v
 
 ### 9.1 MySQL 容器日志轮转与已有部署升级
 
-`docker/docker-compose.yml` 中的 `mysql` 服务配置了日志策略：`json-file` 驱动、`max-size: "10m"`、`max-file: "3"`、`compress: "true"`。MySQL 容器的日志文件达到约 10 MB 时轮转，最多保留 3 个文件（含当前文件），自动删除最旧文件并压缩轮转文件，避免输出日志无限增长。可按排障所需的保留量调整 MySQL 的日志配置；需要长期保存的日志应另行采集归档。
+`docker/docker-compose.yml` 中的 `mysql` 服务配置了日志策略：`json-file` 驱动、`max-size: "100m"`、`max-file: "10"`、`compress: "true"`。MySQL 容器的日志文件达到约 100 MB 时轮转，最多保留 10 个文件（含当前文件），自动删除最旧文件并压缩轮转文件，避免输出日志无限增长。可按排障所需的保留量调整 MySQL 的日志配置；需要长期保存的日志应另行采集归档。
 
 已有 MySQL 容器需要**重新创建**才能应用该配置，`docker compose restart` 不会生效。在维护窗口从仓库根目录执行：
 
@@ -328,7 +328,7 @@ docker compose -f docker/docker-compose.yml --env-file .env ps -a -q mysql | For
 }
 ```
 
-MySQL 容器的输出应包含 `Type: json-file`，以及 `max-size: 10m`、`max-file: 3`、`compress: true` 对应的字符串配置项。随后按第 6 节检查服务健康，并确认原有数据可读；在测试环境持续产生超过轮转阈值的 MySQL 容器输出，确认旧日志按配置淘汰。
+MySQL 容器的输出应包含 `Type: json-file`，以及 `max-size: 100m`、`max-file: 10`、`compress: true` 对应的字符串配置项。随后按第 6 节检查服务健康，并确认原有数据可读；在测试环境持续产生超过轮转阈值的 MySQL 容器输出，确认旧日志按配置淘汰。
 
 升级时沿用原部署的项目名、Compose 文件组合、环境文件和数据卷；使用额外 `-f`、`-p` 参数的部署，应在上述命令中保留这些参数。重建会导致数据库短暂不可用，并删除旧 MySQL 容器的日志及未持久化文件，需提前归档所需日志、备份数据。保留 `mysql-data` 数据卷，**不要执行 `down -v`**。
 
