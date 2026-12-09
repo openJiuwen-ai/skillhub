@@ -1,29 +1,32 @@
 # docker-compose.override.yml
 #
 # 此文件供有外部 MySQL / MinIO / Redis 的开发者跳过对应服务。
-# Docker Compose 自动合并同名目录下的 override 文件，无需额外 -f 参数。
+# 启动时先指定基础文件，再通过第二个 -f 指定覆盖文件。
 #
 # 用法示例（在仓库根目录执行）：
 #   1. 复制此文件为 docker/docker-compose.override.yml（如果尚未存在）
 #   2. 按需取消注释并修改
-#   3. docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+#   3. docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml --env-file .env up -d --build
 #
 # 也可以创建多个 override 文件，通过 -f 指定：
 #   docker compose -f docker/docker-compose.yml -f docker/my-override.yml up -d
 #
 # 注意：Docker Compose 对 depends_on 是合并（union）而非覆盖，
 # override 中写子集不会删除 base 中已存在的条目。
-# 使用 !reset {} 清除 base 的 depends_on 后再写保留项（需要 Compose 2.24+）。
+# 使用 !override 写入完整的依赖（需要 Compose 2.24.4+）。保留 credentials，
+# 以便 backend 在读取凭据前等待运行时文件就绪。
 
 # ── 示例 A：使用外部 MySQL，跳过内置 MySQL 容器 ──────────────────────
-# 取消注释后将不启动 MySQL 容器；backend 直接连到外部 MySQL。
+# 在 .env 中设 SKILLHUB_MYSQL_MODE=external-password 或 external-url。
+# 取消注释后跳过内置 MySQL。两种模式都无需收集外部库 root 口令。
 
 # services:
 #   mysql:
 #     profiles: ["disabled"]
 #   backend:
-#     depends_on: !reset {}
-#     depends_on:
+#     depends_on: !override
+#       credentials:
+#         condition: service_healthy
 #       redis:
 #         condition: service_healthy
 #       minio-init:
@@ -32,7 +35,12 @@
 #       DB_HOST: 192.168.1.100
 #       DB_PORT: "3306"
 #       DB_USER: myuser
-#       DB_PASSWORD: mypassword
+#       STORE_DB_NAME: openjiuwen_market
+#       # external-url 模式须取消下一项注释。完整 URL 只放加密包。
+#       # STORE_DB_URL_FILE: /run/skillhub/mysql-app/url
+#     # URL 含 TLS CA 参数时，取消下方注释，并替换宿主 CA 路径。
+#     # volumes:
+#     #   - /path/to/mysql-ca.pem:/run/skillhub/mysql-tls/ca.pem:ro
 
 # ── 示例 B：使用外部 Redis，跳过内置 Redis 容器 ───────────────────────
 
@@ -40,8 +48,9 @@
 #   redis:
 #     profiles: ["disabled"]
 #   backend:
-#     depends_on: !reset {}
-#     depends_on:
+#     depends_on: !override
+#       credentials:
+#         condition: service_healthy
 #       mysql:
 #         condition: service_healthy
 #       minio-init:
@@ -50,7 +59,9 @@
 #       REDIS_HOST: 192.168.1.100
 #       REDIS_PORT: "6380"
 
-# ── 示例 C：使用外部 MinIO/OBS，跳过内置 MinIO 容器 ───────────────────
+# ── 示例 C：使用外部静态 OBS，跳过内置 MinIO 容器 ────────────────────
+# 区域和 Endpoint 随 Bucket 调整。外接 MinIO 时改为 STORAGE_TYPE: MinIO，并使用实际服务地址和区域。
+# 动态 OBS 使用示例 C 的同一外接拓扑，并按下方说明合入动态凭据配置。
 
 # services:
 #   minio:
@@ -58,16 +69,34 @@
 #   minio-init:
 #     profiles: ["disabled"]
 #   backend:
-#     depends_on: !reset {}
-#     depends_on:
+#     depends_on: !override
+#       credentials:
+#         condition: service_healthy
 #       mysql:
 #         condition: service_healthy
 #       redis:
 #         condition: service_healthy
 #     environment:
-#       MARKET_S3_ENDPOINT: http://192.168.1.100:9000
-#       MARKET_S3_ACCESS_KEY: myaccesskey
-#       MARKET_S3_SECRET_KEY: mysecretkey
+#       STORAGE_TYPE: OBS
+#       MARKET_CREDENTIALS_MODE: static
+#       MARKET_S3_REGION: cn-north-4
+#       MARKET_S3_ENDPOINT: https://obs.cn-north-4.myhuaweicloud.com
+#       MARKET_BUCKET_NAME: your-existing-bucket
+#     # 将静态 S3 凭据录入凭据包的 MINIO_ROOT_USER 和 MINIO_ROOT_PASSWORD。
+
+# 仅用于动态 OBS。将以下字段合入示例 C 的对应服务。已有 S3 静态使用者时，
+# 录入实际的静态密钥对，并省略两个 *_FILE 的置空项，沿用基准文件的挂载路径。
+#   credentials:
+#     environment:
+#       MARKET_CREDENTIALS_MODE: dynamic
+#   backend:
+#     environment:
+#       MARKET_CREDENTIALS_MODE: dynamic
+#       MARKET_S3_ACCESS_KEY_FILE: ""
+#       MARKET_S3_SECRET_KEY_FILE: ""
+#       # 仅已有对应外接消费者依赖这些变量时，取消注释，并放在基础文件后的第一个覆盖文件中。
+#       # AWS_SECRET_ACCESS_KEY: !reset null
+#       # OBS_SECRET_KEY: !reset null
 
 # ── 示例 D：使用 PyPI 镜像加速构建 ─────────────────────────────────────
 # 取消注释后 backend 构建时使用国内镜像，加快下载。

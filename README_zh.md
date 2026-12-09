@@ -75,13 +75,10 @@ flowchart LR
 
 ### 2. 自建：Docker Compose（一条命令）
 
-一条命令拉起 MySQL、Redis、MinIO、Backend、Frontend，不必在本机单独安装这些依赖。完整步骤见 [Docker 一键部署](docs/zh/3.%20安装指导/Docker方式安装/openJiuwen-Agentic-Hub安装指导-一键部署.md)。
+Compose 在容器中启动 MySQL、Redis、MinIO、Backend 和 Frontend。按指南设置 `dc`、`.env` 和加密凭据后，在仓库根目录启动。 [Docker 一键部署](docs/zh/3.%20安装指导/Docker方式安装/openJiuwen-Agentic-Hub安装指导-一键部署.md)
 
-```powershell
-# 仓库根目录
-Copy-Item .env.example .env
-# 按需编辑 .env（默认值可直接启动）
-docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+```bash
+dc config -q && dc up -d --build
 ```
 
 - 前端：`http://localhost:9002`

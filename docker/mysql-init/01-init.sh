@@ -3,6 +3,14 @@
 # 被 MySQL 官方镜像的 entrypoint 在首次启动时自动调用。
 set -e
 
+# The official entrypoint executes an executable script in a new shell.
+# In that case load its SQL helper and read the same mounted root credential.
+if ! declare -F docker_process_sql >/dev/null; then
+  source /usr/local/bin/docker-entrypoint.sh
+  unset MYSQL_ROOT_PASSWORD
+  MYSQL_ROOT_PASSWORD="$(< /run/skillhub/mysql-root/password)"
+fi
+
 SKIPPED=0
 
 run_sql() {
@@ -10,7 +18,7 @@ run_sql() {
   local file="$2"
   if [ -f "$file" ]; then
     echo "[mysql-init] $label: $file"
-    mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" < "$file"
+    docker_process_sql < "$file"
   else
     echo "[mysql-init] WARNING: $file not found, skipped ($label)"
     SKIPPED=$((SKIPPED + 1))
@@ -21,7 +29,7 @@ index_exists() {
   local table="$1"
   local index_name="$2"
   local count
-  count=$(mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -s "$MYSQL_DATABASE" -e \
+  count=$(docker_process_sql -N -s -e \
     "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='${MYSQL_DATABASE}' AND table_name='${table}' AND index_name='${index_name}'")
   [ "${count:-0}" != "0" ]
 }
@@ -30,7 +38,7 @@ column_exists() {
   local table="$1"
   local column="$2"
   local count
-  count=$(mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -s "$MYSQL_DATABASE" -e \
+  count=$(docker_process_sql -N -s -e \
     "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='${MYSQL_DATABASE}' AND table_name='${table}' AND column_name='${column}'")
   [ "${count:-0}" != "0" ]
 }
@@ -38,7 +46,7 @@ column_exists() {
 column_type() {
   local table="$1"
   local column="$2"
-  mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -s "$MYSQL_DATABASE" -e \
+  docker_process_sql -N -s -e \
     "SELECT COLUMN_TYPE FROM information_schema.columns WHERE table_schema='${MYSQL_DATABASE}' AND table_name='${table}' AND column_name='${column}'"
 }
 
@@ -115,4 +123,7 @@ if [ "$SKIPPED" -gt 0 ]; then
   exit 1
 fi
 
+if [ -n "${SKILLHUB_MYSQL_INIT_PENDING:-}" ]; then
+  unlink "$SKILLHUB_MYSQL_INIT_PENDING"
+fi
 echo "[mysql-init] all baseline + incremental DDL executed"

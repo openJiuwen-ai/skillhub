@@ -73,6 +73,8 @@ COPY --from=builder /app/publish-guide.en.md /app/publish-guide.en.md
 # Remove the wheel-installed retrieval package to avoid import conflicts
 RUN rm -rf /app/site-packages/retrieval
 
+COPY docker/compose_credentials.py /opt/skillhub/compose-credentials.py
+
 ENV PYTHONPATH=/app/site-packages
 USER app
 
