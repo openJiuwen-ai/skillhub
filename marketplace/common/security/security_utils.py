@@ -236,7 +236,8 @@ class SecurityUtils:
             if secret_path:
                 if os.getenv(env_key):
                     raise ValueError(f"Set only one of {env_key} and {file_variable}")
-                value = Path(secret_path).read_text(encoding="utf-8")
+                # Match the MySQL shell reader while preserving significant spaces.
+                value = Path(secret_path).read_text(encoding="utf-8").rstrip("\n")
                 if not value:
                     if env_key == "DB_PASSWORD" and os.getenv("SKILLHUB_MYSQL_MODE") == "external-url":
                         return default

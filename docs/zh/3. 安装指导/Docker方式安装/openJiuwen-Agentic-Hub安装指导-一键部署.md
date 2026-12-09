@@ -55,7 +55,7 @@ docker_on_context() {
     docker --context "$docker_context" "$@"
 }
 dc() {
-    docker_on_context compose -p "$project" "${compose_files[@]}" --env-file .env "$@"
+    COMPOSE_PROJECT_NAME="$project" docker_on_context compose -p "$project" "${compose_files[@]}" --env-file .env "$@"
 }
 ```
 
@@ -224,7 +224,9 @@ old_files=(-f "$old_dir/docker/docker-compose.yml")
 new_files=(-f "$new_dir/docker/docker-compose.yml")
 
 old() { docker_on_context compose -p "$project" "${old_files[@]}" --env-file "$old_dir/.env" "$@"; }
-new() { docker_on_context compose -p "$project" "${new_files[@]}" --env-file "$new_dir/.env" "$@"; }
+new() {
+    COMPOSE_PROJECT_NAME="$project" docker_on_context compose -p "$project" "${new_files[@]}" --env-file "$new_dir/.env" "$@"
+}
 storage_services() {
     local service
     for service in mysql redis minio; do

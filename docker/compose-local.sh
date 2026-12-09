@@ -69,7 +69,8 @@ export SKILLHUB_CREDENTIALS_KEY_FILE="$key_dir/compose.key"
 export SKILLHUB_CREDENTIALS_FILE="$bundle_dir/compose.enc"
 
 dc() {
-    docker_on_context compose -p "$project" -f "$repo/docker/docker-compose.yml" \
+    # Older Compose versions can use the environment for interpolation even with -p.
+    COMPOSE_PROJECT_NAME="$project" docker_on_context compose -p "$project" -f "$repo/docker/docker-compose.yml" \
         -f "$repo/docker/docker-compose.local.yml" --env-file "$repo/.env.example" "$@"
 }
 

@@ -1,5 +1,9 @@
-FROM minio/minio:RELEASE.2025-09-07T16-13-09Z
+FROM minio/minio:RELEASE.2025-09-07T16-13-09Z AS upstream
 
-# Docker copies /data ownership when it initializes an empty named volume.
-RUN mkdir -p /data && chown 1000:1000 /data
+FROM upstream AS volume_layout
+RUN mkdir -p /volume-layout/data
+
+FROM upstream
+# COPY also sets /data ownership when the legacy builder discards RUN changes to volumes.
+COPY --from=volume_layout --chown=1000:1000 /volume-layout/ /
 USER 1000:1000
