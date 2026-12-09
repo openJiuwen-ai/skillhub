@@ -1,10 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import assert from 'node:assert/strict'
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import test from 'node:test'
+import { build } from 'esbuild'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from 'react-query'
@@ -14,9 +15,6 @@ import { createInstance } from 'i18next'
 const require = createRequire(import.meta.url)
 const { StaticRouter } = require('react-router-dom')
 const { I18nextProvider, initReactI18next } = require('react-i18next')
-
-// Reuse Vite's esbuild dependency and the real React/MUI packages; no new test framework.
-const { build } = createRequire(import.meta.resolve('vite/package.json'))('esbuild')
 
 const h = React.createElement
 const range = { preset: 'custom', date_from_ms: Date.UTC(2026, 10, 1) - 28_800_000, date_to_ms: Date.UTC(2026, 10, 8) - 28_800_001 }
@@ -58,13 +56,13 @@ test('audit UI follows the selected language without changing audit data', async
   })
   const bundlePath = resolve(`node_modules/.cache/audit-i18n-${process.pid}.cjs`)
   await mkdir(resolve('node_modules/.cache'), { recursive: true })
-  await writeFile(bundlePath, bundled.outputFiles[0].text)
-  const modules = createRequire(import.meta.url)(bundlePath)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, cacheTime: Infinity } } })
-  const render = (Component, props = {}) => renderToStaticMarkup(
-    h(I18nextProvider, { i18n }, h(QueryClientProvider, { client }, h(StaticRouter, { location: '/profile?tab=audit-log' }, h(Component, props)))),
-  )
   try {
+    await writeFile(bundlePath, bundled.outputFiles[0].text)
+    const modules = createRequire(import.meta.url)(bundlePath)
+    const render = (Component, props = {}) => renderToStaticMarkup(
+      h(I18nextProvider, { i18n }, h(QueryClientProvider, { client }, h(StaticRouter, { location: '/profile?tab=audit-log' }, h(Component, props)))),
+    )
     const { AuditLogTable, AuditSearchBar, buildLast7DaysRange, AuditStatsCards, AuditLogDetailDrawer, RangeDayPicker, auditLabel, auditErrorMessage } = modules
     const badges = modules
     const api = modules
@@ -191,6 +189,11 @@ test('audit UI follows the selected language without changing audit data', async
     })
   } finally {
     client.clear()
-    await unlink(bundlePath)
+    try {
+      await rm(bundlePath, { force: true })
+    } catch (cleanupError) {
+      // Report cleanup failures without replacing the original test failure.
+      t.diagnostic(`Failed to remove audit test bundle: ${cleanupError.message}`)
+    }
   }
 })

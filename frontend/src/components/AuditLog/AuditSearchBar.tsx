@@ -180,7 +180,9 @@ export function AuditSearchBar({
   const dimensionLabel = (dim: FilterDimension) => t(`audit.filters.${dim}`)
   const skillTypeLabel = (filter: SkillTypeFilterValue): string => {
     if (filter.kind === 'all') return t('audit.all')
-    const option = SKILL_TYPE_OPTIONS.find(o => o.kind === filter.kind && o.value === filter.value)
+    const option = SKILL_TYPE_OPTIONS.find(
+      o => o.kind !== 'all' && o.kind === filter.kind && o.value === filter.value,
+    )
     return option?.labelKey ? t(`audit.${option.labelKey}`) : filter.value
   }
   const [localKw, setLocalKw] = useState(keyword)

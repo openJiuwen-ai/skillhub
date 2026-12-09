@@ -96,10 +96,17 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
   }
 }
 
+const COPY_LABEL_KEYS = {
+  idle: 'audit.detail.copy',
+  copied: 'audit.detail.copied',
+  failed: 'audit.detail.copyFailed',
+} as const
+
 function MonoCopy({ value }: { value?: string | null }) {
   const { t } = useTranslation()
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   if (!value) return <span className="text-[#9CA3AF]">—</span>
+  const copyLabel = t(COPY_LABEL_KEYS[state])
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(value)
     setState(ok ? 'copied' : 'failed')
@@ -111,8 +118,8 @@ function MonoCopy({ value }: { value?: string | null }) {
       <button
         type="button"
         onClick={handleCopy}
-        aria-label={t(state === 'failed' ? 'audit.detail.copyFailed' : state === 'copied' ? 'audit.detail.copied' : 'audit.detail.copy')}
-        title={t(state === 'failed' ? 'audit.detail.copyFailed' : state === 'copied' ? 'audit.detail.copied' : 'audit.detail.copy')}
+        aria-label={copyLabel}
+        title={copyLabel}
         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#9CA3AF] hover:bg-slate-100 hover:text-[#374151]"
       >
         {state === 'copied' ? (

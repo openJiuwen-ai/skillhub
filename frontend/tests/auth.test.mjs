@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import test from 'node:test'
+import { build } from 'esbuild'
 
-// Use Vite's existing esbuild dependency; no browser or extra test framework.
-const { build } = createRequire(import.meta.resolve('vite/package.json'))('esbuild')
+// Bundle the auth fixtures without a browser or an extra test framework.
 const bundled = await build({
   stdin: {
     contents: `export * from './src/auth/gitcodeStorage'; export * from './src/api/auth'; export * from './src/identity_extensions/providers'`,
