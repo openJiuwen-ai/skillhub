@@ -1,11 +1,14 @@
 ﻿// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
 import { useQuery } from 'react-query'
 import { Check, ChevronRight, Copy, X as XIcon } from 'lucide-react'
 import { getAuditLogDetail, type AuditLogDetail } from '@/api/audit'
 import { assetDetailPath } from '@/utils/pluginType'
 import { getObjectTypeLabel, pickObjectDisplay } from './badges'
+import type { TFunction } from 'i18next'
+import { auditErrorMessage } from './labels'
 
 interface AuditLogDetailDrawerProps {
   eventId: string | null
@@ -23,9 +26,9 @@ function formatFullDateTime(ms: number): string {
   return `${y}/${m}/${day} ${hh}:${mm}:${ss}`
 }
 
-function formatVersion(version?: string | null): string {
+function formatVersion(version: string | null | undefined, t: TFunction): string {
   if (!version) return '—'
-  return version.toLowerCase() === 'all' ? '全部版本' : version
+  return version.toLowerCase() === 'all' ? t('audit.allVersions') : version
 }
 
 /** label/value 行：label 固定宽度灰色，value 多行可换行。 */
@@ -94,6 +97,7 @@ async function copyTextToClipboard(value: string): Promise<boolean> {
 }
 
 function MonoCopy({ value }: { value?: string | null }) {
+  const { t } = useTranslation()
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   if (!value) return <span className="text-[#9CA3AF]">—</span>
   const handleCopy = async () => {
@@ -107,8 +111,8 @@ function MonoCopy({ value }: { value?: string | null }) {
       <button
         type="button"
         onClick={handleCopy}
-        aria-label={state === 'failed' ? '复制失败' : '复制'}
-        title={state === 'failed' ? '复制失败' : '复制'}
+        aria-label={t(state === 'failed' ? 'audit.detail.copyFailed' : state === 'copied' ? 'audit.detail.copied' : 'audit.detail.copy')}
+        title={t(state === 'failed' ? 'audit.detail.copyFailed' : state === 'copied' ? 'audit.detail.copied' : 'audit.detail.copy')}
         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#9CA3AF] hover:bg-slate-100 hover:text-[#374151]"
       >
         {state === 'copied' ? (
@@ -125,6 +129,7 @@ function MonoCopy({ value }: { value?: string | null }) {
 
 /** 审计记录详情页：内嵌在 audit-log tab 主区域，替换列表展示。 */
 export function AuditLogDetailDrawer({ eventId, onClose }: AuditLogDetailDrawerProps) {
+  const { t } = useTranslation()
   const enabled = Boolean(eventId)
   const { data, isLoading, error } = useQuery(
     ['audit-log-detail', eventId],
@@ -152,23 +157,23 @@ export function AuditLogDetailDrawer({ eventId, onClose }: AuditLogDetailDrawerP
   return (
     <div className="flex flex-col gap-5">
       {/* 面包屑 */}
-      <nav className="flex items-center gap-1.5 text-sm text-[#6B7280]" aria-label="breadcrumb">
+      <nav className="flex items-center gap-1.5 text-sm text-[#6B7280]" aria-label={t('audit.detail.breadcrumb')}>
         <button
           type="button"
           onClick={onClose}
           className="text-[#6B7280] hover:text-[#0950DE]"
         >
-          审计日志
+          {t('audit.title')}
         </button>
         <ChevronRight className="h-3 w-3 text-[#9CA3AF]" />
-        <span className="text-[#111827]">审计记录详情</span>
+        <span className="text-[#111827]">{t('audit.detail.title')}</span>
       </nav>
 
       {isLoading ? (
-        <div className="py-20 text-center text-sm text-[#6B7280]">加载中…</div>
+        <div className="py-20 text-center text-sm text-[#6B7280]">{t('audit.loading')}</div>
       ) : error ? (
         <div className="py-20 text-center text-sm text-rose-700">
-          {error instanceof Error ? error.message : '加载失败'}
+          {auditErrorMessage(error, t, 'load')}
         </div>
       ) : data ? (
         <DetailBody detail={data} />
@@ -178,7 +183,8 @@ export function AuditLogDetailDrawer({ eventId, onClose }: AuditLogDetailDrawerP
 }
 
 function DetailBody({ detail }: { detail: AuditLogDetail }) {
-  const obj = pickObjectDisplay(detail)
+  const { t } = useTranslation()
+  const obj = pickObjectDisplay(detail, t)
   const extra = (detail.extra ?? {}) as Record<string, unknown>
 
   const handleOpenSkill = () => {
@@ -199,11 +205,11 @@ function DetailBody({ detail }: { detail: AuditLogDetail }) {
     <div className="flex flex-col gap-6">
       {/* 标题：直接是操作摘要 */}
       <h1 className="text-base font-semibold text-[#111827]">
-        {detail.detail || '(无操作摘要)'}
+        {detail.detail || t('audit.detail.noSummary')}
       </h1>
 
-      <Section title="操作对象">
-        <KV label="名称">
+      <Section title={t('audit.columns.object')}>
+        <KV label={t('audit.detail.name')}>
           {obj.clickable && obj.slug ? (
             <button
               type="button"
@@ -218,20 +224,20 @@ function DetailBody({ detail }: { detail: AuditLogDetail }) {
             </span>
           )}
         </KV>
-        <KV label="类型">{getObjectTypeLabel(detail)}</KV>
-        <KV label="版本">{formatVersion(detail.resource_version)}</KV>
-        <KV label="资源 ID">
+        <KV label={t('audit.detail.type')}>{getObjectTypeLabel(detail, t)}</KV>
+        <KV label={t('audit.columns.version')}>{formatVersion(detail.resource_version, t)}</KV>
+        <KV label={t('audit.detail.resourceId')}>
           <MonoCopy value={detail.resource_id} />
         </KV>
       </Section>
 
       {/* 操作者 */}
-      <Section title="操作者">
-        <KV label="用户名称">{detail.operator_name || '—'}</KV>
-        <KV label="用户 ID">
+      <Section title={t('audit.detail.actor')}>
+        <KV label={t('audit.columns.user')}>{detail.operator_name || '—'}</KV>
+        <KV label={t('audit.detail.userId')}>
           <MonoCopy value={detail.operator_id} />
         </KV>
-        <KV label="IP 地址">{detail.ip_address || '—'}</KV>
+        <KV label={t('audit.detail.ip')}>{detail.ip_address || '—'}</KV>
         <KV label="User-Agent">
           {detail.user_agent ? (
             <span className="text-xs text-[#374151]">{detail.user_agent}</span>
@@ -242,17 +248,17 @@ function DetailBody({ detail }: { detail: AuditLogDetail }) {
       </Section>
 
       {/* 技术信息 */}
-      <Section title="技术信息">
-        <KV label="事件 ID">
+      <Section title={t('audit.detail.technical')}>
+        <KV label={t('audit.detail.eventId')}>
           <MonoCopy value={detail.event_id} />
         </KV>
-        <KV label="请求 ID">
+        <KV label={t('audit.detail.requestId')}>
           <MonoCopy value={detail.request_id} />
         </KV>
-        <KV label="耗时">{detail.duration_ms} ms</KV>
-        <KV label="时间">{formatFullDateTime(detail.created_at_ms)}</KV>
+        <KV label={t('audit.columns.duration')}>{detail.duration_ms} ms</KV>
+        <KV label={t('audit.detail.time')}>{formatFullDateTime(detail.created_at_ms)}</KV>
         {detail.extra && Object.keys(extra).length > 0 ? (
-          <KV label="扩展信息">
+          <KV label={t('audit.detail.extra')}>
             <pre className="max-h-72 overflow-auto rounded-md bg-[#F9FAFB] p-2 text-[11px] leading-4 text-[#374151]">
               {JSON.stringify(extra, null, 2)}
             </pre>
