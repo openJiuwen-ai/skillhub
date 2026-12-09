@@ -7,6 +7,7 @@ import getpass
 import json
 import logging
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -121,6 +122,70 @@ def encrypt(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
     logger.info("Encrypted credential bundle written.")
 
 
+def load_bundle(key_path, ciphertext_path, mysql_mode, s3_mode):
+    security = security_with_key(read_private(key_path))
+    ciphertext = read_private(ciphertext_path).decode("ascii")
+    try:
+        plaintext = security.decrypt_secret(ciphertext)
+    except InvalidTag:
+        raise CredentialError("credential bundle authentication failed") from None
+    if not plaintext or plaintext == ciphertext:
+        raise CredentialError("expected an encrypted credential bundle")
+    values = json.loads(plaintext)
+    validate(values, mysql_mode, s3_mode)
+    security.clear_sensitive_state()
+    return values
+
+
+def write_new_private_file(path, contents):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary_path = Path(output.name)
+        try:
+            output.write(contents)
+            output.flush()
+            os.fsync(output.fileno())
+            # Publish a complete file without replacing an existing key or bundle.
+            os.link(temporary_path, path)
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+
+def prepare_builtin(key_path, ciphertext_path):
+    if os.path.lexists(ciphertext_path):
+        try:
+            load_bundle(key_path, ciphertext_path, "builtin", "static")
+        except FileNotFoundError:
+            raise CredentialError("restore the matching key for the existing credential bundle") from None
+        logger.info("Using the existing encrypted Compose credentials.")
+        return
+
+    if not os.path.lexists(key_path):
+        write_new_private_file(key_path, SecurityUtils.generate_random_key(32))
+
+    values = {
+        "MYSQL_ROOT_PASSWORD": secrets.token_urlsafe(24),
+        "MYSQL_PASSWORD": secrets.token_urlsafe(24),
+        "MINIO_ROOT_USER": "skillhub-" + secrets.token_hex(8),
+        "MINIO_ROOT_PASSWORD": secrets.token_urlsafe(24),
+    }
+    validate(values)
+    security = security_with_key(read_private(key_path))
+    try:
+        ciphertext = security.encrypt_secret(json.dumps(values))
+        if json.loads(security.decrypt_secret(ciphertext)) != values:
+            raise CredentialError("could not verify the new credential bundle")
+        # The ciphertext is the final step. A retry before this point can reuse the key.
+        write_new_private_file(ciphertext_path, ciphertext.encode("ascii"))
+    finally:
+        security.clear_sensitive_state()
+    logger.info("Prepared encrypted Compose credentials.")
+
+
 def write_runtime_file(path, value):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
         temporary_path = Path(output.name)
@@ -144,17 +209,7 @@ def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
     if any(mount_types.get(str(directory)) != "tmpfs" for directory in (MYSQL_ROOT, MYSQL_APP, S3)):
         raise CredentialError("credential volumes must use tmpfs")
 
-    security = security_with_key(read_private(key_path))
-    ciphertext = read_private(ciphertext_path).decode("ascii")
-    try:
-        plaintext = security.decrypt_secret(ciphertext)
-    except InvalidTag:
-        raise CredentialError("credential bundle authentication failed") from None
-    if not plaintext or plaintext == ciphertext:
-        raise CredentialError("expected an encrypted credential bundle")
-    values = json.loads(plaintext)
-    validate(values, mysql_mode, s3_mode)
-    security.clear_sensitive_state()
+    values = load_bundle(key_path, ciphertext_path, mysql_mode, s3_mode)
 
     root_password = values["MYSQL_ROOT_PASSWORD"] if mysql_mode == "builtin" else None
     url = mysql_url(values) if mysql_mode == "external-url" else None
@@ -229,7 +284,7 @@ def init_minio():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["encrypt", "publish", "init-minio"])
+    parser.add_argument("command", choices=["encrypt", "prepare-builtin", "publish", "init-minio"])
     parser.add_argument("--key", type=Path, default=Path("/run/secrets/skillhub_key"))
     parser.add_argument("--ciphertext", type=Path, default=Path("/run/secrets/skillhub_ciphertext"))
     parser.add_argument("--mysql-mode", choices=MYSQL_MODES, default=os.getenv("SKILLHUB_MYSQL_MODE", "builtin"))
@@ -239,6 +294,10 @@ def main():
     try:
         if args.command == "encrypt":
             encrypt(args.key, args.ciphertext, args.mysql_mode, s3_mode)
+        elif args.command == "prepare-builtin":
+            if args.mysql_mode != "builtin" or s3_mode != "static":
+                raise CredentialError("automatic preparation requires built-in MySQL and MinIO")
+            prepare_builtin(args.key, args.ciphertext)
         elif args.command == "publish":
             publish(args.key, args.ciphertext, args.mysql_mode, s3_mode)
             # Keep the tmpfs mounts alive after publishing.

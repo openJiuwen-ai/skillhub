@@ -26,6 +26,24 @@ git clone https://gitcode.com/openJiuwen/skillhub.git
 cd skillhub
 ```
 
+### 2.1 默认内置服务的一键新装
+
+全新安装默认内置服务时，使用本机 Docker 和 Docker Compose 2.24.4 或更新版本。在仓库根目录执行以下命令。
+
+```bash
+bash docker/compose-local.sh
+```
+
+命令在缺少 `.env` 时复制默认模板，自动准备并校验加密凭据，等待服务就绪后显示访问地址。再次执行会使用该 Docker daemon 和 Compose 项目的同一份凭据。需要查看状态、最近日志、停止和移除这个本地项目的容器时，在同一命令后加 `ps`、`logs`、`stop` 或 `down`。
+
+服务就绪后，打开命令输出的访问地址。只需浏览市场时可跳到第 6 节验证。
+
+### 2.2 手工部署入口
+
+已有手工部署或旧数据卷、调整过的 `.env`、外接依赖及启用了 UID/GID 重映射的 daemon 使用以下手工流程。由一键入口创建且尚未移交手工管理的项目，可继续用第 2.1 节命令启动。需要登录、发布或审核 Skill 时，按第 3 节配置 OAuth。
+
+切换到 OAuth 等手工配置时，先执行 `bash docker/compose-local.sh handoff`。该命令停止这套服务、保留命名卷并结束一键入口对该项目的管理。使用同一个 Docker context 和项目名，在 `.env` 中按第 4.2 节填入交接命令输出的原密钥路径、原密文路径和当前用户 UID，然后沿用以下手工命令。
+
 从仓库根目录在 Bash 中设置下列命令。新装内置服务可用项目名 `skillhub`。已有部署填原项目名，并在 `compose_files` 中按原顺序列出基础文件和全部覆盖文件。外接依赖的新装先按第 8 节添加覆盖文件，再准备凭据。
 
 ```bash
@@ -447,7 +465,7 @@ check_a2_socket() {
 
 升级存量部署时，按第 4.2 节在 remap daemon 恢复旧卷。若使用宿主目录挂载，按该 daemon 的映射设置目录的宿主 UID 和 GID。部署内置五个服务后执行第 6.4 节。 [Docker daemon 配置路径](https://docs.docker.com/engine/daemon/) · [Docker UID 重映射](https://docs.docker.com/engine/security/userns-remap/) · [Docker 镜像存储](https://docs.docker.com/engine/storage/containerd/)
 
-## 5 一键启动
+## 5 手工启动与重建
 
 在仓库根目录使用第 2 节定义的 `dc`。已有部署沿用原 context、项目名及覆盖文件。外接依赖的部署先按第 8 节完成 Compose 文件列表，再执行以下命令。
 

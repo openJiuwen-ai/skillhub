@@ -73,11 +73,13 @@ Use **[agentichub.openjiuwen.com](https://agentichub.openjiuwen.com/)** to brows
 
 ### Docker Compose (one command)
 
-Compose runs MySQL, Redis, MinIO, the backend, and the frontend in containers. Follow the guide to set up `dc`, `.env`, and the encrypted credentials. Then run this command from the repository root. [Docker one-click deploy](docs/zh/3.%20安装指导/Docker方式安装/openJiuwen-Agentic-Hub安装指导-一键部署.md)
+For a new default installation, use a local Linux-container Docker engine and Docker Compose 2.24.4 or later. Run this command from the repository root.
 
 ```bash
-dc config -q && dc up -d --build
+bash docker/compose-local.sh
 ```
+
+The command prepares the encrypted MySQL and MinIO credentials and starts the stack. See the guide for platform setup, existing deployments, external services, and UID/GID remapping. [Docker Compose guide](docs/zh/3.%20安装指导/Docker方式安装/openJiuwen-Agentic-Hub安装指导-一键部署.md)
 
 - Frontend: `http://localhost:9002`
 - Backend health: `http://localhost:8100/api/health`
