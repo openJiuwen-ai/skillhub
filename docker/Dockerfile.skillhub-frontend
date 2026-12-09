@@ -31,7 +31,7 @@ RUN npm run build
 # 官方镜像会对 /etc/nginx/templates/*.template 做 envsubst
 # FRONTEND_BASE_PATH 为空：使用 default.root.conf.template；非空（如 hub）：使用 default.hub.conf.template
 # -----------------------------------------------------------------------------
-FROM nginx:alpine
+FROM nginx:alpine AS frontend-base
 
 ARG FRONTEND_BASE_PATH=
 ENV FRONTEND_BASE_PATH=${FRONTEND_BASE_PATH}
@@ -60,11 +60,20 @@ RUN mkdir -p /etc/nginx/templates \
 ENV BACKEND_URL=localhost
 ENV BACKEND_PORT=8100
 
-RUN chown -R nginx:nginx /usr/share/nginx/html
-
 EXPOSE 9002
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -q -O- http://127.0.0.1:9002/health || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
+
+# Docker Compose uses its image-owned config and cache directories.
+FROM frontend-base AS compose
+RUN sed -i '/^user[[:space:]]/d' /etc/nginx/nginx.conf \
+    && chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx
+USER nginx:nginx
+CMD ["nginx", "-g", "pid /tmp/nginx.pid; daemon off;"]
+
+# Keep the default target for standalone Docker and Kubernetes builds.
+FROM frontend-base AS runtime
+RUN chown -R nginx:nginx /usr/share/nginx/html

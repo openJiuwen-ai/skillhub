@@ -1,0 +1,5 @@
+FROM minio/minio:RELEASE.2025-09-07T16-13-09Z
+
+# Docker copies /data ownership when it initializes an empty named volume.
+RUN mkdir -p /data && chown 1000:1000 /data
+USER 1000:1000

@@ -14,6 +14,8 @@
 
 Windows 用户在 Docker Desktop 中启用 Linux 容器和 WSL 2 后端，并为所用发行版开启 **Settings > Resources > WSL Integration**。进入该发行版的 Bash，使用其中的 Docker 客户端。将仓库、密钥和密文放在发行版的 Linux 文件系统中，例如当前用户的 `~/`。 [Docker Desktop 使用 WSL 2](https://docs.docker.com/desktop/features/wsl/)
 
+部署到 A2 或其他要求隔离宿主 UID/GID 的 Linux 环境时，先按第 4.3 节配置 Docker daemon。
+
 ## 2 获取代码
 
 以下示例把仓库检出到当前用户的 `$HOME`。如已准备好 checkout，直接进入对应的仓库根目录。
@@ -262,9 +264,14 @@ verify_backup() (
         exit 1
     fi
 )
+convert_minio() {
+    if grep -Fxq minio "$backup_dir/data-services"; then
+        offline_volume minio '' 'chown -R 1000:1000 /data; stat -c "MinIO volume %u:%g mode=%a" /data' < /dev/null
+    fi
+}
 ```
 
-卷操作使用一次性 `redis:7-alpine` 容器。即使 Redis 外接，也要在执行备份或恢复的 daemon 上预载该镜像。若使用预构建镜像，按 `new config --images` 核对项目标签。`credentials` 和内置 `minio-init` 共用 `skillhub-marketplace:<项目名>`。
+卷操作使用一次性 `redis:7-alpine` 容器。即使 Redis 外接，也要在执行备份或恢复的 daemon 上预载该镜像。若使用预构建镜像，按 `new config --images` 核对项目标签。`credentials` 和内置 `minio-init` 共用 `skillhub-marketplace:<项目名>`，前端镜像须从 Dockerfile 的 `compose` 目标构建。
 
 按以下步骤核对数据服务的实际挂载。检查只输出卷名和容器内路径，避免将敏感配置打印到终端。以下命令适用于指南中的项目命名卷。使用自定义卷或宿主目录的部署按其实际挂载和备份流程迁移。
 
@@ -310,19 +317,53 @@ printf '备份目录 %s\n' "$backup_dir"
 
 ##### 在原 daemon 复用旧卷
 
-在原 daemon 保持原项目名。执行 `new build`，或载入已构建的候选镜像。
+在原 daemon 保持原项目名。执行 `new build`，或载入已构建的候选镜像。保留内置 MinIO 时，启动候选版前用一次性命令把整个旧 MinIO 卷交给容器内的 `1000:1000`。
 
 ```bash
 backup_project=$project
 verify_backup new
 new create --no-build --pull never
 check_data_mounts new
+convert_minio
+new up -d --no-build --pull never --wait --wait-timeout 180
+```
+
+##### 在 remap daemon 恢复旧卷
+
+切换前，在原 daemon 按 `rollback.yml` 中的标签，用 `docker_on_context image save` 导出内置 MySQL 和 Redis 的原镜像。
+
+在目标 Linux 主机按第 2 节设置 context 和项目名，按第 4.3 节启用重映射，再运行“设置迁移命令”的代码块。用 `docker_on_context image load` 导入原镜像，并按目标 Compose 文件要求设置标签。`new build` 只构建项目镜像。构建或载入项目镜像后，下方命令会检查 `new config --images` 列出的镜像均在目标 daemon 上可用。
+
+将备份目录放到目标主机的受控位置，为 `backup_project` 填旧项目名。在空卷恢复备份及文件所有权。保留内置 MinIO 时，再转换该卷的所有权。
+
+```bash
+backup_dir=/path/to/copied-backup
+backup_project=skillhub
+verify_backup new
+data_services=$(cat "$backup_dir/data-services")
+images=$(new config --images)
+for image in $images; do
+    docker_on_context image inspect "$image" >/dev/null
+done
+new create --no-build --pull never
+check_data_mounts new
+for service in $data_services; do
+    offline_volume "$service" '' '
+        if [ -n "$(ls -A /data)" ]; then
+            echo "目标卷必须为空" >&2
+            exit 1
+        fi
+        tar --numeric-owner -C /data -xpf -
+        stat -c "restored %u:%g mode=%a" /data
+    ' < "$backup_dir/$service.tar"
+done
+convert_minio
 new up -d --no-build --pull never --wait --wait-timeout 180
 ```
 
 ##### 验收和回滚
 
-在恢复业务流量前执行第 6 节的健康检查。按原部署核对数据库账号和旧数据、Redis 键。保留内置 MinIO 的部署还须从原桶读回旧对象，并写入、读回和删除一个测试对象。轮换 S3 凭据时确认旧值已被拒绝。确认迁移完成后，加密归档需要保留的回滚配置，清理含旧明文口令的配置文件和副本。
+在恢复业务流量前执行第 6 节的健康检查。按原部署核对数据库账号和旧数据、Redis 键。保留内置 MinIO 的部署还须从原桶读回旧对象，并写入、读回和删除一个测试对象。轮换 S3 凭据时确认旧值已被拒绝。内置五个服务使用 UID/GID 重映射时，再执行第 6.4 节。确认迁移完成后，加密归档需要保留的回滚配置，清理含旧明文口令的配置文件和副本。
 
 如果原 daemon 上的升级失败，继续停写。若终端已退出，重新设置原 context、项目名、覆盖文件和备份目录。以下命令恢复清单中原内置卷的内容和所有权，并以备份记录的镜像和旧配置启动。恢复会清除本次升级对这些卷的写入。确认目标项目和备份正确后再执行。
 
@@ -342,9 +383,75 @@ done
 old -f "$backup_dir/rollback.yml" up -d --no-build --pull never --wait --wait-timeout 180
 ```
 
+重映射切换失败时，先在目标 daemon 执行 `new down`。再按切换方式返回原 Docker 存储。
+
+- 若在同一台主机就地启用了重映射，恢复切换前的 `/etc/docker/daemon.json`。原先有配置文件时，恢复后用 `dockerd --validate` 校验。原先没有配置文件时，移除本次新增文件。随后重启 `docker.service`。用 `docker info` 确认存储目录、驱动和安全模式与切换前一致。
+- 若切换到了另一台 daemon，重新选择原 Docker context。
+
+恢复原项目名、覆盖文件列表和备份目录。设置 `backup_project=$project`，执行 `verify_backup old`，然后用 `old -f "$backup_dir/rollback.yml" up -d --no-build --pull never --wait --wait-timeout 180` 在原卷上启动旧版。重新检查健康和旧数据。
+
+### 4.3 为 Linux Docker 启用 UID/GID 重映射
+
+需要隔离宿主 UID/GID 的部署应启用 `userns-remap`。以下重启命令仅用于专用 Ubuntu 22.04 x86_64 主机，例如 A2。要求本机系统级 `docker.service` 通过默认 Docker socket 提供 API，并读取 `/etc/docker/daemon.json`。Docker context 选择 CLI 的连接对象。`systemctl` 操作当前登录主机上的服务。远端、rootless 或自定义 daemon 按各自的维护流程操作。
+
+在 Docker 宿主机执行以下只读检查。将第 2 节选定的 context、实际监听 socket 和 systemd 服务三者核对到同一 daemon。
+
+```bash
+check_a2_socket() {
+    local endpoint
+    endpoint=$(docker context inspect "$docker_context" --format '{{.Endpoints.docker.Host}}') || return
+    case "$endpoint" in
+        unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+        *) printf 'A2 默认服务要求本机 Docker socket，当前是 %s\n' "$endpoint" >&2; return 1 ;;
+    esac
+}
+(
+    set -eu
+    check_a2_socket
+    sudo systemctl cat docker.service docker.socket
+    sudo systemctl show docker.service --property=MainPID --property=ExecStart
+    sudo systemctl show docker.socket --property=Listen --property=Service
+    sudo ss -xlpn | grep -E '/(var/)?run/docker\.sock'
+    sudo env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock info \
+        --format 'daemon={{.Name}} id={{.ID}} arch={{.Architecture}} root={{.DockerRootDir}} driver={{.Driver}} security={{json .SecurityOptions}}'
+)
+```
+
+核对 `docker.socket` 的实际监听路径为 `/run/docker.sock` 或等价的 `/var/run/docker.sock`，并确认它将 socket 交给实际运行的 `docker.service`。检查 `ExecStart` 和 drop-in，确认该服务使用默认配置路径，或显式指定同一个 `/etc/docker/daemon.json`。合并前确保服务启动参数和 JSON 中的选项没有重复。
+
+启用重映射后，Docker 使用新的存储目录。升级既有部署时，先按第 4.2 节备份原 daemon 的内置卷和原镜像。记录上一段命令输出的存储目录、驱动和安全模式。将原 `/etc/docker/daemon.json` 备份到受控位置。如果原文件不存在，记录这一状态。核对 socket、配置路径和 unit 后，再合并配置并重启。
+
+将以下键合并到该 daemon 的 `/etc/docker/daemon.json`。
+
+```json
+{
+  "userns-remap": "default",
+  "storage-driver": "overlay2",
+  "features": {"containerd-snapshotter": false}
+}
+```
+
+```bash
+(
+    set -eu
+    check_a2_socket
+    sudo dockerd --validate --config-file=/etc/docker/daemon.json
+    sudo systemctl restart docker.service
+    sudo env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock info \
+        --format '{{.Architecture}} {{.Driver}} {{json .SecurityOptions}}'
+    sudo awk -F: '$1=="dockremap" {print FILENAME, $2, $3}' /etc/subuid /etc/subgid
+)
+```
+
+确认输出包含 `name=userns`，且 `dockremap` 的 UID 段和 GID 段各有至少 65,536 个 ID。按第 4.2 节配置凭据文件所有者和 tmpfs 卷的宿主 GID。
+
+升级存量部署时，按第 4.2 节在 remap daemon 恢复旧卷。若使用宿主目录挂载，按该 daemon 的映射设置目录的宿主 UID 和 GID。部署内置五个服务后执行第 6.4 节。 [Docker daemon 配置路径](https://docs.docker.com/engine/daemon/) · [Docker UID 重映射](https://docs.docker.com/engine/security/userns-remap/) · [Docker 镜像存储](https://docs.docker.com/engine/storage/containerd/)
+
 ## 5 一键启动
 
 在仓库根目录使用第 2 节定义的 `dc`。已有部署沿用原 context、项目名及覆盖文件。外接依赖的部署先按第 8 节完成 Compose 文件列表，再执行以下命令。
+
+如果无法从上游拉取 MinIO 基础镜像，先从已批准的镜像归档或内部仓库预载对应版本，并在 Docker daemon 中将它标记为 `minio/minio:RELEASE.2025-09-07T16-13-09Z`。
 
 ```bash
 dc config -q && dc up -d --build
@@ -394,6 +501,59 @@ curl -f http://localhost:9002/api/health
 3. 返回市场页面，确认该 Skill 已可见。
 
 ![发布后的市场首页](../../assets/img/一键部署-市场首页-已发布.png)
+
+### 6.4 验证容器身份和宿主 UID/GID 重映射
+
+在启用了 `userns-remap` 且运行内置五个服务的 Linux Docker 宿主机上执行。沿用第 2 节的 context 和项目设置，并确认 context 指向本机 daemon。命令读取容器 PID 1 的实际 UID、GID 和映射，并与宿主进程的身份核对。
+
+```bash
+(
+    set -eu
+    fail() { printf 'UID 验收失败 [%s] %s\n' "$service" "$*" >&2; exit 1; }
+    identity() {
+        awk '
+            $1 == "Uid:" { uid = $3; uids++ }
+            $1 == "Gid:" { gid = $3; gids++ }
+            END {
+                if (uids != 1 || gids != 1 || uid !~ /^[1-9][0-9]*$/ || gid !~ /^[1-9][0-9]*$/) exit 1
+                print uid ":" gid
+            }'
+    }
+    map_id() {
+        awk -v id="$1" '
+            NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[1-9][0-9]*$/ { bad = 1; next }
+            $2 == 0 { bad = 1 }
+            $1 == 0 { roots++ }
+            id >= $1 && id - $1 < $3 { mapped = $2 + id - $1; hits++ }
+            END {
+                if (bad || roots != 1 || hits != 1) exit 1
+                printf "%.0f\n", mapped
+            }'
+    }
+    for service in mysql redis minio backend frontend; do
+        cid=$(dc ps -q "$service") || fail '读取 Compose 容器失败'
+        [ -n "$cid" ] || fail '服务未运行'
+        pid=$(docker_on_context inspect --type container -f '{{.State.Pid}}' "$cid") || fail '读取宿主 PID 失败'
+        case "$pid" in ''|0|*[!0-9]*) fail '宿主 PID 无效' ;; esac
+        container_status=$(docker_on_context exec "$cid" cat /proc/1/status) || fail '读取容器 PID 1 状态失败'
+        inner=$(printf '%s\n' "$container_status" | identity) || fail '容器 UID/GID 缺失或为 0'
+        host_status=$(sudo cat "/proc/$pid/status") || fail '读取宿主进程状态失败'
+        host=$(printf '%s\n' "$host_status" | identity) || fail '宿主 UID/GID 缺失或为 0'
+        uid_map=$(sudo cat "/proc/$pid/uid_map") || fail '读取 uid_map 失败'
+        gid_map=$(sudo cat "/proc/$pid/gid_map") || fail '读取 gid_map 失败'
+        uid=$(printf '%s\n' "$uid_map" | map_id "${inner%:*}") || fail 'uid_map 无有效重映射'
+        gid=$(printf '%s\n' "$gid_map" | map_id "${inner#*:}") || fail 'gid_map 无有效重映射'
+        [ "$host" = "$uid:$gid" ] || fail '宿主身份与映射不符'
+        current_pid=$(docker_on_context inspect --type container -f '{{.State.Pid}}' "$cid") || fail '复查宿主 PID 失败'
+        [ "$pid" = "$current_pid" ] || fail '验收期间容器进程发生变化'
+        printf '[%s] 容器 PID 1 UID:GID=%s 宿主 PID=%s UID:GID=%s\nuid_map\n%s\ngid_map\n%s\n' \
+            "$service" "$inner" "$pid" "$host" "$uid_map" "$gid_map"
+    done
+    printf '通过 5 个服务的 UID/GID 验收\n'
+)
+```
+
+以退出码 0 和最后的通过消息为准。服务继承 daemon 的映射时，`HostConfig.UsernsMode` 可以为空。
 
 ## 7 可选能力
 

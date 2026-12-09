@@ -13,6 +13,7 @@
 #        追加: 127.0.0.1 minio
 #   3. docker compose -f docker/docker-compose.yml --env-file .env up -d --build
 #   4. 访问 http://localhost:9002
+#   Linux A2 部署前，在专用 Docker daemon 启用 userns-remap。见一键部署安装指导。
 #
 # 后续运维命令同样需带 -f docker/docker-compose.yml --env-file .env 前缀，
 # 如：docker compose -f docker/docker-compose.yml --env-file .env ps
@@ -69,6 +70,7 @@ services:
   # backend 启动时 create_all 只补尚未存在的表，不会给已有表加列。
   mysql:
     image: mysql:8.0
+    user: mysql:mysql
     restart: unless-stopped
     # 限制 MySQL 容器的 stdout/stderr 日志；binlog 等文件日志需单独管理。
     # 已有容器需重建后生效，restart 不会更新日志配置。
@@ -108,6 +110,7 @@ services:
   # 用于 OAuth session、索引热更新广播、Playground 状态
   redis:
     image: redis:7-alpine
+    user: redis:redis
     restart: unless-stopped
     ports:
       # 宿主机端口独立于 REDIS_PORT（REDIS_PORT=6379 是 backend 连接端口，不应用于宿主机映射）
@@ -127,7 +130,9 @@ services:
   # （127.0.0.1 绑定会拒绝来自 host-gateway 的非 loopback 连接）。本编排仅用于开发自验证，
   # 生产环境请使用独立部署的 MinIO/OBS 或 K8s 方案。
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: .
+      dockerfile: Dockerfile.skillhub-minio
     restart: unless-stopped
     # MinIO uses O_NOATIME to open its config, so its process must own the copy.
     entrypoint:
@@ -144,7 +149,7 @@ services:
       - skillhub-minio
     command: ["server", "--anonymous", "--config", "/run/skillhub-minio/minio.json"]
     tmpfs:
-      - /run/skillhub-minio:rw,mode=0700,size=1m,nosuid,nodev,noexec
+      - /run/skillhub-minio:rw,uid=1000,gid=1000,mode=0700,size=1m,nosuid,nodev,noexec
     group_add: ["19991"]
     depends_on:
       credentials:
@@ -245,6 +250,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.skillhub-frontend
+      target: compose
     environment:
       BACKEND_URL: backend
       BACKEND_PORT: "8100"
