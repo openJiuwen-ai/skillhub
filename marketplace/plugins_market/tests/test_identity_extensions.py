@@ -1087,6 +1087,80 @@ def test_optional_login_prompt(oidc_app, prompt):
     assert params.get("prompt") == (["login"] if prompt else None)
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),
+        ({"kc_idp_hint": None}, None),
+        ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tcorp-sso\r\n"}, "corp-sso"),
+        ({"kc_idp_hint": "mcp-gateway"}, "mcp-gateway"),
+        ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
+    ],
+)
+def test_optional_idp_hint_from_environment_preserves_login(
+    oidc_app, monkeypatch, options, expected
+):
+    app, state, _ = oidc_app
+    config = yaml.safe_load(settings.identity_extensions_config_yaml)
+    config["providers"]["keycloak"]["settings"].update(prompt="login", **options)
+    monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", yaml.safe_dump(config))
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        Settings(_env_file=None).identity_extensions_config_yaml,
+    )
+    with TestClient(app, base_url="https://hub.example.test") as client:
+        response = client.get(
+            "/api/v1/auth/oauth/keycloak/start", follow_redirects=False
+        )
+        assert response.status_code == 302
+        params = parse_qs(
+            urlsplit(response.headers["location"]).query, keep_blank_values=True
+        )
+        assert params.get("kc_idp_hint") == ([expected] if expected else None)
+        assert params["client_id"] == ["skillhub"]
+        assert params["response_type"] == ["code"]
+        assert params["redirect_uri"] == [
+            "https://hub.example.test/api/v1/auth/oauth/keycloak/callback"
+        ]
+        assert params["scope"] == ["openid profile email"]
+        assert params["prompt"] == ["login"]
+        assert params["code_challenge_method"] == ["S256"]
+        assert len(params["state"]) == 1
+        assert params["state"][0]
+        state["nonce"] = params["nonce"][0]
+        state["challenge"] = params["code_challenge"][0]
+        other = client.get("/api/v1/auth/oauth/other/start", follow_redirects=False)
+        assert other.status_code == 302
+        assert "kc_idp_hint" not in parse_qs(
+            urlsplit(other.headers["location"]).query, keep_blank_values=True
+        )
+        callback = finish(client, params["state"][0])
+        pending = parse_qs(urlsplit(callback.headers["location"]).query)[
+            "oauth_session"
+        ][0]
+        exchanged = client.post(
+            "/api/v1/auth/oauth/keycloak/session", json={"session": pending}
+        )
+        assert exchanged.status_code == 200
+        assert exchanged.json()["data"]["user"]["login"] == "reviewer01"
+        me = client.get(
+            "/api/v1/auth/me",
+            headers={
+                "Authorization": "Bearer access-token",
+                "X-OAuth-Provider": "keycloak",
+            },
+        )
+        assert me.status_code == 200
+        assert me.json()["data"]["is_market_moderation_admin"] is True
+    token_request = next(r for r in state["requests"] if r.url.path.endswith("/token"))
+    assert "kc_idp_hint" not in parse_qs(token_request.content.decode())
+
+
 @pytest.mark.parametrize("options", [{}, {"ssl_verify": True}, {"ssl_verify": False}])
 def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
     monkeypatch, healthy_identity_channel, options
@@ -1961,6 +2035,10 @@ def test_browser_binding_loopback_and_expiry(oidc_app, monkeypatch):
         {"ssl_verify": None},
         {"ssl_verify": False, "issuer": "http://sso.test"},
         {"ssl_verify": False, "redirect_uri": "http://hub.test/cb"},
+        {"kc_idp_hint": True},
+        {"kc_idp_hint": 123},
+        {"kc_idp_hint": ["corp-sso"]},
+        {"kc_idp_hint": {"alias": "corp-sso"}},
     ],
 )
 def test_oidc_configuration_rejects_invalid_protocol_settings(change):
@@ -1991,6 +2069,33 @@ def test_keycloak_ssl_verify_defaults_true_and_accepts_only_booleans(options, ex
         }
     )
     assert config.ssl_verify is expected
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),
+        ({"kc_idp_hint": None}, None),
+        ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tCoRp-SSO\r\n"}, "CoRp-SSO"),
+        ({"kc_idp_hint": "corp sso"}, "corp sso"),
+        ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
+    ],
+)
+def test_keycloak_idp_hint_normalizes_only_surrounding_whitespace(options, expected):
+    config = KeycloakConfig.model_validate(
+        {
+            "issuer": "https://sso.test",
+            "client_id": "hub",
+            "client_secret_env": "SECRET",
+            "redirect_uri": "https://hub.test/cb",
+            **options,
+        }
+    )
+    assert config.kc_idp_hint == expected
 
 
 @pytest.mark.parametrize(
@@ -2029,8 +2134,9 @@ def test_oidc_configuration_accepts_trusted_urls(
 
 
 @pytest.mark.parametrize("ssl_verify", [True, False])
+@pytest.mark.parametrize("kc_idp_hint", [None, "corp-sso"])
 def test_extension_identity_reaches_existing_publish_and_moderation_services(
-    oidc_app, monkeypatch, ssl_verify
+    oidc_app, monkeypatch, ssl_verify, kc_idp_hint
 ):
     """Use actual publish routing and actual moderation service, with local I/O fixtures."""
     import io
@@ -2049,6 +2155,7 @@ def test_extension_identity_reaches_existing_publish_and_moderation_services(
     config = yaml.safe_load(settings.identity_extensions_config_yaml)
     config["providers"]["broken"] = {"enabled": True, "adapter": "absent"}
     config["providers"]["keycloak"]["settings"]["ssl_verify"] = ssl_verify
+    config["providers"]["keycloak"]["settings"]["kc_idp_hint"] = kc_idp_hint
     monkeypatch.setattr(
         settings, "identity_extensions_config_yaml", yaml.safe_dump(config)
     )

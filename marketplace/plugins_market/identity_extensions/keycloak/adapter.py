@@ -115,6 +115,8 @@ class KeycloakAdapter:
             }
             if self.config.prompt:
                 params["prompt"] = self.config.prompt
+            if self.config.kc_idp_hint:
+                params["kc_idp_hint"] = self.config.kc_idp_hint
             parts = urlsplit(metadata["authorization_endpoint"])
             query = dict(parse_qsl(parts.query))
             query.update(params)
