@@ -1,7 +1,7 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class KeycloakConfig(BaseModel):
@@ -25,6 +25,13 @@ class KeycloakConfig(BaseModel):
     timeout_seconds: float = Field(default=15, gt=0, le=60)
     ssl_verify: bool = Field(default=True, strict=True)
     allow_insecure_http: bool = False
+
+    @field_validator("kc_idp_hint")
+    @classmethod
+    def normalize_idp_hint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
     def validate_url(self, value: str) -> str:
         parts = urlsplit(value)

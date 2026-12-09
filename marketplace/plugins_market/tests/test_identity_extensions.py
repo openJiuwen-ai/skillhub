@@ -1093,6 +1093,10 @@ def test_optional_login_prompt(oidc_app, prompt):
         ({}, None),
         ({"kc_idp_hint": None}, None),
         ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tcorp-sso\r\n"}, "corp-sso"),
         ({"kc_idp_hint": "mcp-gateway"}, "mcp-gateway"),
         ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
     ],
@@ -1126,7 +1130,8 @@ def test_optional_idp_hint_from_environment_preserves_login(
         assert params["scope"] == ["openid profile email"]
         assert params["prompt"] == ["login"]
         assert params["code_challenge_method"] == ["S256"]
-        assert params["state"][0] and params["state"] != ["forged"]
+        assert len(params["state"]) == 1
+        assert params["state"][0]
         state["nonce"] = params["nonce"][0]
         state["challenge"] = params["code_challenge"][0]
         other = client.get("/api/v1/auth/oauth/other/start", follow_redirects=False)
@@ -2064,6 +2069,33 @@ def test_keycloak_ssl_verify_defaults_true_and_accepts_only_booleans(options, ex
         }
     )
     assert config.ssl_verify is expected
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),
+        ({"kc_idp_hint": None}, None),
+        ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tCoRp-SSO\r\n"}, "CoRp-SSO"),
+        ({"kc_idp_hint": "corp sso"}, "corp sso"),
+        ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
+    ],
+)
+def test_keycloak_idp_hint_normalizes_only_surrounding_whitespace(options, expected):
+    config = KeycloakConfig.model_validate(
+        {
+            "issuer": "https://sso.test",
+            "client_id": "hub",
+            "client_secret_env": "SECRET",
+            "redirect_uri": "https://hub.test/cb",
+            **options,
+        }
+    )
+    assert config.kc_idp_hint == expected
 
 
 @pytest.mark.parametrize(
