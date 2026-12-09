@@ -29,4 +29,6 @@
 
 示例渠道 ID 与回调路径统一为 `keycloak`；已有部署无需更名。`client_secret_env: SKILLHUB_ENTERPRISE_SECRET` 是凭据变量名，与渠道 ID 独立，沿用现有密钥读取机制。
 
+Keycloak 接企业 SSO 时，可在渠道 `settings` 中配置 `kc_idp_hint: corp-sso`。其值须与当前 Realm 的 **Identity providers → Alias** 一致，不是 Client ID、Audience 或 LDAP 用户联合名称。插件只在 Keycloak 授权请求中追加该参数，由 Keycloak 按认证流程选择外部身份源；它不授予 Skillhub 发布或审核权限。省略、设为 `null` 或空字符串时不追加参数，保持现有登录行为。先部署支持此字段的后端镜像，再更新 ConfigMap 并滚动重启全部后端副本；无需修改前端或内置登录渠道。
+
 `ssl_verify` 默认 `true`。后端已经信任服务端 CA 时无需额外证书包；企业内部 CA 场景保留公共 CA 并追加所需企业根 CA。`SSL_CERT_FILE` 指向实际可读的 CA 文件，影响进程中采用默认环境设置的 HTTPX 客户端，不只影响本插件。不要把 Client Secret、私钥或客户专用 CA 包提交到示例中。

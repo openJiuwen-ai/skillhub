@@ -60,6 +60,22 @@
 - 明确接受未验证的身份服务时，可在当前渠道的 `settings` 下配置 `ssl_verify: false`。HTTPS 仍加密传输，但不再校验证书链、有效期和域名，存在服务器被冒充的风险。此开关不影响浏览器的证书信任，不等同于 `allow_insecure_http`，也不关闭 state、PKCE、nonce、ID Token 签名/issuer/audience/有效期、用户身份及审核权限校验。不同渠道独立配置，GitCode/GitHub/AgentOS 的现有实现和行为不变。先部署支持该字段的后端镜像，再更新 YAML 并滚动重启全部后端副本；仅更新 ConfigMap 不会刷新已运行进程的配置。
 - 需要每次点击登录都重新显示 Keycloak 认证页面时，在 `settings` 下增加 `prompt: login`。Skillhub 退出后，Keycloak 的浏览器单点登录会话可能继续有效。启用此项后，再次登录将要求重新认证，可在认证页切换用户。
 
+### 通过 Keycloak 选择企业 SSO（可选）
+
+如果目标 Realm 已在 **Identity providers** 中接入企业 SSO，可在当前渠道的 `settings` 下追加 `kc_idp_hint`，保留其他配置：
+
+```yaml
+settings:
+  # 保留现有 issuer、client_id、redirect_uri 等配置
+  kc_idp_hint: corp-sso
+```
+
+将 `corp-sso` 替换为 **Keycloak → 当前 Realm → Identity providers → 企业 SSO → Alias** 的实际值；例如只有 Alias 确实为 `mcp-gateway` 时才填写该名称，不能用 Client ID、Audience 或网关名称代替。直接通过 **User federation** 接入 LDAP 的场景通常无需该参数。Keycloak 按现有会话和认证流程处理这一提示，可能引导用户到企业 SSO；SSO 账号关联及后续 Token 签发仍由 Keycloak 完成。 [Keycloak 身份源提示说明](https://www.keycloak.org/docs/latest/server_admin/#_client_suggested_idp)
+
+此字段仅接受字符串或 `null`；省略、设为 `null` 或空字符串时不追加授权参数，保持原有行为。非空值经 URL 编码追加到授权请求，不写入 Token 兑换或 UserInfo 请求，也不更改 state、PKCE、nonce、签名及审核权限校验。可与 `prompt: login` 同时配置，GitCode/GitHub/AgentOS 不读取此字段。
+
+先部署包含该字段支持的后端镜像，再修改独立 ConfigMap 的 `data.MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML` 并滚动重启全部后端副本。旧镜像可能将此字段视为未知配置并停用当前渠道。前端无需修改或重建。验证时在浏览器 Network 中查看 `/api/v1/auth/oauth/keycloak/start` 的 302 响应，其 `Location` 指向 Keycloak 授权端点且查询参数包含所配 `kc_idp_hint`；再用实际企业账号验证登录、发布和审核。
+
 ### 配置后端环境变量
 
 将以下公共环境变量写入现有后端部署配置。Kubernetes/OpenShift 的插件正文另由独立 ConfigMap 注入，不在普通 ConfigMap 中重复定义；直接运行和 Docker Compose 的正文注入方式见下文。

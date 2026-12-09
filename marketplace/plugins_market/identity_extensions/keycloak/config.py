@@ -19,6 +19,7 @@ class KeycloakConfig(BaseModel):
     name_claim: str = "name"
     avatar_claim: str = "picture"
     prompt: Literal["login"] | None = None
+    kc_idp_hint: str | None = Field(default=None, strict=True)
     algorithms: list[str] = Field(default_factory=lambda: ["RS256"])
     metadata_ttl_seconds: int = Field(default=300, ge=10, le=86400)
     timeout_seconds: float = Field(default=15, gt=0, le=60)
