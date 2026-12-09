@@ -154,6 +154,11 @@ export OPENJIUWEN_USER_TOKEN="<你的 Token>"
 
 `publish`、`delete` 的用户或系统鉴权须通过 `--token` 或 `OPENJIUWEN_USER_TOKEN`（或 `--system-token` / `OPENJIUWEN_SYSTEM_TOKEN`）；未提供则报错退出。
 
+> **换票口说明**：服务端会话层上线后，CLI 会先把 `--token` 的第三方 OAuth access_token 发送到
+> `POST /api/v1/auth/token` 换取 `skhub_sess_...` 会话 token，再携带它调用业务接口。该端点**只用于 CLI/API**，
+> 浏览器登录仍走 OAuth 回调 + HttpOnly Cookie。服务端登出会吊销对应第三方 token（旧 token 不能再次换票），
+> 同一 token 的活跃会话会幂等复用。若服务端返回 404/405，说明其版本过旧、不支持换票，请升级服务端。
+
 **日志**：`LOG_LEVEL` 含 `INFO` 时，开始上传 multipart 前会打印「正在上传插件包，请稍候…」；大包耗时可更长。
 
 ### 6.5 `info` — 查询版本详情

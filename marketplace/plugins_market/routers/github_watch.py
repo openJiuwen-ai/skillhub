@@ -22,11 +22,14 @@ import time
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
-from plugins_market.core.auth import get_oauth_user_id_and_login, normalize_oauth_provider_header
+from plugins_market.core.auth import (
+    normalize_oauth_provider_header,
+    resolve_oauth_identity,
+)
 from plugins_market.core.cache import cache_get, cache_incr, cache_set_persistent
 from plugins_market.core.config import settings
 from plugins_market.core.errors import BusinessError, resolve_registered_error_metadata
@@ -116,6 +119,19 @@ def _star_user_key(provider: str, login: str) -> str:
     return f"{STAR_USER_KEY_PREFIX}{provider}:{login}"
 
 
+def watch_provider(identity, x_oauth_provider: str | None) -> str:
+    """解析标星状态归属的 provider。
+
+    - 会话模式：identity.provider 来自服务端会话记录（可能是 github/gitcode/扩展）。
+    - legacy 第三方 Bearer：identity.provider 由 normalize_oauth_provider_header
+      解析，缺省为 gitcode；但本端点只服务 GitHub，故必须走 _resolve_github_provider
+      恢复「缺省/非法都 fallback github」的旧契约，保证 Redis 读写 key 一致。
+    """
+    if identity.is_session:
+        return identity.provider
+    return _resolve_github_provider(x_oauth_provider)
+
+
 def _resolve_github_provider(x_oauth_provider: str | None) -> str:
     """解析 X-OAuth-Provider 头，缺失/非法时 fallback 为 "github"。
 
@@ -196,6 +212,7 @@ class WatchBatchBody(BaseModel):
 @router.post("/watch", response_model=ResponseModel[dict])
 async def star_repos(
     body: WatchBatchBody,
+    request: Request,
     authorization: str | None = Header(None),
     x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
 ):
@@ -224,7 +241,15 @@ async def star_repos(
                               message="标星功能已关闭"),
                 org=watch_org,
             )
-        token = _extract_token(authorization)
+        identity = await resolve_oauth_identity(request, authorization, x_oauth_provider)
+        token = identity.provider_token
+        if not token:
+            raise BusinessError(
+                code=401,
+                status_code=401,
+                error="auth_token_invalid",
+                message="当前会话缺少 GitHub 授权凭证，请重新登录",
+            )
         # 点击计数：总计数（永不过期）+ 每日计数（当天过期），Redis 不可用时静默跳过
         cache_incr("github_star_clicks:total")
         cache_incr(f"github_star_clicks:daily:{date.today().isoformat()}", ttl=86400)
@@ -279,10 +304,10 @@ async def star_repos(
         # GitHub 要求写请求间隔 ≥1s；取 1.25s 留余量。最后一个请求后不需等待。
         star_interval_sec = 1.25
 
-        # 预解析 provider（标星成功后写 Redis 用），并提前校验 token 有效性。
-        # 若 token 无效，立即返回 401，不启动后台任务。
-        prov = _resolve_github_provider(x_oauth_provider)
-        _, login = await get_oauth_user_id_and_login(token, prov)
+        # provider 用于标星成功后按用户写 Redis；会话模式取会话 provider，
+        # legacy Bearer 走 header fallback（缺省 github），保证读写 key 一致。
+        prov = watch_provider(identity, x_oauth_provider)
+        login = identity.login
 
         # 乐观写 Redis：标星请求已受理，前端立即显示已标星态。
         # 后台任务失败时由 get_watch_status 的实际标星结果决定（best-effort，PUT 幂等可重试）。
@@ -386,6 +411,7 @@ async def star_repos(
 
 @router.get("/watch/status", response_model=ResponseModel[dict])
 async def get_watch_status(
+    request: Request,
     authorization: str | None = Header(None),
     x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
 ):
@@ -401,10 +427,15 @@ async def get_watch_status(
     if not settings.github_star_enabled:
         raise BusinessError(code=404, status_code=404, error="feature_disabled",
                             message="标星功能已关闭")
-    token = _extract_token(authorization)
-    # 与 star_repos 一致：provider header 缺失/非法 fallback 为 "github"，
-    # 保证读写 key 一致（见 _resolve_github_provider）。
-    prov = _resolve_github_provider(x_oauth_provider)
-    _, login = await get_oauth_user_id_and_login(token, prov)
-    starred = cache_get(_star_user_key(prov, login)) == "1"
+    identity = await resolve_oauth_identity(request, authorization, x_oauth_provider)
+    if not identity.provider_token:
+        raise BusinessError(
+            code=401,
+            status_code=401,
+            error="auth_token_invalid",
+            message="当前会话缺少 GitHub 授权凭证，请重新登录",
+        )
+    # 与 star_repos 一致：会话模式用会话里的 provider，legacy 模式按 header fallback。
+    prov = watch_provider(identity, x_oauth_provider)
+    starred = cache_get(_star_user_key(prov, identity.login)) == "1"
     return ResponseModel(code=200, message="ok", data={"starred": starred})

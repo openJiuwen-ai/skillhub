@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from common.redis_namespace import normalize_redis_key_prefix
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings
 
 DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
@@ -34,6 +34,11 @@ def _default_privacy_statement_file() -> str:
 
 def _default_publish_guide_file() -> str:
     return _default_marketplace_markdown("publish-guide.md")
+
+
+def _default_session_master_key_file() -> str:
+    """会话层密钥文件默认路径：marketplace/data/session_master_key（gitignored）。"""
+    return str(Path(__file__).resolve().parents[2] / "data" / "session_master_key")
 
 
 class Settings(BaseSettings):
@@ -85,6 +90,98 @@ class Settings(BaseSettings):
         default="http://localhost:9002",
         validation_alias=AliasChoices("MARKET_OAUTH_FRONTEND_ORIGIN", "OAUTH_FRONTEND_ORIGIN"),
     )
+
+    # ------------------------------------------------------------------
+    # skillhub 服务端会话（OAuth 兑换后由后端签发，浏览器只持有 HttpOnly Cookie）
+    # ------------------------------------------------------------------
+    # 会话绝对寿命（秒）：从登录成功起算，到期必须重新登录。默认 8 小时。
+    session_ttl_seconds: int = Field(
+        default=28800,
+        validation_alias=AliasChoices("MARKET_SESSION_TTL_SECONDS", "SESSION_TTL_SECONDS"),
+    )
+    # 空闲超时（秒）：连续无操作达到该时长后会话失效。默认 60 分钟。
+    session_idle_seconds: int = Field(
+        default=3600,
+        validation_alias=AliasChoices("MARKET_SESSION_IDLE_SECONDS", "SESSION_IDLE_SECONDS"),
+    )
+    session_cookie_name: str = Field(
+        default="skillhub_session",
+        validation_alias=AliasChoices("MARKET_SESSION_COOKIE_NAME", "SESSION_COOKIE_NAME"),
+    )
+    session_csrf_cookie_name: str = Field(
+        default="skillhub_csrf",
+        validation_alias=AliasChoices(
+            "MARKET_SESSION_CSRF_COOKIE_NAME", "SESSION_CSRF_COOKIE_NAME"
+        ),
+    )
+    # Cookie Path；子路径部署（如 /hub）时需与前端访问前缀一致，根路径保持 "/"。
+    session_cookie_path: str = Field(
+        default="/",
+        validation_alias=AliasChoices("MARKET_SESSION_COOKIE_PATH", "SESSION_COOKIE_PATH"),
+    )
+    # 会话 Cookie 是否带 Secure：auto（默认）= 按请求 scheme 判断（https 才加），
+    # 反向代理终止 TLS 等场景可显式 true/false 覆盖。
+    session_cookie_secure: str = Field(
+        default="auto",
+        validation_alias=AliasChoices(
+            "MARKET_SESSION_COOKIE_SECURE", "SESSION_COOKIE_SECURE"
+        ),
+    )
+
+    @field_validator("session_cookie_secure", mode="before")
+    @classmethod
+    def _normalize_session_cookie_secure(cls, value: object) -> str:
+        mode = "auto" if value is None else str(value).strip().lower()
+        if mode in ("auto", "true", "false"):
+            return mode
+        raise ValueError(
+            "session_cookie_secure must be one of: auto, true, false"
+        )
+    # 会话层专用主密钥文件：未配置 SERVER_AES_MASTER_KEY 时自动生成并持久化（0600）。
+    # 仅同主机多 worker 可共享；多主机/多副本必须显式配置共享的 SERVER_AES_MASTER_KEY。
+    session_master_key_file: str = Field(
+        default_factory=_default_session_master_key_file,
+        validation_alias=AliasChoices(
+            "MARKET_SESSION_MASTER_KEY_FILE", "SESSION_MASTER_KEY_FILE"
+        ),
+    )
+    # 登出时吊销第三方 token 记录的 TTL 上限（秒）；实际取厂商 token 剩余有效期与该值的较小者。
+    session_revoked_provider_token_max_ttl_seconds: int = Field(
+        default=86400,
+        ge=1,
+        validation_alias=AliasChoices(
+            "MARKET_SESSION_REVOKED_PROVIDER_TOKEN_MAX_TTL_SECONDS",
+            "SESSION_REVOKED_PROVIDER_TOKEN_MAX_TTL_SECONDS",
+        ),
+    )
+    # 是否继续接受「第三方原始 OAuth access_token」作为 Bearer。默认关闭（安全），
+    # 关闭后旧 CLI / 手工脚本需改用 skillhub 会话 token；过渡期可显式打开。
+    legacy_oauth_bearer_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "MARKET_LEGACY_OAUTH_BEARER_ENABLED", "LEGACY_OAUTH_BEARER_ENABLED"
+        ),
+    )
+
+    @field_validator("session_ttl_seconds", "session_idle_seconds", mode="before")
+    @classmethod
+    def _normalize_session_seconds(cls, value: object, info: ValidationInfo) -> int:
+        try:
+            seconds = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            # fail-fast：配置写错时启动/实例化即报错，避免静默退化成 1 秒导致会话不可用。
+            raise ValueError(
+                f"{info.field_name} must be an integer number of seconds, got {value!r}"
+            ) from None
+        return max(1, seconds)
+
+    @field_validator("session_cookie_path", mode="before")
+    @classmethod
+    def _normalize_session_cookie_path(cls, value: object) -> str:
+        path = "" if value is None else str(value).strip()
+        if not path.startswith("/"):
+            return "/"
+        return path.rstrip("/") or "/"
 
     # 可选：Redis / 华为云 DCS（多 worker / 多实例时必须配置，否则 OAuth pending 仅存内存）；REDIS_HOST 为空则仅用进程内存
     # CACHE_BACKEND=redis|dcs：dcs 时默认启用 SSL（可用 MARKET_REDIS_SSL 显式覆盖）

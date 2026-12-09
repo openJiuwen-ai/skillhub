@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from plugins_market.routers.github_watch import (
@@ -11,6 +12,7 @@ from plugins_market.routers.github_watch import (
     DEFAULT_WATCH_ORG,
     _get_star_repo_names,
     _get_watch_org,
+    watch_provider,
 )
 
 
@@ -32,3 +34,17 @@ def test_watch_org_from_config_and_fallback() -> None:
         assert _get_watch_org() == "my-org"
         settings.github_star_org = ""
         assert _get_watch_org() == DEFAULT_WATCH_ORG
+
+
+def test_watch_provider_session_mode_uses_session_provider() -> None:
+    identity = SimpleNamespace(is_session=True, provider="agentos")
+    assert watch_provider(identity, None) == "agentos"
+
+
+def test_watch_provider_legacy_mode_falls_back_to_github() -> None:
+    """legacy Bearer 的缺省 provider 是 gitcode，本端点必须回退 github。"""
+    identity = SimpleNamespace(is_session=False, provider="gitcode")
+    assert watch_provider(identity, None) == "github"
+    assert watch_provider(identity, "  ") == "github"
+    assert watch_provider(identity, "gitlab") == "github"
+    assert watch_provider(identity, "github") == "github"

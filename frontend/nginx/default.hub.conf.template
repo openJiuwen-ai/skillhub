@@ -22,6 +22,10 @@ server {
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
+    # 基础 CSP：只允许同源脚本；内联样式为现有 React 动态样式保留；
+    # 图片放行 data: 与 https:（OAuth 头像）；Mermaid SVG 使用内联样式。
+    # connect-src 放行 https:/http: 以支持预签名对象存储下载（脚本仍严格同源）。
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https: http:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; worker-src 'self' blob:" always;
 
     # 浏览器同源请求 /hub/api/...，剥掉 /hub 后转发到后端 /api/...（与镜像内 VITE_API_BASE_URL=/hub/api/v1 一致）
     location /hub/api {

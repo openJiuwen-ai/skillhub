@@ -7,6 +7,8 @@ from __future__ import annotations
 import sys
 from unittest.mock import MagicMock
 
+import pytest
+
 
 def _ensure_skill_review_stub() -> None:
     if "skill_review.model.openai_compatible" in sys.modules:
@@ -18,3 +20,16 @@ def _ensure_skill_review_stub() -> None:
 
 
 _ensure_skill_review_stub()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_session_master_key(tmp_path_factory, monkeypatch):
+    """会话层密钥文件隔离到临时目录，避免测试在仓库内生成密钥文件。"""
+    from plugins_market.core import session_crypto
+    from plugins_market.core.config import settings
+
+    key_path = tmp_path_factory.mktemp("session-key") / "master_key"
+    monkeypatch.setattr(settings, "session_master_key_file", str(key_path))
+    session_crypto.reset_session_crypto_cache()
+    yield
+    session_crypto.reset_session_crypto_cache()

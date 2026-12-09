@@ -120,6 +120,29 @@ async def lifespan(app: FastAPI):
     import asyncio
 
     setup_logging(debug=settings.debug)
+
+    # 会话层启动检查：
+    # 1) 解析/创建会话专用主密钥；失败时登录会 fail-closed（此处仅记录，不阻止启动）。
+    # 2) 无 Redis 时会话状态仅在进程内存，多 worker/多副本必须配置共享 Redis（R5）。
+    from plugins_market.core.session_crypto import (
+        SessionCryptoError,
+        ensure_session_master_key,
+    )
+
+    try:
+        ensure_session_master_key()
+    except SessionCryptoError as exc:
+        logger.error(
+            "session crypto unavailable; OAuth login will fail closed until fixed: %s", exc
+        )
+    if not (settings.redis_host or "").strip():
+        logger.warning(
+            "SESSION STORE: MARKET_REDIS_HOST is empty; OAuth/session state uses in-process "
+            "memory. With multiple workers/pods, login/session/logout may hit different "
+            "processes and fail. Configure shared Redis for any multi-worker or "
+            "multi-replica deployment."
+        )
+
     # playground_usage 表仅在 Playground 开启时建（关闭时不建这张空表）。
     # 须在 create_all 之前注册模型，故在此条件导入。
     if settings.playground_enabled:

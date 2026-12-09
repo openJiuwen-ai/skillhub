@@ -17,7 +17,7 @@ import {
 // 前端预检大小上限（与后端 PLAYGROUND_UPLOAD_MAX_FILE_BYTES 对齐，仅体验用，非安全边界）
 const UPLOAD_MAX_FILE_BYTES = 5 * 1024 * 1024
 import { API_CONFIG, API_ENDPOINTS } from '@/api/config'
-import { getStoredOAuthToken } from '@/auth/gitcodeStorage'
+import { useGitCodeAuth } from '@/auth/GitCodeAuthContext'
 import { PluginMarkdown } from '@/components/Common/PluginMarkdown'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -573,6 +573,7 @@ function serverMessage(data: unknown): string | undefined {
 
 export function PlaygroundDrawer({ open, skillId, version, skillType, skillName, onClose }: Props) {
   const { t } = useTranslation()
+  const { isAuthenticated } = useGitCodeAuth()
 
   useEffect(() => { ensureStyles() }, [])
 
@@ -829,7 +830,7 @@ export function PlaygroundDrawer({ open, skillId, version, skillType, skillName,
     doneRef.current = false
     hadOutputRef.current = false
 
-    if (!getStoredOAuthToken()) {
+    if (!isAuthenticated) {
       setStatus('error')
       setErrorMsg('请先登录后再使用 Playground')
       return
@@ -921,7 +922,7 @@ export function PlaygroundDrawer({ open, skillId, version, skillType, skillName,
       deltaTimeoutRef.current = null; deltaBufferRef.current = { text: '' }
       if (sid) endPlaygroundSession(sid).catch(() => {})
     }
-  }, [open, skillId, version, skillType, handleEvent])
+  }, [open, skillId, version, skillType, handleEvent, isAuthenticated])
 
   useEffect(() => {
     if (!sessionId) return

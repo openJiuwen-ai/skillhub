@@ -9,6 +9,8 @@ from pathlib import Path
 
 from cli_core.logging_config import get_logger
 from cli_core.market import (
+    SessionTokenExchangeError,
+    exchange_session_token,
     plugin_delete,
     plugin_info,
     plugin_install_download,
@@ -58,6 +60,60 @@ def _cli_resolve_market_url(args: object, *, err_msg: str) -> str | None:
     return market_url
 
 
+def _cli_oauth_provider(args: object) -> str | None:
+    provider = getattr(args, "oauth_provider", None) or os.getenv(
+        "OPENJIUWEN_OAUTH_PROVIDER"
+    )
+    value = str(provider).strip() if provider else ""
+    return value or None
+
+
+def _cli_exchange_user_token(args: object, user_token: str) -> str | None:
+    """把第三方 token 换成 skillhub 会话 token（CLI 升级后的登录入口）。"""
+    market_url = _cli_effective_market_url(args)
+    if not market_url:
+        logger.error(
+            "user token requires --market-url or OPENJIUWEN_MARKET_URL "
+            "to exchange for a skillhub session token"
+        )
+        return None
+    try:
+        return exchange_session_token(
+            market_url, user_token, provider=_cli_oauth_provider(args)
+        )
+    except SessionTokenExchangeError as exc:
+        status = exc.status_code
+        if status in (404, 405):
+            # 服务端版本过旧、未提供 /auth/token：明确指引，绝不静默把第三方 token
+            # 直接当会话 Bearer 使用（那会重开登出后凭证不失效的安全窗口）。
+            logger.error(
+                "marketplace does not support skillhub session token exchange "
+                "(POST /api/v1/auth/token returned HTTP %s). Upgrade the marketplace "
+                "server; as a temporary migration workaround, the server can enable "
+                "MARKET_LEGACY_OAUTH_BEARER_ENABLED=true (not recommended). "
+                "Exchange error: %s",
+                status,
+                exc,
+            )
+        elif status in (401, 403):
+            logger.error(
+                "the user token is invalid or expired (POST /api/v1/auth/token "
+                "returned HTTP %s); refresh the token and retry. Exchange error: %s",
+                status,
+                exc,
+            )
+        else:
+            logger.error(
+                "failed to exchange user token for skillhub session (HTTP %s): %s",
+                status,
+                exc,
+            )
+        return None
+    except Exception as exc:
+        logger.error("failed to exchange user token for skillhub session: %s", exc)
+        return None
+
+
 def _cli_resolve_publish_auth(args) -> tuple[str | None, str | None, int]:
     user_token = args.user_token or os.getenv("OPENJIUWEN_USER_TOKEN")
     system_token = args.system_token or os.getenv("OPENJIUWEN_SYSTEM_TOKEN")
@@ -78,7 +134,10 @@ def _cli_resolve_publish_auth(args) -> tuple[str | None, str | None, int]:
             "(or use --system-token / OPENJIUWEN_SYSTEM_TOKEN)"
         )
         return None, None, 1
-    return user_token, None, 0
+    session_token = _cli_exchange_user_token(args, user_token)
+    if not session_token:
+        return None, None, 1
+    return session_token, None, 0
 
 
 def _cli_resolve_delete_auth(args) -> tuple[str | None, str | None, int]:
@@ -100,7 +159,10 @@ def _cli_resolve_delete_auth(args) -> tuple[str | None, str | None, int]:
             "(or use --system-token / OPENJIUWEN_SYSTEM_TOKEN)"
         )
         return None, None, 1
-    return str(user_token).strip(), None, 0
+    session_token = _cli_exchange_user_token(args, str(user_token).strip())
+    if not session_token:
+        return None, None, 1
+    return session_token, None, 0
 
 
 def handle_init(args) -> int:

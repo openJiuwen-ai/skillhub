@@ -114,8 +114,9 @@ export default function LoginPage() {
     setCommonError('')
     exchangeOAuthSession(pending.provider, pending.session)
       .then(async data => {
-        const profile = await fetchOAuthMe(data.access_token, data.provider)
-        login(data.access_token, profile, data.provider)
+        // 会话已写入 HttpOnly Cookie；再拉一次 /auth/me 获取完整用户信息（含审核管理员标记）。
+        const profile = await fetchOAuthMe()
+        login({ ...profile, provider: data.provider }, data.provider)
       })
       .catch(e => {
         const msg = e instanceof Error ? e.message : t('auth.oauth.genericError')

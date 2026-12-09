@@ -747,7 +747,9 @@
     "notificationsTitle": "Notifications",
     "notificationsEmpty": "No notifications",
     "notificationsAria": "Open notifications",
-    "notificationsUnreadBadge": "Unread notifications"
+    "notificationsUnreadBadge": "Unread notifications",
+    "serverLogoutFailed": "Server sign-out failed; you are still signed in. Check your network and try again.",
+    "retryLogout": "Retry sign-out"
   },
   "groups": {
     "breadcrumb": "Groups",

@@ -16,6 +16,25 @@ function vitePublicBase(env: Record<string, string>): string {
   return raw ? `/${raw}` : '/'
 }
 
+/**
+ * 本地开发用基础 CSP（生产见 frontend/nginx/*.template）。
+ * dev 需要放行 Vite/React Refresh 的内联脚本与 HMR WebSocket；生产 nginx 头更严格，
+ * 两者同时存在时浏览器按交集执行。
+ */
+const DEV_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws: wss: https: http:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+  "form-action 'self'",
+  "worker-src 'self' blob:",
+].join('; ')
+
 export default defineConfig(({ mode }) => {
   const envDir = path.resolve(__dirname, '..')
   const env = loadEnv(mode, envDir, '')
@@ -77,6 +96,7 @@ export default defineConfig(({ mode }) => {
       host: env.HOST || '0.0.0.0',
       allowedHosts,
       proxy,
+      headers: { 'Content-Security-Policy': DEV_CSP },
     },
     // `vite preview`（预览生产构建）有独立的 allowedHosts，不继承 server 的，
     // 自定义 Host 在 preview 下同样会被拦，必须单独放行。
@@ -85,6 +105,7 @@ export default defineConfig(({ mode }) => {
       host: env.HOST || '0.0.0.0',
       allowedHosts,
       proxy,
+      headers: { 'Content-Security-Policy': DEV_CSP },
     },
   }
 })
