@@ -50,6 +50,7 @@ cd skillhub
 docker pull mysql:8.0
 
 docker run -d --name mysql-market `
+  --log-driver json-file --log-opt max-size=100m --log-opt max-file=10 --log-opt compress=true `
   -p 3306:3306 `
   -e MYSQL_ROOT_PASSWORD=请替换为Root密码 `
   -e MYSQL_DATABASE=openjiuwen_market `
@@ -328,6 +329,22 @@ Windows PowerShell 5.1 中 `curl` 是 `Invoke-WebRequest` 的别名，输出格�
 1. 使用发布账号登录并提交 Skill，确认状态为“审核中”。
 2. 使用独立审核账号登录，在“待审核”中通过该 Skill。
 3. 返回市场页面，确认该 Skill 已可见。
+
+### 8.4 MySQL 容器日志轮转
+
+第 3.1.1 节的 MySQL 启动命令启用 Docker `json-file` 日志轮转：单文件达到约 100 MB 时轮转，最多保留 10 个文件（含当前文件），自动删除最旧文件并压缩轮转文件，避免 MySQL 容器输出日志无限增长。可按排障所需的保留量调整 `max-size` 和 `max-file`；需要长期保存的日志应另行采集归档。
+
+检查 MySQL 容器的实际配置：
+
+```powershell
+docker inspect mysql-market --format '{{json .HostConfig.LogConfig}}'
+```
+
+输出应包含 `Type: json-file`，以及 `max-size: 100m`、`max-file: 10`、`compress: true` 对应的字符串配置项。
+
+已有 MySQL 容器不会因修改启动命令或执行 `docker restart` 自动应用日志配置，需在维护窗口停止并重新创建，沿用原镜像、环境变量、端口和数据卷。重建前确认 MySQL 数据已持久化并备份；删除旧容器会丢失其容器日志及未持久化的文件，需提前归档。重建期间数据库会短暂不可用，重建后重新检查服务健康和原有数据。
+
+该配置只管理 MySQL 容器标准输出和标准错误；binlog、慢查询文件等需分别配置保留策略。轮转行为和参数见 [Docker 官方文档](https://docs.docker.com/engine/logging/drivers/json-file/)。
 
 ## 9 可选能力
 
