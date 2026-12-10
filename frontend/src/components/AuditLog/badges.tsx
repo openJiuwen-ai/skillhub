@@ -1,6 +1,9 @@
 ﻿// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import { useTranslation } from 'react-i18next'
 import type { ReactNode } from 'react'
+import type { TFunction } from 'i18next'
+import { auditLabel } from './labels'
 
 /** 既能兼容列表项也能兼容详情，凡涉及"操作对象"列的字段子集。 */
 interface ObjectLike {
@@ -15,38 +18,38 @@ interface ObjectLike {
 }
 
 /**
- * 事件类型 → 中文 + 配色
+ * 事件类型 → 配色（文案由语言包提供）
  * 未知事件类型 fallback 为灰色 + 原始 key。
  */
-const EVENT_TYPE_META: Record<string, { label: string; className: string }> = {
-  SKILL_MODERATION: { label: 'Skill 审核', className: 'bg-blue-50 text-blue-700' },
-  SKILL_MANAGE: { label: 'Skill 管理', className: 'bg-purple-50 text-purple-700' },
-  PLUGIN_MANAGE: { label: '插件管理', className: 'bg-orange-50 text-orange-700' },
-  SKILL_REVIEW: { label: '审查', className: 'bg-indigo-50 text-indigo-700' },
-  SKILL_USE: { label: 'Skill 使用', className: 'bg-teal-50 text-teal-700' },
-  AUDIT: { label: '审计自身', className: 'bg-amber-50 text-amber-800' },
-  UNKNOWN: { label: '未识别', className: 'bg-slate-100 text-slate-500' },
+const EVENT_TYPE_META: Record<string, { className: string }> = {
+  SKILL_MODERATION: { className: 'bg-blue-50 text-blue-700' },
+  SKILL_MANAGE: { className: 'bg-purple-50 text-purple-700' },
+  PLUGIN_MANAGE: { className: 'bg-orange-50 text-orange-700' },
+  SKILL_REVIEW: { className: 'bg-indigo-50 text-indigo-700' },
+  SKILL_USE: { className: 'bg-teal-50 text-teal-700' },
+  AUDIT: { className: 'bg-amber-50 text-amber-800' },
+  UNKNOWN: { className: 'bg-slate-100 text-slate-500' },
 }
 
-const ACTION_META: Record<string, { label: string; className: string }> = {
-  APPROVE: { label: '审核通过', className: 'bg-emerald-50 text-emerald-800' },
-  REJECT: { label: '驳回', className: 'bg-rose-50 text-rose-800' },
-  PUBLISH: { label: '发布', className: 'bg-blue-50 text-blue-700' },
-  DELETE: { label: '删除', className: 'bg-rose-50 text-rose-800' },
-  GIT_SYNC: { label: 'Git 同步', className: 'bg-cyan-50 text-cyan-800' },
-  GIT_SOURCE_DELETE: { label: '删除 Git 源', className: 'bg-orange-50 text-orange-800' },
-  IMPORT: { label: '批量导入', className: 'bg-purple-50 text-purple-700' },
+const ACTION_META: Record<string, { className: string }> = {
+  APPROVE: { className: 'bg-emerald-50 text-emerald-800' },
+  REJECT: { className: 'bg-rose-50 text-rose-800' },
+  PUBLISH: { className: 'bg-blue-50 text-blue-700' },
+  DELETE: { className: 'bg-rose-50 text-rose-800' },
+  GIT_SYNC: { className: 'bg-cyan-50 text-cyan-800' },
+  GIT_SOURCE_DELETE: { className: 'bg-orange-50 text-orange-800' },
+  IMPORT: { className: 'bg-purple-50 text-purple-700' },
   // 审查相关
-  AUTO_REVIEW_PASS: { label: '审查通过', className: 'bg-emerald-50 text-emerald-800' },
-  AUTO_REVIEW_FAIL: { label: '审查未通过', className: 'bg-rose-50 text-rose-800' },
-  AUTO_REVIEW_SYS_FAIL: { label: '审查异常', className: 'bg-amber-50 text-amber-800' },
-  PENDING_MOD_SET: { label: '转入待审', className: 'bg-sky-50 text-sky-800' },
+  AUTO_REVIEW_PASS: { className: 'bg-emerald-50 text-emerald-800' },
+  AUTO_REVIEW_FAIL: { className: 'bg-rose-50 text-rose-800' },
+  AUTO_REVIEW_SYS_FAIL: { className: 'bg-amber-50 text-amber-800' },
+  PENDING_MOD_SET: { className: 'bg-sky-50 text-sky-800' },
   // 失败补录中可能出现的兜底
-  MODERATE: { label: '审核操作', className: 'bg-slate-100 text-slate-700' },
+  MODERATE: { className: 'bg-slate-100 text-slate-700' },
   // 审计自身相关
-  EXPORT: { label: '导出', className: 'bg-amber-50 text-amber-800' },
+  EXPORT: { className: 'bg-amber-50 text-amber-800' },
   // Skill 使用相关
-  DOWNLOAD: { label: '下载', className: 'bg-teal-50 text-teal-700' },
+  DOWNLOAD: { className: 'bg-teal-50 text-teal-700' },
 }
 
 function BaseBadge({ className, children }: { className: string; children: ReactNode }) {
@@ -60,40 +63,44 @@ function BaseBadge({ className, children }: { className: string; children: React
 }
 
 export function AuditEventTypeBadge({ value }: { value: string }) {
-  const meta = EVENT_TYPE_META[value] || { label: value, className: 'bg-slate-100 text-slate-700' }
-  return <BaseBadge className={meta.className}>{meta.label}</BaseBadge>
+  const { t } = useTranslation()
+  const meta = EVENT_TYPE_META[value] || { className: 'bg-slate-100 text-slate-700' }
+  return <BaseBadge className={meta.className}>{auditLabel(t, 'eventTypes', value)}</BaseBadge>
 }
 
 export function AuditActionBadge({ value }: { value: string }) {
-  const meta = ACTION_META[value] || { label: value, className: 'bg-slate-100 text-slate-700' }
-  return <BaseBadge className={meta.className}>{meta.label}</BaseBadge>
+  const { t } = useTranslation()
+  const meta = ACTION_META[value] || { className: 'bg-slate-100 text-slate-700' }
+  return <BaseBadge className={meta.className}>{auditLabel(t, 'actions', value)}</BaseBadge>
 }
 
 export function AuditResultBadge({ value }: { value: string }) {
+  const { t } = useTranslation()
   if (value === 'SUCCESS') {
-    return <BaseBadge className="bg-emerald-50 text-emerald-800">✅ 成功</BaseBadge>
+    return <BaseBadge className="bg-emerald-50 text-emerald-800">✅ {t('audit.results.SUCCESS')}</BaseBadge>
   }
   if (value === 'PARTIAL_FAILED') {
-    return <BaseBadge className="bg-amber-50 text-amber-800">部分失败</BaseBadge>
+    return <BaseBadge className="bg-amber-50 text-amber-800">{t('audit.results.PARTIAL_FAILED')}</BaseBadge>
   }
-  return <BaseBadge className="bg-rose-50 text-rose-800">❌ 失败</BaseBadge>
+  return <BaseBadge className="bg-rose-50 text-rose-800">❌ {t('audit.results.FAILED')}</BaseBadge>
 }
 
-const SOURCE_CHANNEL_META: Record<string, { label: string; className: string }> = {
-  web: { label: 'Web', className: 'bg-blue-50 text-blue-700' },
-  cli: { label: 'CLI', className: 'bg-purple-50 text-purple-700' },
-  api: { label: 'API', className: 'bg-slate-100 text-slate-700' },
-  background: { label: '后台', className: 'bg-cyan-50 text-cyan-800' },
+const SOURCE_CHANNEL_META: Record<string, { className: string }> = {
+  web: { className: 'bg-blue-50 text-blue-700' },
+  cli: { className: 'bg-purple-50 text-purple-700' },
+  api: { className: 'bg-slate-100 text-slate-700' },
+  background: { className: 'bg-cyan-50 text-cyan-800' },
 }
 
 export function AuditSourceChannelBadge({ value }: { value?: string | null }) {
+  const { t } = useTranslation()
   if (!value) return <span className="text-xs text-[#9CA3AF]">—</span>
-  const meta = SOURCE_CHANNEL_META[value] || { label: value, className: 'bg-slate-100 text-slate-700' }
-  return <BaseBadge className={meta.className}>{meta.label}</BaseBadge>
+  const meta = SOURCE_CHANNEL_META[value] || { className: 'bg-slate-100 text-slate-700' }
+  return <BaseBadge className={meta.className}>{auditLabel(t, 'sources', value)}</BaseBadge>
 }
 
-export function getEventTypeLabel(value: string): string {
-  return EVENT_TYPE_META[value]?.label || value
+export function getEventTypeLabel(value: string, t: TFunction): string {
+  return auditLabel(t, 'eventTypes', value)
 }
 
 const AGENT_ASSET_RESOURCE_TYPES = new Set([
@@ -141,12 +148,12 @@ export interface ObjectDisplay {
 }
 
 /** 计算"操作对象"列展示内容。优先级保持与原 pickSkillName 一致，新增非 Skill 分支与早拒兜底。 */
-export function pickObjectDisplay(item: ObjectLike): ObjectDisplay {
+export function pickObjectDisplay(item: ObjectLike, t: TFunction): ObjectDisplay {
   const kind = getObjectKind(item)
   const extra = (item.extra ?? {}) as Record<string, unknown>
 
   if (kind === 'audit_log') {
-    return { text: '审计日志', isPlaceholder: true, clickable: false, slug: null }
+    return { text: t('audit.title'), isPlaceholder: true, clickable: false, slug: null }
   }
   if (kind === 'git_source') {
     const gitName = String(extra.git_source_name || '').trim()
@@ -160,9 +167,9 @@ export function pickObjectDisplay(item: ObjectLike): ObjectDisplay {
         title: repoUrl || item.resource_id || undefined,
       }
     }
-    const gid = item.resource_id ? `${item.resource_id.slice(0, 8)}…` : '未知'
+    const gid = item.resource_id ? `${item.resource_id.slice(0, 8)}…` : t('audit.objects.unknown')
     return {
-      text: `Git 源 ${gid}`,
+      text: t('audit.objects.gitSource', { id: gid }),
       isPlaceholder: true,
       clickable: false,
       slug: null,
@@ -172,7 +179,7 @@ export function pickObjectDisplay(item: ObjectLike): ObjectDisplay {
   if (kind === 'skill_bundle') {
     const filename = String(extra.upload_filename || '').trim()
     return {
-      text: filename ? `导入包 ${filename}` : 'Skill 包导入',
+      text: filename ? t('audit.objects.importFile', { filename }) : t('audit.objects.bundleImport'),
       isPlaceholder: true,
       clickable: false,
       slug: null,
@@ -208,53 +215,36 @@ export function pickObjectDisplay(item: ObjectLike): ObjectDisplay {
   const uploadFilename = String(extra.upload_filename || '').trim()
   if (uploadFilename) {
     return {
-      text: `文件 ${uploadFilename}`,
+      text: t('audit.objects.file', { filename: uploadFilename }),
       isPlaceholder: true,
       clickable: false,
       slug: null,
-      title: '请求在识别出具体 Skill 之前已被拒绝',
+      title: t('audit.objects.rejectedSkill'),
     }
   }
   return {
-    text: '无对象信息',
+    text: t('audit.objects.missing'),
     isPlaceholder: true,
     clickable: false,
     slug: null,
-    title: '请求被早期拒绝，未识别出操作对象',
+    title: t('audit.objects.rejectedObject'),
   }
 }
 
-const OBJECT_TYPE_LABEL: Record<string, string> = {
-  skill: 'skill',
-  swarmskill: 'swarmskill',
-  plugin: '普通插件',
-  'agent-plugin': '插件',
-  'agent-template': '专家',
-  'agent-group': '专家团',
-  'agent-mcp': '连接器',
-  'system-plugin': '系统插件',
-  app: '应用',
-  audit_log: '日志',
-  git_source: 'Git 源',
-  skill_bundle: 'Skill 包',
-  unknown: '未识别',
-}
-
 /** "对象类型"列文本：市场资产优先使用 asset_plugin_type 保留精确分类。 */
-export function getObjectTypeLabel(item: ObjectLike): string {
+export function getObjectTypeLabel(item: ObjectLike, t: TFunction): string {
   const kind = getObjectKind(item)
   if (kind === 'skill' || kind === 'agent_asset') {
     const sub = item.asset_plugin_type
-    if (sub && OBJECT_TYPE_LABEL[sub]) return OBJECT_TYPE_LABEL[sub]
-    if (sub) return sub
+    if (sub) return auditLabel(t, 'objectTypes', sub)
     if (
       item.resource_type &&
       (MARKET_ASSET_RESOURCE_TYPES.has(item.resource_type) ||
         AGENT_ASSET_RESOURCE_TYPES.has(item.resource_type))
     ) {
-      return OBJECT_TYPE_LABEL[item.resource_type] || item.resource_type
+      return auditLabel(t, 'objectTypes', item.resource_type)
     }
-    return OBJECT_TYPE_LABEL.skill
+    return t('audit.objectTypes.skill')
   }
-  return OBJECT_TYPE_LABEL[kind] || kind
+  return auditLabel(t, 'objectTypes', kind)
 }

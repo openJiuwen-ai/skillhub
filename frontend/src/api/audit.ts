@@ -77,10 +77,12 @@ export interface AuditLogQuery {
 
 export class AuditApiError extends Error {
   readonly status?: number
-  constructor(message: string, status?: number) {
+  readonly translationKey?: string
+  constructor(message: string, status?: number, translationKey?: string) {
     super(message)
     this.name = 'AuditApiError'
     this.status = status
+    this.translationKey = translationKey
   }
 }
 
@@ -106,7 +108,7 @@ export async function getAdminAuditLogs(query: AuditLogQuery): Promise<AuditLogL
     { params: buildQueryParams(query) },
   )
   if (data.code !== 200 || !data.data) {
-    throw new AuditApiError(data.message || `审计日志加载失败（code ${data.code}）`, data.code)
+    throw new AuditApiError(data.message || 'Audit request failed', data.code, data.message ? undefined : 'audit.errors.listCode')
   }
   return data.data
 }
@@ -116,7 +118,7 @@ export async function getAuditLogDetail(eventId: string): Promise<AuditLogDetail
     API_ENDPOINTS.AUDIT.detail(eventId),
   )
   if (data.code !== 200 || !data.data) {
-    throw new AuditApiError(data.message || `审计日志详情加载失败（code ${data.code}）`, data.code)
+    throw new AuditApiError(data.message || 'Audit request failed', data.code, data.message ? undefined : 'audit.errors.detailCode')
   }
   return data.data
 }
@@ -137,7 +139,7 @@ export async function getAdminAuditStats(query: AuditStatsQuery): Promise<AuditS
     { params },
   )
   if (data.code !== 200 || !data.data) {
-    throw new AuditApiError(data.message || `审计统计加载失败（code ${data.code}）`, data.code)
+    throw new AuditApiError(data.message || 'Audit request failed', data.code, data.message ? undefined : 'audit.errors.statsCode')
   }
   return data.data
 }
@@ -176,7 +178,7 @@ export async function exportAuditLogsCsv(
     } catch {
       // ignore
     }
-    throw new AuditApiError(detail || `导出失败（HTTP ${resp.status}）`, resp.status)
+    throw new AuditApiError(detail || 'Audit export failed', resp.status, detail ? undefined : 'audit.errors.exportHttp')
   }
   const blob = await resp.blob()
   const objectUrl = URL.createObjectURL(blob)
