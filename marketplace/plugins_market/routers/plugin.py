@@ -96,6 +96,7 @@ from plugins_market.schemas.plugin import (
     PluginListItem,
     PluginListQuery,
     PluginListResponse,
+    PluginVisibleIdListRequest,
     PluginPublishForm,
     PluginPublishResult,
     PluginTemplatePresignData,
@@ -1239,6 +1240,27 @@ def list_plugins(
     viewer: ViewerContext = Depends(resolve_viewer_context),
 ):
     data = list_plugins_service(query=query, db=db, storage=storage, viewer=viewer)
+    return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
+
+
+@plugin_router.post(
+    "/query-by-visible-ids",
+    response_model=ResponseModel[PluginListResponse],
+)
+def list_plugins_by_visible_ids(
+    body: PluginVisibleIdListRequest,
+    db: Session = Depends(get_db),
+    storage=Depends(get_storage_client),
+    viewer: ViewerContext = Depends(resolve_viewer_context),
+):
+    """按 Manager 传入的用户可见资产 ID 集做批量查询，只返回已上架且当前访问者可见的交集。"""
+    data = list_plugins_service(
+        query=body,
+        db=db,
+        storage=storage,
+        viewer=viewer,
+        visible_asset_ids=body.asset_ids,
+    )
     return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
 
 
