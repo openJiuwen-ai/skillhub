@@ -1,8 +1,7 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import axios from 'axios'
-import { getStoredGitCodeToken, getStoredOAuthProvider } from '@/auth/gitcodeStorage'
-import { getApiClient } from './client'
+import { getApiClient, getCsrfToken } from './client'
 import { API_CONFIG, API_ENDPOINTS } from './config'
 
 export type MarketplacePluginOrderBy =
@@ -693,10 +692,6 @@ export interface PluginTemplatePresignResponse {
  * 获取发布页模板 zip 的预签名下载 URL（私有桶对象，需登录 Bearer）。
  */
 export async function getPublishTemplatePresigned(options?: { kind?: 'plugin' | 'skill' | 'swarmskill' }): Promise<PluginTemplatePresignData> {
-  const token = getStoredGitCodeToken()
-  if (!token) {
-    throw new Error('请先登录后再下载模板')
-  }
   const client = getApiClient()
   const kind = options?.kind === 'skill' || options?.kind === 'swarmskill' ? options.kind : undefined
   try {
@@ -790,11 +785,6 @@ export async function publishPlugin(params: {
   description?: string
   tags?: string
 }): Promise<PluginPublishResultData> {
-  const token = getStoredGitCodeToken()
-  const provider = getStoredOAuthProvider()
-  if (!token) {
-    throw new Error('请先登录后再发布插件')
-  }
   const base = (API_CONFIG.BASE_URL || '/api/v1').replace(/\/$/, '')
   const form = new FormData()
   form.append('file', params.file)
@@ -808,14 +798,15 @@ export async function publishPlugin(params: {
   if (params.force) form.append('force', 'true')
   if (params.visibility) form.append('visibility', params.visibility)
 
+  const csrf = getCsrfToken()
   try {
     const { data } = await axios.post<PluginPublishResponse>(`${base}${API_ENDPOINTS.PLUGINS.LIST}`, form, {
       headers: {
-        Authorization: `Bearer ${token}`,
-        'X-OAuth-Provider': provider,
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
         'X-Checksum-SHA256': params.checksumSha256Hex.toLowerCase(),
       },
       timeout: API_CONFIG.TIMEOUT,
+      withCredentials: true,
     })
     if (data.code !== 200 || !data.data?.plugin_id) {
       throw new MarketplaceApiError(data.message || '发布失败', data.code)

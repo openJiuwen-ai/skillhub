@@ -47,6 +47,10 @@ def isolated_registry(monkeypatch):
     monkeypatch.setattr(settings, "identity_extensions_config_yaml", "")
     # Extension scenarios opt in explicitly; individual tests exercise the off state.
     monkeypatch.setattr(settings, "identity_extensions_enabled", True)
+    # 本模块重点覆盖「既有第三方 token 兼容」与扩展身份链路的回归：显式开启 legacy
+    # 第三方 Bearer，使旧行为仍可被验证。新默认（false）及 Cookie 会话由
+    # test_session_auth.py 覆盖。
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)
     registry.clear_registry_caches()
     yield
     registry.clear_registry_caches()
@@ -789,21 +793,22 @@ def test_builtin_full_oauth_contract_stays_compatible(provider, monkeypatch, ext
         response = client.post(
             f"/api/v1/auth/oauth/{provider}/session", json={"session": pending}
         )
-        assert response.json() == {
-            "code": 200,
-            "message": "ok",
-            "data": {
-                "provider": provider,
-                "access_token": "original-token",
-                "token_type": "Bearer",
-                "user": {
-                    "id": "17",
-                    "login": "alice",
-                    "name": "alice",
-                    "avatar_url": "https://images.test/a",
-                },
+        # 会话层改造后：响应不再下发第三方 access_token，改为 HttpOnly 会话 Cookie。
+        body = response.json()
+        assert body["code"] == 200
+        assert body["message"] == "ok"
+        assert body["data"] == {
+            "provider": provider,
+            "user": {
+                "id": "17",
+                "login": "alice",
+                "name": "alice",
+                "avatar_url": "https://images.test/a",
             },
         }
+        assert "access_token" not in body["data"]
+        assert "access_token" not in response.text
+        assert "httponly" in "\n".join(response.headers.get_list("set-cookie")).lower()
         assert store.get(f"market_oauth_pending:{provider}:{pending}") is None
         assert (
             client.post(
@@ -1314,6 +1319,9 @@ def test_healthy_oidc_login_and_business_auth_survive_another_channel_failure(
             == 404
         )
         broken_headers = {**headers, "X-OAuth-Provider": "broken"}
+        # R4：legacy Bearer 被拒时会回退有效 Cookie；本断言要验证 Bearer 的 400，
+        # 故先清掉此前 OIDC 登录留下的会话 Cookie。
+        client.cookies.clear()
         assert client.get("/business", headers=broken_headers).status_code == 400
         assert (
             asyncio.run(
@@ -1359,7 +1367,8 @@ def test_global_off_blocks_cached_providers_pending_login_and_existing_token(
         exchanged = client.post(
             "/api/v1/auth/oauth/keycloak/session", json={"session": session}
         )
-        assert exchanged.json()["data"]["access_token"] == "access-token"
+        assert exchanged.json()["data"]["user"]["id"] == "keycloak-user"
+        assert "access_token" not in exchanged.json()["data"]
         assert client.get("/business", headers=headers).json()["reviewer"] is True
         pending_callback = finish(client, begin(client, state))
         pending = parse_qs(urlsplit(pending_callback.headers["location"]).query)[
@@ -1380,6 +1389,8 @@ def test_global_off_blocks_cached_providers_pending_login_and_existing_token(
         assert client.post(
             "/api/v1/auth/oauth/keycloak/session", json={"session": pending}
         ).status_code == 404
+        # R4：legacy Bearer 被拒时会回退有效 Cookie；先清 Cookie 以验证 Bearer 的 400。
+        client.cookies.clear()
         for path in ("/api/v1/auth/me", "/business"):
             assert client.get(path, headers=headers).status_code == 400
         assert client.post("/api/v1/plugins", headers=headers).status_code == 400
@@ -1906,6 +1917,8 @@ def test_oidc_login_session_and_existing_business_identity(oidc_app, fault, ssl_
             "reviewer": True,
         }
         state["fault"] = "invalid-token"
+        # R4：无 Cookie 时无效 legacy Bearer 才 401；这里清掉登录得到的会话 Cookie。
+        client.cookies.clear()
         assert client.get("/business", headers=headers).status_code == 401
 
     assert {path.rsplit("/", 1)[-1] for path, _ in state["tls_requests"]} == {
@@ -2201,7 +2214,14 @@ def test_extension_identity_reaches_existing_publish_and_moderation_services(
         version_desc=None,
         force=False,
     )
-    publish_auth = plugin.get_publish_auth("Bearer access-token", None, "keycloak")
+    publish_auth = asyncio.run(
+        plugin.get_publish_auth(
+            request,
+            authorization="Bearer access-token",
+            x_system_token=None,
+            x_oauth_provider="keycloak",
+        )
+    )
     result = asyncio.run(
         plugin.publish_plugin(
             request,

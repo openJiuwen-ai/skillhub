@@ -75,6 +75,14 @@ def _add_publish_parser(plugin_subparsers) -> None:
     )
     publish_parser.add_argument("--market-url", help="Market base URL")
     publish_parser.add_argument(
+        "--oauth-provider",
+        default=None,
+        help=(
+            "OAuth provider of --token (gitcode/github/agentos; "
+            "default: OPENJIUWEN_OAUTH_PROVIDER or gitcode)"
+        ),
+    )
+    publish_parser.add_argument(
         "--plugin-id",
         help="Existing plugin id (required for later versions)",
     )
@@ -185,6 +193,14 @@ def _add_delete_parser(plugin_subparsers) -> None:
         help="Plugin id",
     )
     delete_parser.add_argument("--market-url", help="Market base URL")
+    delete_parser.add_argument(
+        "--oauth-provider",
+        default=None,
+        help=(
+            "OAuth provider of --token (gitcode/github/agentos; "
+            "default: OPENJIUWEN_OAUTH_PROVIDER or gitcode)"
+        ),
+    )
     delete_parser.add_argument(
         "--system-token",
         help=(

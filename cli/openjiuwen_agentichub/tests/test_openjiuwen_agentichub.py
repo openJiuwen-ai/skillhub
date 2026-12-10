@@ -15,8 +15,10 @@ import requests
 import yaml
 from cli_core.market import (
     PublishError,
+    SessionTokenExchangeError,
     _market_format_http_error,
     _market_translate_message_for_cli,
+    exchange_session_token,
     plugin_info,
     plugin_install_download,
     plugin_search,
@@ -1600,6 +1602,112 @@ class PluginCommandsTest(unittest.TestCase):
                     )
         self.assertIn("Cannot reach marketplace", ctx.exception.detail)
         self.assertNotIn("Asset not found", ctx.exception.detail)
+
+
+class UserTokenExchangeTest(unittest.TestCase):
+    """服务端会话层上线后，CLI 先用第三方 token 换 skillhub 会话 token。"""
+
+    def test_exchange_session_token_posts_to_auth_token(self) -> None:
+        resp = Mock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "code": 200,
+            "data": {"token": "skhub_sess_abc", "user": {"id": "u"}},
+        }
+        with patch("cli_core.market.requests.post", return_value=resp) as m:
+            token = exchange_session_token(
+                "http://localhost:8000/", "third-party", provider="agentos"
+            )
+        self.assertEqual(token, "skhub_sess_abc")
+        args, kwargs = m.call_args
+        self.assertEqual(args[0], "http://localhost:8000/api/v1/auth/token")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer third-party")
+        self.assertEqual(kwargs["headers"]["X-OAuth-Provider"], "agentos")
+
+    def test_exchange_passes_through_existing_session_token(self) -> None:
+        with patch("cli_core.market.requests.post") as m:
+            token = exchange_session_token("http://x", "skhub_sess_existing")
+        self.assertEqual(token, "skhub_sess_existing")
+        m.assert_not_called()
+
+    def test_exchange_rejects_missing_token_in_response(self) -> None:
+        resp = Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 200, "data": {}}
+        with patch("cli_core.market.requests.post", return_value=resp):
+            with self.assertRaises(RuntimeError):
+                exchange_session_token("http://x", "third-party")
+
+    def test_exchange_error_carries_http_status(self) -> None:
+        resp = Mock()
+        resp.status_code = 404
+        resp.headers = {"content-type": "application/json"}
+        resp.json.return_value = {"code": 404, "message": "not found"}
+        resp.text = '{"code": 404, "message": "not found"}'
+        with patch("cli_core.market.requests.post", return_value=resp):
+            with self.assertRaises(SessionTokenExchangeError) as ctx:
+                exchange_session_token("http://x", "third-party")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def _resolve_publish_auth_with_exchange_error(self, exc: Exception) -> tuple:
+        from cli_core.handlers import _cli_resolve_publish_auth
+
+        args = SimpleNamespace(
+            user_token="third-party",
+            system_token=None,
+            market_url="http://localhost:8000",
+            oauth_provider=None,
+        )
+        with patch.dict(
+            os.environ,
+            {"OPENJIUWEN_USER_TOKEN": "", "OPENJIUWEN_SYSTEM_TOKEN": ""},
+            clear=False,
+        ):
+            with patch("cli_core.handlers.exchange_session_token", side_effect=exc):
+                return _cli_resolve_publish_auth(args)
+
+    def test_publish_auth_guides_upgrade_when_exchange_unsupported(self) -> None:
+        with patch("cli_core.handlers.logger.error") as m_error:
+            result = self._resolve_publish_auth_with_exchange_error(
+                SessionTokenExchangeError("not found", status_code=404)
+            )
+        self.assertEqual(result, (None, None, 1))
+        msg = m_error.call_args[0][0] % m_error.call_args[0][1:]
+        self.assertIn("does not support", msg)
+        self.assertIn("MARKET_LEGACY_OAUTH_BEARER_ENABLED", msg)
+
+    def test_publish_auth_reports_invalid_token(self) -> None:
+        with patch("cli_core.handlers.logger.error") as m_error:
+            result = self._resolve_publish_auth_with_exchange_error(
+                SessionTokenExchangeError("unauthorized", status_code=401)
+            )
+        self.assertEqual(result, (None, None, 1))
+        msg = m_error.call_args[0][0] % m_error.call_args[0][1:]
+        self.assertIn("invalid or expired", msg)
+        self.assertNotIn("MARKET_LEGACY_OAUTH_BEARER_ENABLED", msg)
+
+    def test_publish_auth_resolves_user_token_to_session_token(self) -> None:
+        from cli_core.handlers import _cli_resolve_publish_auth
+
+        args = SimpleNamespace(
+            user_token="third-party",
+            system_token=None,
+            market_url="http://localhost:8000",
+            oauth_provider="agentos",
+        )
+        with patch.dict(
+            os.environ,
+            {"OPENJIUWEN_USER_TOKEN": "", "OPENJIUWEN_SYSTEM_TOKEN": ""},
+            clear=False,
+        ):
+            with patch(
+                "cli_core.handlers.exchange_session_token",
+                return_value="skhub_sess_new",
+            ) as m:
+                user_token, system_token, code = _cli_resolve_publish_auth(args)
+        self.assertEqual((user_token, system_token, code), ("skhub_sess_new", None, 0))
+        m.assert_called_once()
+        self.assertEqual(m.call_args.kwargs["provider"], "agentos")
 
 
 if __name__ == "__main__":

@@ -38,6 +38,20 @@ logger = logging.getLogger(__name__)
 
 MARKET_HTTP_DEFAULT_TIMEOUT_SEC = 60
 MARKET_HTTP_LONG_TRANSFER_TIMEOUT_SEC = 600
+
+
+class SessionTokenExchangeError(RuntimeError):
+    """第三方 token 换 skillhub 会话 token 失败。
+
+    携带服务端 HTTP 状态码，供 CLI 区分「服务端不支持换票（404/405）」与
+    「token 无效（401/403）」并给出针对性指引。
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 SKILL_LIKE_PLUGIN_TYPES = frozenset({"skill", "swarmskill"})
 # 列表接口在未传 plugin_type 时只返回 skill/swarmskill。按 asset_id 精确查询要带上全部资产类型。
 _MARKET_LIST_ALL_PLUGIN_TYPES = (
@@ -75,6 +89,48 @@ def _cli_request_headers(
 def _normalize_skill_like_plugin_type(value: str | None) -> str:
     normalized = (value or "").strip().lower()
     return "swarmskill" if normalized == "teamskills" else normalized
+
+
+def exchange_session_token(
+    market_url: str, user_token: str, *, provider: str | None = None
+) -> str:
+    """用第三方 OAuth access_token 换取 skillhub 会话 token。
+
+    服务端会话层上线后，业务接口默认不再接受第三方原始 Bearer（legacy 开关默认关闭），
+    CLI 先用本函数换取 ``skhub_sess_...`` 会话 token，再携带它调用发布/删除接口。
+    命令行 ``--token`` / ``OPENJIUWEN_USER_TOKEN`` 的语义不变（仍然传第三方 token）。
+    """
+    token = (user_token or "").strip()
+    if not token:
+        raise ValueError("user token is empty")
+    # 已经是 skillhub 会话 token 时无需重复兑换。
+    if token.startswith("skhub_sess_"):
+        return token
+    base = market_url.rstrip("/")
+    url = f"{base}/api/v1/auth/token"
+    headers = _cli_request_headers(user_token=token)
+    prov = (provider or "").strip()
+    if prov:
+        headers["X-OAuth-Provider"] = prov
+    try:
+        resp = requests.post(
+            url, headers=headers, timeout=MARKET_HTTP_DEFAULT_TIMEOUT_SEC
+        )
+    except requests.RequestException as exc:
+        raise RuntimeError(_market_request_error_message(base, exc)) from exc
+    if resp.status_code != 200:
+        raise SessionTokenExchangeError(
+            _market_format_http_error(resp), status_code=resp.status_code
+        )
+    try:
+        payload = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"invalid token exchange response: {exc}") from exc
+    data = payload.get("data") if isinstance(payload, dict) else None
+    session_token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(session_token, str) or not session_token.strip():
+        raise RuntimeError("token exchange response missing data.token")
+    return session_token.strip()
 
 
 def _is_skill_like_plugin_type(value: str | None) -> bool:

@@ -1,0 +1,522 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""服务端会话层测试：签发 / 校验 / 登出 / 过期 / CSRF / legacy Bearer 开关。"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from plugins_market.core import session_crypto, session_store
+from plugins_market.core.auth import (
+    AuthContext,
+    require_auth,
+    resolve_viewer_context,
+    validate_session_csrf,
+)
+from plugins_market.core.config import Settings, settings
+from plugins_market.core.http_error_logging import register_exception_handlers
+from plugins_market.core.oauth_session_store import _MemoryOAuthStore
+from plugins_market.core.session_crypto import SessionCryptoError
+from plugins_market.routers import oauth_provider as oauth_routes
+
+
+def _memory_store(monkeypatch):
+    store = _MemoryOAuthStore()
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: store)
+    return store
+
+
+def _auth_router_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    register_exception_handlers(app)
+    return app
+
+
+def _auth_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/protected")
+    async def protected(auth: AuthContext = Depends(require_auth)):
+        return {"user_id": auth.acting_user_id, "name": auth.acting_user_name}
+
+    @app.post("/mutate")
+    async def mutate(auth: AuthContext = Depends(require_auth)):
+        return {"user_id": auth.acting_user_id}
+
+    return app
+
+
+def _create(monkeypatch, *, provider="agentos", token="third-party-token"):
+    _memory_store(monkeypatch)
+    session_token, csrf = session_store.create_session(
+        user_id="u-1",
+        login="alice",
+        name="Alice",
+        provider=provider,
+        provider_token=token,
+    )
+    return session_token, csrf
+
+
+def test_create_get_delete_session(monkeypatch):
+    token, csrf = _create(monkeypatch)
+    record = session_store.get_session(token)
+    assert record is not None
+    assert record["user_id"] == "u-1"
+    assert record["login"] == "alice"
+    assert record["provider"] == "agentos"
+    # 无主密钥时 SecurityUtils 原样返回，测试环境仍能拿到 provider token。
+    assert record["provider_token"] == "third-party-token"
+    assert record["csrf"] == csrf
+
+    session_store.delete_session(token)
+    assert session_store.get_session(token) is None
+
+
+def test_absolute_ttl_expires_session(monkeypatch):
+    monkeypatch.setattr(settings, "session_ttl_seconds", 10)
+    monkeypatch.setattr(settings, "session_idle_seconds", 3600)
+    _memory_store(monkeypatch)
+    base = 1_000_000
+
+    monkeypatch.setattr(session_store, "_now", lambda: base)
+    token, _ = session_store.create_session(
+        user_id="u", login="alice", name="Alice", provider="agentos"
+    )
+    assert session_store.get_session(token) is not None
+
+    monkeypatch.setattr(session_store, "_now", lambda: base + 11)
+    assert session_store.get_session(token) is None
+
+
+def test_idle_timeout_expires_session(monkeypatch):
+    monkeypatch.setattr(settings, "session_ttl_seconds", 3600)
+    monkeypatch.setattr(settings, "session_idle_seconds", 60)
+    _memory_store(monkeypatch)
+    base = 2_000_000
+
+    monkeypatch.setattr(session_store, "_now", lambda: base)
+    token, _ = session_store.create_session(
+        user_id="u", login="alice", name="Alice", provider="agentos"
+    )
+
+    monkeypatch.setattr(session_store, "_now", lambda: base + 61)
+    assert session_store.get_session(token) is None
+
+
+def test_require_auth_accepts_cookie_and_session_bearer(monkeypatch):
+    token, _ = _create(monkeypatch)
+    client = TestClient(_auth_app())
+
+    client.cookies.set(settings.session_cookie_name, token)
+    res = client.get("/protected")
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "u-1"
+
+    client.cookies.clear()
+    res = client.get("/protected", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "u-1"
+
+
+def test_cookie_write_requires_csrf(monkeypatch):
+    token, csrf = _create(monkeypatch)
+    client = TestClient(_auth_app())
+    client.cookies.set(settings.session_cookie_name, token)
+
+    assert client.post("/mutate").status_code == 403
+    assert client.post("/mutate", headers={"X-CSRF-Token": "wrong"}).status_code == 403
+    assert client.post("/mutate", headers={"X-CSRF-Token": csrf}).status_code == 200
+
+
+def test_session_bearer_does_not_require_csrf(monkeypatch):
+    token, _ = _create(monkeypatch)
+    client = TestClient(_auth_app())
+    res = client.post("/mutate", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200
+
+
+def test_legacy_third_party_bearer_disabled_by_default(monkeypatch):
+    _memory_store(monkeypatch)
+    client = TestClient(_auth_app())
+    res = client.get("/protected", headers={"Authorization": "Bearer raw-provider-token"})
+    assert res.status_code == 401
+
+
+def test_legacy_third_party_bearer_can_be_enabled(monkeypatch):
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)
+
+    async def _fake_identity(token, provider):
+        assert token == "raw-provider-token"
+        assert provider == "gitcode"
+        return ("legacy-user", "legacy-login")
+
+    # 直接替换 auth 模块中的函数，避免真实厂商请求。
+    import plugins_market.core.auth as auth_module
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _fake_identity)
+
+    client = TestClient(_auth_app())
+    res = client.get("/protected", headers={"Authorization": "Bearer raw-provider-token"})
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "legacy-user"
+
+
+def test_session_exchange_sets_http_only_cookie_without_access_token(monkeypatch):
+    store = _memory_store(monkeypatch)
+    monkeypatch.setattr(oauth_routes, "_assert_oauth_ready", lambda provider: None)
+    provider = oauth_routes.resolve_oauth_provider("agentos")
+    store.set_ex(
+        oauth_routes.pending_key(provider, "pending-1"),
+        '{"provider":"agentos","access_token":"third-party-token",'
+        '"token_type":"bearer","user":{"id":"u-1","name":"Alice","login":"alice"}}',
+        60,
+    )
+
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    client = TestClient(app)
+
+    res = client.post(
+        "/api/v1/auth/oauth/agentos/session", json={"session": "pending-1"}
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["data"]["provider"] == "agentos"
+    assert body["data"]["user"]["id"] == "u-1"
+    assert "access_token" not in body["data"]
+
+    set_cookie = res.headers.get_list("set-cookie")
+    joined = "\n".join(set_cookie).lower()
+    assert settings.session_cookie_name in joined
+    assert "httponly" in joined
+    assert "samesite=lax" in joined
+    assert settings.session_csrf_cookie_name in joined
+    # 会话 token 不应出现在响应 body。
+    assert "third-party-token" not in res.text
+
+
+def test_me_returns_session_user_and_provider(monkeypatch):
+    token, _ = _create(monkeypatch)
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+
+    res = client.get("/api/v1/auth/me")
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["id"] == "u-1"
+    assert data["login"] == "alice"
+    assert data["provider"] == "agentos"
+
+
+def test_logout_invalidates_session_and_clears_cookie(monkeypatch):
+    token, _ = _create(monkeypatch)
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+
+    res = client.post("/api/v1/auth/logout")
+    assert res.status_code == 200
+    assert session_store.get_session(token) is None
+    # 登出后旧 Cookie 再访问 /me 必须 401。
+    res = client.get("/api/v1/auth/me")
+    assert res.status_code == 401
+
+
+def test_token_exchange_returns_session_bearer(monkeypatch):
+    _memory_store(monkeypatch)
+
+    async def _fake_profile(prov, token):
+        assert prov == "gitcode"
+        assert token == "third-party-token"
+        return {"id": "u-9", "login": "bob", "name": "Bob"}
+
+    monkeypatch.setattr(oauth_routes, "fetch_oauth_user_profile", _fake_profile)
+
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    client = TestClient(app)
+    res = client.post(
+        "/api/v1/auth/token",
+        headers={"Authorization": "Bearer third-party-token"},
+    )
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["token"].startswith("skhub_sess_")
+    assert data["user"]["login"] == "bob"
+
+    # 换来的 token 可作为 Bearer 访问受保护接口。
+    auth_res = TestClient(_auth_app()).get(
+        "/protected", headers={"Authorization": f"Bearer {data['token']}"}
+    )
+    assert auth_res.status_code == 200
+    assert auth_res.json()["user_id"] == "u-9"
+
+
+def test_non_ascii_csrf_header_is_403_not_500(monkeypatch):
+    """compare_digest(str) 不支持非 ASCII；应返回 403 而非 TypeError -> 500。"""
+    request = SimpleNamespace(
+        method="POST", headers={"X-CSRF-Token": "非ASCII令牌"}
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        validate_session_csrf(request, {"csrf": "ascii-token"})
+    assert exc_info.value.status_code == 403
+
+
+def test_active_session_not_kicked_when_idle_shorter_than_throttle(monkeypatch):
+    """idle=120s 时续期阈值应为 60s：持续活跃的会话不能被 300s 硬编码踢掉。"""
+    monkeypatch.setattr(settings, "session_ttl_seconds", 3600)
+    monkeypatch.setattr(settings, "session_idle_seconds", 120)
+    _memory_store(monkeypatch)
+    base = 3_000_000
+
+    monkeypatch.setattr(session_store, "_now", lambda: base)
+    token, _ = session_store.create_session(
+        user_id="u", login="alice", name="Alice", provider="agentos"
+    )
+
+    # 70s 后访问：超过 idle//2=60 的续期阈值，应刷新 last_seen。
+    monkeypatch.setattr(session_store, "_now", lambda: base + 70)
+    assert session_store.get_session(token) is not None
+
+    # 再 70s：距上次活跃 70s < idle 120s，持续活跃不应过期。
+    monkeypatch.setattr(session_store, "_now", lambda: base + 140)
+    assert session_store.get_session(token) is not None
+
+
+def test_invalid_session_seconds_fails_fast(monkeypatch):
+    """配置写错应 fail-fast，而不是静默退化成 1 秒。"""
+    monkeypatch.setenv("MARKET_SESSION_TTL_SECONDS", "not-a-number")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def _session_exchange_response(monkeypatch, *, scheme: str):
+    store = _memory_store(monkeypatch)
+    monkeypatch.setattr(
+        "plugins_market.routers.oauth_provider._assert_oauth_ready",
+        lambda provider: None,
+    )
+    provider = oauth_routes.resolve_oauth_provider("agentos")
+    store.set_ex(
+        oauth_routes.pending_key(provider, "pending-sec"),
+        '{"provider":"agentos","access_token":"third-party-token",'
+        '"token_type":"bearer","user":{"id":"u-1","name":"Alice","login":"alice"}}',
+        60,
+    )
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1/auth")
+    client = TestClient(app, base_url=f"{scheme}://testserver")
+    return client.post(
+        "/api/v1/auth/oauth/agentos/session", json={"session": "pending-sec"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "scheme", "expected_secure"),
+    [
+        ("auto", "http", False),
+        ("auto", "https", True),
+        ("true", "http", True),
+        ("false", "https", False),
+    ],
+)
+def test_session_cookie_secure_is_configurable(
+    monkeypatch, mode, scheme, expected_secure
+):
+    monkeypatch.setattr(settings, "session_cookie_secure", mode)
+    res = _session_exchange_response(monkeypatch, scheme=scheme)
+    assert res.status_code == 200
+    lines = res.headers.get_list("set-cookie")
+    prefix = f"{settings.session_cookie_name}=".lower()
+    session_line = next(line for line in lines if line.lower().startswith(prefix))
+    assert ("secure" in session_line.lower()) is expected_secure
+
+
+def test_provider_token_encrypted_with_auto_local_key_and_reused_after_restart(
+    monkeypatch, tmp_path
+):
+    """未配置主密钥时自动生成本地密钥：落密文，重启（清缓存）复用同一密钥。"""
+    monkeypatch.delenv("SERVER_AES_MASTER_KEY", raising=False)
+    key_path = tmp_path / "session_master_key"
+    monkeypatch.setattr(settings, "session_master_key_file", str(key_path))
+    session_crypto.reset_session_crypto_cache()
+    store = _memory_store(monkeypatch)
+
+    token, _ = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+        provider_token="secret-provider-token",
+    )
+    assert key_path.is_file()
+    raw = json.loads(store.get(session_store.session_key(token)))
+    assert raw["provider_token"] != "secret-provider-token"
+
+    # 模拟重启：清空进程内缓存后仍从同一密钥文件解密既有会话。
+    session_crypto.reset_session_crypto_cache()
+    assert (
+        session_store.get_session(token)["provider_token"] == "secret-provider-token"
+    )
+
+
+def test_key_file_unwritable_fails_closed(monkeypatch, tmp_path):
+    monkeypatch.delenv("SERVER_AES_MASTER_KEY", raising=False)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    monkeypatch.setattr(settings, "session_master_key_file", str(blocker / "key"))
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    with pytest.raises(SessionCryptoError):
+        session_store.create_session(
+            user_id="u-1", login="alice", name="Alice", provider="agentos",
+            provider_token="secret-provider-token",
+        )
+
+
+def test_create_session_rejects_plaintext_ciphertext(monkeypatch):
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(session_store, "encrypt_session_value", lambda value: value)
+    with pytest.raises(SessionCryptoError):
+        session_store.create_session(
+            user_id="u-1", login="alice", name="Alice", provider="agentos",
+            provider_token="secret-provider-token",
+        )
+
+
+def test_token_exchange_is_idempotent_for_same_provider_token(monkeypatch):
+    _memory_store(monkeypatch)
+
+    async def _fake_profile(prov, token):
+        assert token == "third-party-token"
+        return {"id": "u-9", "login": "bob", "name": "Bob"}
+
+    monkeypatch.setattr(oauth_routes, "fetch_oauth_user_profile", _fake_profile)
+    client = TestClient(_auth_router_app())
+    headers = {"Authorization": "Bearer third-party-token"}
+
+    first = client.post("/api/v1/auth/token", headers=headers)
+    second = client.post("/api/v1/auth/token", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.json()["data"]["token"] == second.json()["data"]["token"]
+
+
+def test_logout_revokes_provider_token_and_blocks_exchange(monkeypatch):
+    token, _ = _create(monkeypatch)
+    client = TestClient(_auth_router_app())
+    client.cookies.set(settings.session_cookie_name, token)
+
+    assert client.post("/api/v1/auth/logout").status_code == 200
+    assert session_store.is_provider_token_revoked("third-party-token")
+
+    res = client.post(
+        "/api/v1/auth/token", headers={"Authorization": "Bearer third-party-token"}
+    )
+    assert res.status_code == 401
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_PROVIDER_TOKEN_REVOKED"
+
+
+def test_logout_deletes_cookie_and_bearer_sessions_and_matches_cookie_flags(
+    monkeypatch,
+):
+    _memory_store(monkeypatch)
+    cookie_token, _ = session_store.create_session(
+        user_id="u-cookie", login="cookie", name="Cookie", provider="agentos"
+    )
+    bearer_token, _ = session_store.create_session(
+        user_id="u-bearer", login="bearer", name="Bearer", provider="agentos"
+    )
+    monkeypatch.setattr(settings, "session_cookie_secure", "true")
+    client = TestClient(_auth_router_app())
+    client.cookies.set(settings.session_cookie_name, cookie_token)
+
+    res = client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {bearer_token}"},
+    )
+    assert res.status_code == 200
+    assert session_store.get_session(cookie_token) is None
+    assert session_store.get_session(bearer_token) is None
+
+    prefix = f"{settings.session_cookie_name}=".lower()
+    lines = [
+        line for line in res.headers.get_list("set-cookie")
+        if line.lower().startswith(prefix)
+    ]
+    assert lines
+    for line in lines:
+        lowered = line.lower()
+        assert "secure" in lowered
+        assert "httponly" in lowered
+        assert "samesite=lax" in lowered
+
+
+def test_rejected_legacy_bearer_falls_back_to_valid_cookie(monkeypatch):
+    token, _ = _create(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", False)
+    client = TestClient(_auth_app())
+    client.cookies.set(settings.session_cookie_name, token)
+
+    res = client.get(
+        "/protected", headers={"Authorization": "Bearer raw-provider-token"}
+    )
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "u-1"
+
+
+def test_invalid_legacy_bearer_falls_back_to_valid_cookie(monkeypatch):
+    token, _ = _create(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)
+
+    import plugins_market.core.auth as auth_module
+
+    async def _reject(token, provider):
+        raise HTTPException(status_code=401, detail={"message": "invalid"})
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _reject)
+    client = TestClient(_auth_app())
+    client.cookies.set(settings.session_cookie_name, token)
+
+    res = client.get(
+        "/protected", headers={"Authorization": "Bearer raw-provider-token"}
+    )
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "u-1"
+
+
+def test_viewer_context_falls_back_to_valid_cookie_for_expired_bearer(monkeypatch):
+    """可选鉴权同样受益于 R4：过期/无效第三方 Bearer + 有效 Cookie 仍返回登录用户。"""
+    token, _ = _create(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)
+
+    import plugins_market.core.auth as auth_module
+
+    async def _expired(token, provider):
+        raise HTTPException(status_code=401, detail={"message": "expired"})
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _expired)
+
+    app = FastAPI()
+
+    @app.get("/viewer")
+    async def viewer(ctx=Depends(resolve_viewer_context)):
+        return {"user_id": ctx.user_id}
+
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+    res = client.get(
+        "/viewer", headers={"Authorization": "Bearer expired-provider-token"}
+    )
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "u-1"

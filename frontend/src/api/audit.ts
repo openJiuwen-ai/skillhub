@@ -2,7 +2,6 @@
 
 import { getApiClient } from './client'
 import { API_CONFIG, API_ENDPOINTS } from './config'
-import { getStoredOAuthProvider, getStoredOAuthToken } from '@/auth/gitcodeStorage'
 
 type ResponseEnvelope<T> = { code: number; message?: string; data?: T }
 
@@ -162,14 +161,10 @@ export async function exportAuditLogsCsv(
   if (query.source_channel) params.set('source_channel', query.source_channel)
 
   const headers: Record<string, string> = { Accept: 'text/csv' }
-  const token = getStoredOAuthToken()
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
-    headers['X-OAuth-Provider'] = getStoredOAuthProvider()
-  }
 
   const url = `${API_CONFIG.BASE_URL}${API_ENDPOINTS.AUDIT.EXPORT}?${params.toString()}`
-  const resp = await fetch(url, { method: 'GET', headers })
+  // 依赖同源 HttpOnly 会话 Cookie。
+  const resp = await fetch(url, { method: 'GET', headers, credentials: 'include' })
   if (!resp.ok) {
     let detail = ''
     try {

@@ -39,6 +39,7 @@ from plugins_market.core.auth import (
     get_oauth_user_id_and_login,
     normalize_oauth_provider_header,
     require_auth,
+    resolve_oauth_identity,
     resolve_viewer_context,
 )
 from plugins_market.core.context import (
@@ -582,46 +583,60 @@ def get_git_source_sync_route_deps(
     )
 
 
-def get_publish_auth(
+async def get_publish_auth(
+    request: Request,
     authorization: Optional[str] = Header(None, description="Authorization: Bearer <token>"),
     x_system_token: Optional[str] = Header(None, alias="X-System-Token"),
     x_oauth_provider: Optional[str] = Header(None, alias="X-OAuth-Provider"),
 ) -> Tuple[Optional[str], bool, Optional[str], str]:
     """
-    返回 (token, is_system_token, acting_user_id, oauth_provider)
-    - is_system_token=True：表示通过 X-System-Token（oauth_provider 占位为 gitcode，不使用）
-    - is_system_token=False：token 需结合 oauth_provider 调用厂商用户接口鉴权
+    返回 (provider_token, is_system_token, acting_user_id, oauth_provider)
+
+    - 浏览器：服务端会话 Cookie；写请求需带 X-CSRF-Token。
+    - CLI/API：``Authorization: Bearer skhub_sess_...``（或 legacy 第三方 Bearer，需显式开启）。
+    - ``X-System-Token``：系统管理员（provider_token 为 None）。
+
+    调用方（发布/删除等）会再用 provider_token 调厂商 userinfo 解析发布者名；
+    会话模式下该 token 来自服务端会话记录，不再由浏览器直接提供。
     """
     has_auth = bool(authorization and authorization.strip().lower().startswith("bearer "))
-    has_bearer_token = has_auth
     has_system = bool(x_system_token and x_system_token.strip())
-
-    auth_count = int(has_system) + int(has_bearer_token)
-    if auth_count != 1:
-        raise _auth_error(
-            status.HTTP_401_UNAUTHORIZED,
-            "Missing/invalid authorization: provide exactly one of Authorization: Bearer <token>, or X-System-Token",
-        )
+    has_cookie = bool(
+        (request.cookies.get(settings.session_cookie_name) or "").strip()
+    )
 
     if has_system:
+        if has_auth or has_cookie:
+            raise _auth_error(
+                status.HTTP_401_UNAUTHORIZED,
+                "Cannot use X-System-Token together with user credentials",
+            )
         system_admin_token = SecurityUtils.get_decrypt_secret("SYSTEM_ADMIN_TOKEN", default="") or ""
         if system_admin_token and x_system_token.strip() == system_admin_token:
             acting = settings.system_admin_user
             return (None, True, acting, "gitcode")
         raise _auth_error(status.HTTP_401_UNAUTHORIZED, "Invalid X-System-Token")
 
-    token = authorization[7:].strip()
-    if not token:
-        raise _auth_error(status.HTTP_401_UNAUTHORIZED, "Invalid or empty token")
-    try:
-        oauth_provider = normalize_oauth_provider_header(x_oauth_provider)
-    except HTTPException as e:
+    if not has_auth and not has_cookie:
         raise _auth_error(
-            status.HTTP_400_BAD_REQUEST,
-            str(e.detail) if isinstance(e.detail, str) else "Invalid X-OAuth-Provider",
-            error="invalid_oauth_provider",
-        ) from e
-    return (token, False, None, oauth_provider)
+            status.HTTP_401_UNAUTHORIZED,
+            "Missing/invalid authorization: provide a skillhub session cookie, "
+            "Authorization: Bearer <token>, or X-System-Token",
+        )
+
+    identity = await resolve_oauth_identity(request, authorization, x_oauth_provider)
+    if not identity.provider_token:
+        raise _auth_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "当前会话缺少第三方授权凭证，请重新登录",
+            error="auth_token_invalid",
+        )
+    return (
+        identity.provider_token,
+        False,
+        identity.user_id,
+        identity.provider or normalize_oauth_provider_header(x_oauth_provider),
+    )
 
 
 @plugin_router.post("", response_model=ResponseModel[PluginPublishResult])

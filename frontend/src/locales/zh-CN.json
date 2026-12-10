@@ -891,7 +891,9 @@
     "notificationsTitle": "通知",
     "notificationsEmpty": "暂无通知",
     "notificationsAria": "打开通知",
-    "notificationsUnreadBadge": "未读通知"
+    "notificationsUnreadBadge": "未读通知",
+    "serverLogoutFailed": "服务端登出失败，当前仍保持登录；请检查网络后重试",
+    "retryLogout": "重试退出"
   },
   "groups": {
     "breadcrumb": "组群管理",

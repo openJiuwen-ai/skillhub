@@ -11,25 +11,26 @@ import {
   type ReactNode,
 } from 'react'
 import axios from 'axios'
+import { Alert, Button, Snackbar } from '@mui/material'
+import { useTranslation } from 'react-i18next'
+import { logoutWithRetry } from './logoutFlow'
 import {
   clearOAuthSession,
   getStoredOAuthProvider,
-  getStoredOAuthToken,
   getStoredOAuthUser,
   setOAuthSession,
   type OAuthProvider,
   type OAuthUser,
 } from './gitcodeStorage'
-import { fetchOAuthMe } from '@/api/auth'
+import { fetchOAuthMe, logoutOAuthSession } from '@/api/auth'
 
 type GitCodeAuthState = {
-  token: string | null
   user: OAuthUser | null
   provider: OAuthProvider
   isAuthenticated: boolean
   /** Skill 上架审核管理员（配置文件用户名，与 /auth/me 一致） */
   isMarketModerationAdmin: boolean
-  login: (token: string, user: OAuthUser, provider: OAuthProvider) => void
+  login: (user: OAuthUser, provider: OAuthProvider) => void
   logout: () => void
 }
 
@@ -37,17 +38,18 @@ const GitCodeAuthContext = createContext<GitCodeAuthState | null>(null)
 
 export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
   /**
-   * 首帧即读 sessionStorage，避免刷新 /profile 等页时先渲染「未登录」、误跳 /login，
-   * 再在登录页被当成已登录却未写入 postLoginRedirect 而落到默认「/」市场首页。
+   * 首帧即读本地展示态，避免刷新 /profile 等页时先渲染「未登录」、误跳 /login。
+   * 真正的登录凭证由后端 HttpOnly 会话 Cookie 持有，启动后通过 /auth/me 校验。
    */
-  const [token, setToken] = useState<string | null>(() => getStoredOAuthToken())
+  const { t } = useTranslation()
   const [user, setUser] = useState<OAuthUser | null>(() => getStoredOAuthUser())
   const [provider, setProvider] = useState<OAuthProvider>(() => getStoredOAuthProvider())
+  /** 服务端登出失败时保留登录态并提示，可点「重试退出」。 */
+  const [logoutError, setLogoutError] = useState(false)
+  const logoutInFlightRef = useRef(false)
 
   /**
    * 避免 React.StrictMode（dev）双挂载导致 /auth/me 请求两次。
-   * useRef 在 StrictMode 的 mount → 模拟 unmount → 再 mount 过程中保留值，
-   * 第二次 effect 执行时通过 guard 直接跳过；不做 abort，让请求自然完成。
    */
   const didRefreshRef = useRef(false)
 
@@ -55,58 +57,86 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
     if (didRefreshRef.current) return
     didRefreshRef.current = true
 
-    const t = getStoredOAuthToken()
-    const u = getStoredOAuthUser()
     const p = getStoredOAuthProvider()
-    setToken(t)
-    setUser(u)
     setProvider(p)
-    if (!t) return
 
-    fetchOAuthMe(t, p)
+    fetchOAuthMe()
       .then(profile => {
+        const nextProvider = (profile.provider as OAuthProvider | undefined) || p
         setUser(profile)
-        setOAuthSession(t, profile, p)
+        setProvider(nextProvider)
+        setOAuthSession(profile, nextProvider)
       })
       .catch(err => {
         if (axios.isCancel(err)) return
         const name = (err && (err.name as string)) || ''
         if (name === 'CanceledError' || name === 'AbortError') return
         clearOAuthSession()
-        setToken(null)
         setUser(null)
         setProvider('gitcode')
       })
   }, [])
 
-  const login = useCallback((t: string, u: OAuthUser, p: OAuthProvider) => {
-    setOAuthSession(t, u, p)
-    setToken(t)
+  const login = useCallback((u: OAuthUser, p: OAuthProvider) => {
+    setOAuthSession(u, p)
     setUser(u)
     setProvider(p)
   }, [])
 
   const logout = useCallback(() => {
-    clearOAuthSession()
-    setToken(null)
-    setUser(null)
-    setProvider('gitcode')
+    // 先通知服务端删除会话（失败自动重试一次）；只有成功才清理本地登录态。
+    // 失败时保持登录态（服务端会话仍在），并提示用户重试退出。
+    if (logoutInFlightRef.current) return
+    logoutInFlightRef.current = true
+    void (async () => {
+      const result = await logoutWithRetry(logoutOAuthSession, { retries: 1 })
+      logoutInFlightRef.current = false
+      if (!result.ok) {
+        console.error('server logout failed after retry', result.error)
+        setLogoutError(true)
+        return
+      }
+      clearOAuthSession()
+      setUser(null)
+      setProvider('gitcode')
+      setLogoutError(false)
+    })()
   }, [])
 
   const value = useMemo(
     () => ({
-      token,
       user,
       provider,
-      isAuthenticated: Boolean(token),
+      isAuthenticated: Boolean(user),
       isMarketModerationAdmin: Boolean(user?.is_market_moderation_admin),
       login,
       logout,
     }),
-    [token, user, provider, login, logout],
+    [user, provider, login, logout],
   )
 
-  return <GitCodeAuthContext.Provider value={value}>{children}</GitCodeAuthContext.Provider>
+  return (
+    <>
+      <GitCodeAuthContext.Provider value={value}>{children}</GitCodeAuthContext.Provider>
+      <Snackbar
+        open={logoutError}
+        onClose={() => setLogoutError(false)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          severity="warning"
+          onClose={() => setLogoutError(false)}
+          action={
+            <Button color="inherit" size="small" onClick={logout}>
+              {t('appHeader.retryLogout')}
+            </Button>
+          }
+        >
+          {t('appHeader.serverLogoutFailed')}
+        </Alert>
+      </Snackbar>
+    </>
+  )
 }
 
 export function useGitCodeAuth(): GitCodeAuthState {
