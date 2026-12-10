@@ -168,9 +168,10 @@ export default function MyPluginDetailPage() {
       failed_count?: number | null
       attention_count?: number | null
       dimension_count?: number | null
+      review_mode?: string | null
     }
     return {
-      status: String(summary.status || ''),
+      status: String(summary.status || detail?.review_status || ''),
       overall: summary.overall ? String(summary.overall) : '',
       risk: summary.risk ? String(summary.risk) : '',
       conclusion: String(summary.conclusion || ''),
@@ -178,13 +179,15 @@ export default function MyPluginDetailPage() {
       failedCount: typeof summary.failed_count === 'number' ? summary.failed_count : 0,
       attentionCount: typeof summary.attention_count === 'number' ? summary.attention_count : 0,
       dimensionCount: typeof summary.dimension_count === 'number' ? summary.dimension_count : 0,
+      mode: String(summary.review_mode || detail?.review_mode || ''),
       sections: Array.isArray(detail?.review_sections) ? detail.review_sections : [],
     }
   }, [detail])
 
   const hasTerminalReview = useMemo(
-    () => isTerminalReviewStatus(reviewSummary.status) && reviewSummary.sections.length > 0,
-    [reviewSummary.sections.length, reviewSummary.status],
+    () => isTerminalReviewStatus(reviewSummary.status)
+      && (reviewSummary.sections.length > 0 || (reviewSummary.mode === 'scanner' || reviewSummary.mode === 'scanner_only')),
+    [reviewSummary.mode, reviewSummary.sections.length, reviewSummary.status],
   )
 
   /**
@@ -287,7 +290,7 @@ export default function MyPluginDetailPage() {
 
   const versionsNewestFirst = useMemo(() => [...allVersions].reverse(), [allVersions])
   const reviewSummaryPanel =
-    isSkillLikePluginType(detail?.plugin_type) && hasTerminalReview ? (
+    hasTerminalReview ? (
       <div className="mb-4 rounded-xl border border-slate-200/90 bg-slate-50/90 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>

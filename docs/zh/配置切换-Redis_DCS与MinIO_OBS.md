@@ -12,6 +12,7 @@ DCS（Redis 版）协议与 Redis 相同，改连接参数即可。
 | `REDIS_HOST` / `MARKET_REDIS_HOST` | `127.0.0.1` | DCS 内网地址 |
 | `REDIS_PORT` | `6379` | 控制台端口（常为 6379） |
 | `REDIS_USERNAME` / `MARKET_REDIS_USERNAME` | 可空（不传，即 default） | ACL 用户名；禁止 default 时必填 |
+| `REDIS_KEY_PREFIX` / `MARKET_REDIS_KEY_PREFIX` | 默认空前缀 | 应用命名空间，如 `skillhub:prod` |
 | `MARKET_REDIS_PASSWORD` | 可空 | DCS 密码 |
 | `MARKET_REDIS_SSL` / `REDIS_SSL` | 一般不设（false） | **可不设**：`CACHE_BACKEND=dcs` 时默认 **true** |
 
@@ -30,13 +31,22 @@ MARKET_REDIS_PASSWORD=********
 
 ### 多应用共享 Redis：应用命名空间
 
-在 marketplace 根目录 `.env` 或部署环境变量中设置：
+K8s ConfigMap 和 `.env.example` 使用 `REDIS_KEY_PREFIX`，与各自的 `REDIS_HOST`、`REDIS_USERNAME` 命名一致。在 marketplace 的 `.env` 或对应部署环境变量中设置：
 
 ```env
 REDIS_KEY_PREFIX=skillhub:prod
 ```
 
-未配置、空值或仅有空白时保持原有键名。非空值去掉首尾空白后，若末尾没有英文冒号则自动补齐；
+OpenShift ConfigMap 使用 `MARKET_REDIS_KEY_PREFIX`，与同一模板的 `MARKET_REDIS_HOST`、`MARKET_REDIS_USERNAME` 命名一致；取消注释并填写实际值：
+
+```yaml
+data:
+  MARKET_REDIS_KEY_PREFIX: "skillhub:prod"
+```
+
+两种名称对应同一个应用命名空间。每个进程建议只配置一种名称，或让两者的值保持一致。后端 `Settings` 与 `redis_username` 一样，优先读取 `MARKET_` 名称，存在时包括空值；否则读取无前缀名称。独立推荐模块与其现有 `REDIS_USERNAME` 一样使用 `_env("REDIS_KEY_PREFIX", "MARKET_REDIS_KEY_PREFIX", default="")`，依次选取第一个非空值（跳过空字符串或纯空白）。由 marketplace 启动推荐模块时，会把后端解析并规范化的值同步到两个名称，包括空值，确保推荐链路与后端使用同一命名空间。
+
+按上述规则选出的有效前缀为空时保持原有键名。非空值去掉首尾空白后，若末尾没有英文冒号则自动补齐；
 例如 `skillhub:prod` 和 `skillhub:prod:` 均生效为 `skillhub:prod:`。已经以冒号结尾时不再添加。
 
 该前缀覆盖 marketplace 的缓存、OAuth、下载去重、标星记录、Playground 状态及锁、
@@ -51,9 +61,9 @@ REDIS_KEY_PREFIX=skillhub:prod
 原有 `REDIS_USER_SEQ_KEY_PREFIX` 仍是推荐业务前缀：上述配置配合其默认值 `skill_rec:user`，
 用户下载序列最终为 `skillhub:prod:skill_rec:user:<uid>:download`。
 
-所有 marketplace 副本及独立推荐同步、建库任务必须使用同一个 `REDIS_KEY_PREFIX`；
-独立 CLI 任务需显式注入该环境变量，不能假定自动加载 `.env`。K8s 使用 marketplace ConfigMap，
-Docker Compose 通过现有 `env_file` 注入；更新后重启服务和相关任务。
+所有 marketplace 副本及独立推荐同步、建库任务必须使用相同的有效前缀值，不因变量名称不同而改变命名空间。
+独立 CLI 任务需显式注入 `REDIS_KEY_PREFIX` 或 `MARKET_REDIS_KEY_PREFIX`，不能假定自动加载 `.env`。
+K8s 使用 marketplace ConfigMap，OpenShift 使用带 `MARKET_` 名称的 ConfigMap，Docker Compose 通过现有 `env_file` 注入；更新后重启服务和相关任务。
 
 启用或修改前缀不会迁移或回读旧命名空间。缓存可以回源重建，推荐快照需要重新同步；
 现有 OAuth、在线试用会话及长期标星展示状态需要安排切换或迁移。不得清空共享 Redis 数据库。

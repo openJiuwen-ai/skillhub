@@ -1,9 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
 import { Calendar, ChevronLeft, Download, Search, X } from 'lucide-react'
 
 import { RangeDayPicker } from './RangeDayPicker'
+import { auditLabel } from './labels'
 
 export type DateRangePreset = 'today' | '7d' | '30d' | 'custom'
 
@@ -16,52 +18,52 @@ export interface DateRange {
 /** 市场资产类型筛选值：可能映射到后端 asset_plugin_type 或 resource_type */
 export type SkillTypeFilterValue =
   | { kind: 'all' }
-  | { kind: 'asset_plugin_type'; value: string; label: string }
-  | { kind: 'resource_type'; value: string; label: string }
+  | { kind: 'asset_plugin_type'; value: string }
+  | { kind: 'resource_type'; value: string }
 
-export const SKILL_TYPE_OPTIONS: SkillTypeFilterValue[] = [
+export const SKILL_TYPE_OPTIONS: (SkillTypeFilterValue & { labelKey?: string })[] = [
   { kind: 'all' },
-  { kind: 'asset_plugin_type', value: 'skill', label: 'Skill' },
-  { kind: 'asset_plugin_type', value: 'swarmskill', label: 'SwarmSkill' },
-  { kind: 'resource_type', value: 'plugin', label: '普通插件' },
-  { kind: 'resource_type', value: 'agent-plugin', label: '插件' },
-  { kind: 'resource_type', value: 'agent-mcp', label: '连接器' },
-  { kind: 'resource_type', value: 'agent-template', label: '专家' },
-  { kind: 'resource_type', value: 'agent-group', label: '专家团' },
-  { kind: 'resource_type', value: 'system-plugin', label: '系统插件' },
-  { kind: 'resource_type', value: 'git_source', label: 'Git 源' },
-  { kind: 'resource_type', value: 'skill_bundle', label: '批量包' },
+  { kind: 'asset_plugin_type', value: 'skill', labelKey: 'assetTypes.skill' },
+  { kind: 'asset_plugin_type', value: 'swarmskill', labelKey: 'assetTypes.swarmskill' },
+  { kind: 'resource_type', value: 'plugin', labelKey: 'objectTypes.plugin' },
+  { kind: 'resource_type', value: 'agent-plugin', labelKey: 'objectTypes.agent-plugin' },
+  { kind: 'resource_type', value: 'agent-mcp', labelKey: 'objectTypes.agent-mcp' },
+  { kind: 'resource_type', value: 'agent-template', labelKey: 'objectTypes.agent-template' },
+  { kind: 'resource_type', value: 'agent-group', labelKey: 'objectTypes.agent-group' },
+  { kind: 'resource_type', value: 'system-plugin', labelKey: 'objectTypes.system-plugin' },
+  { kind: 'resource_type', value: 'git_source', labelKey: 'objectTypes.git_source' },
+  { kind: 'resource_type', value: 'skill_bundle', labelKey: 'filters.bundle' },
 ]
 
 export const ACTION_OPTIONS = [
-  { value: '', label: '全部' },
-  { value: 'APPROVE', label: '审核通过' },
-  { value: 'REJECT', label: '驳回' },
-  { value: 'PUBLISH', label: '发布' },
-  { value: 'DELETE', label: '删除' },
-  { value: 'GIT_SYNC', label: 'Git 同步' },
-  { value: 'GIT_SOURCE_DELETE', label: '删除 Git 源' },
-  { value: 'IMPORT', label: '批量导入' },
-  { value: 'AUTO_REVIEW_PASS', label: '审查通过' },
-  { value: 'AUTO_REVIEW_FAIL', label: '审查未通过' },
-  { value: 'AUTO_REVIEW_SYS_FAIL', label: '审查异常' },
-  { value: 'PENDING_MOD_SET', label: '转入待审' },
-  { value: 'EXPORT', label: '导出' },
+  { value: '' },
+  { value: 'APPROVE' },
+  { value: 'REJECT' },
+  { value: 'PUBLISH' },
+  { value: 'DELETE' },
+  { value: 'GIT_SYNC' },
+  { value: 'GIT_SOURCE_DELETE' },
+  { value: 'IMPORT' },
+  { value: 'AUTO_REVIEW_PASS' },
+  { value: 'AUTO_REVIEW_FAIL' },
+  { value: 'AUTO_REVIEW_SYS_FAIL' },
+  { value: 'PENDING_MOD_SET' },
+  { value: 'EXPORT' },
 ] as const
 
 export const RESULT_OPTIONS = [
-  { value: '', label: '全部' },
-  { value: 'SUCCESS', label: '成功' },
-  { value: 'FAILED', label: '失败' },
-  { value: 'PARTIAL_FAILED', label: '部分失败' },
+  { value: '' },
+  { value: 'SUCCESS' },
+  { value: 'FAILED' },
+  { value: 'PARTIAL_FAILED' },
 ] as const
 
 export const SOURCE_OPTIONS = [
-  { value: '', label: '全部' },
-  { value: 'web', label: 'Web' },
-  { value: 'cli', label: 'Cli' },
-  { value: 'api', label: 'Api' },
-  { value: 'background', label: '后台' },
+  { value: '' },
+  { value: 'web' },
+  { value: 'cli' },
+  { value: 'api' },
+  { value: 'background' },
 ] as const
 
 const MS_PER_DAY = 86_400_000
@@ -129,14 +131,6 @@ interface AuditSearchBarProps {
 
 type FilterDimension = 'skill_type' | 'action' | 'result' | 'source'
 
-const DIMENSION_LABELS: Record<FilterDimension, string> = {
-  skill_type: 'Skill 类型',
-  action: '操作类型',
-  result: '状态',
-  source: '来源',
-}
-
-
 /** 已选条件的小标签，展示在搜索框上方；× 可清除。 */
 function ActiveFilterPill({
   label,
@@ -147,6 +141,7 @@ function ActiveFilterPill({
   value: string
   onClear: () => void
 }) {
+  const { t } = useTranslation()
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2.5 py-1 text-xs font-medium text-[#0950DE]">
       <span>
@@ -155,7 +150,7 @@ function ActiveFilterPill({
       <button
         type="button"
         onClick={onClear}
-        aria-label={`清除 ${label} 筛选`}
+        aria-label={t('audit.filters.clear', { label })}
         className="rounded-full p-0.5 hover:bg-[#DBEAFE]"
       >
         <X className="h-3 w-3" />
@@ -181,6 +176,15 @@ export function AuditSearchBar({
   sourceFilter,
   onSourceFilterChange,
 }: AuditSearchBarProps) {
+  const { t } = useTranslation()
+  const dimensionLabel = (dim: FilterDimension) => t(`audit.filters.${dim}`)
+  const skillTypeLabel = (filter: SkillTypeFilterValue): string => {
+    if (filter.kind === 'all') return t('audit.all')
+    const option = SKILL_TYPE_OPTIONS.find(
+      o => o.kind !== 'all' && o.kind === filter.kind && o.value === filter.value,
+    )
+    return option?.labelKey ? t(`audit.${option.labelKey}`) : filter.value
+  }
   const [localKw, setLocalKw] = useState(keyword)
   const [panelOpen, setPanelOpen] = useState(false)
   // null = 选维度阶段；非 null = 已选某维度，正在选值
@@ -243,7 +247,7 @@ export function AuditSearchBar({
     setPickingDimension(null)
   }
 
-  const handleApplyValue = (dim: FilterDimension, value: string, valueLabel: string) => {
+  const handleApplyValue = (dim: FilterDimension, value: string) => {
     if (dim === 'skill_type') {
       // value 形如 "asset_plugin_type:skill" 或 "resource_type:plugin"，空串 = 全部
       if (!value) {
@@ -253,7 +257,7 @@ export function AuditSearchBar({
           'asset_plugin_type' | 'resource_type',
           string,
         ]
-        onSkillTypeFilterChange({ kind, value: raw, label: valueLabel })
+        onSkillTypeFilterChange({ kind, value: raw })
       }
     } else if (dim === 'action') onActionFilterChange(value)
     else if (dim === 'result') onResultFilterChange(value)
@@ -267,32 +271,32 @@ export function AuditSearchBar({
   if (skillTypeFilter.kind !== 'all') {
     activePills.push({
       key: 'skill_type',
-      label: 'Skill 类型',
-      value: skillTypeFilter.label,
+      label: dimensionLabel('skill_type'),
+      value: skillTypeLabel(skillTypeFilter),
       onClear: () => onSkillTypeFilterChange({ kind: 'all' }),
     })
   }
   if (actionFilter) {
     activePills.push({
       key: 'action',
-      label: '操作类型',
-      value: ACTION_OPTIONS.find(o => o.value === actionFilter)?.label || actionFilter,
+      label: dimensionLabel('action'),
+      value: auditLabel(t, 'actions', actionFilter),
       onClear: () => onActionFilterChange(''),
     })
   }
   if (resultFilter) {
     activePills.push({
       key: 'result',
-      label: '状态',
-      value: RESULT_OPTIONS.find(o => o.value === resultFilter)?.label || resultFilter,
+      label: dimensionLabel('result'),
+      value: auditLabel(t, 'results', resultFilter),
       onClear: () => onResultFilterChange(''),
     })
   }
   if (sourceFilter) {
     activePills.push({
       key: 'source',
-      label: '来源',
-      value: SOURCE_OPTIONS.find(o => o.value === sourceFilter)?.label || sourceFilter,
+      label: dimensionLabel('source'),
+      value: auditLabel(t, 'sources', sourceFilter),
       onClear: () => onSourceFilterChange(''),
     })
   }
@@ -302,18 +306,18 @@ export function AuditSearchBar({
   if (pickingDimension === 'skill_type') {
     valueOptions = SKILL_TYPE_OPTIONS.map(opt =>
       opt.kind === 'all'
-        ? { value: '', label: '全部' }
-        : { value: `${opt.kind}:${opt.value}`, label: opt.label },
+        ? { value: '', label: t('audit.all') }
+        : { value: `${opt.kind}:${opt.value}`, label: skillTypeLabel(opt) },
     )
   } else if (pickingDimension === 'action') {
-    valueOptions = ACTION_OPTIONS.map(o => ({ value: o.value, label: o.label }))
+    valueOptions = ACTION_OPTIONS.map(o => ({ value: o.value, label: o.value ? auditLabel(t, 'actions', o.value) : t('audit.all') }))
   } else if (pickingDimension === 'result') {
-    valueOptions = RESULT_OPTIONS.map(o => ({ value: o.value, label: o.label }))
+    valueOptions = RESULT_OPTIONS.map(o => ({ value: o.value, label: o.value ? auditLabel(t, 'results', o.value) : t('audit.all') }))
   } else if (pickingDimension === 'source') {
-    valueOptions = SOURCE_OPTIONS.map(o => ({ value: o.value, label: o.label }))
+    valueOptions = SOURCE_OPTIONS.map(o => ({ value: o.value, label: o.value ? auditLabel(t, 'sources', o.value) : t('audit.all') }))
   }
 
-  const inputPrefixText = pickingDimension ? `${DIMENSION_LABELS[pickingDimension]}:` : ''
+  const inputPrefixText = pickingDimension ? `${dimensionLabel(pickingDimension)}:` : ''
 
   return (
     <div className="flex flex-col gap-3">
@@ -350,7 +354,7 @@ export function AuditSearchBar({
                     setPickingDimension(null)
                   }}
                   className="rounded p-0.5 text-[#6B7280] hover:bg-slate-100"
-                  aria-label="返回选择筛选维度"
+                  aria-label={t('audit.filters.backToDimensions')}
                 >
                   <ChevronLeft className="h-3 w-3" />
                 </button>
@@ -367,8 +371,8 @@ export function AuditSearchBar({
               onFocus={openPanel}
               placeholder={
                 pickingDimension
-                  ? '在下方选择值'
-                  : '添加筛选条件：搜索用户名、Skill 名称、资源 ID 或 IP'
+                  ? t('audit.filters.selectValue')
+                  : t('audit.filters.search')
               }
               readOnly={Boolean(pickingDimension)}
               className="h-full flex-1 bg-transparent text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none"
@@ -381,7 +385,7 @@ export function AuditSearchBar({
               {pickingDimension == null ? (
                 <>
                   <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                    选择筛选维度
+                    {t('audit.filters.selectDimension')}
                   </div>
                   {(['skill_type', 'action', 'result', 'source'] as FilterDimension[]).map(d => (
                     <button
@@ -390,7 +394,7 @@ export function AuditSearchBar({
                       onClick={() => setPickingDimension(d)}
                       className="block w-full px-3 py-2 text-left text-sm text-[#111827] hover:bg-[#F9FAFB]"
                     >
-                      {DIMENSION_LABELS[d]}
+                      {dimensionLabel(d)}
                     </button>
                   ))}
                 </>
@@ -403,17 +407,17 @@ export function AuditSearchBar({
                       className="inline-flex items-center gap-0.5 text-[11px] text-[#6B7280] hover:text-[#0950DE]"
                     >
                       <ChevronLeft className="h-3 w-3" />
-                      返回
+                      {t('audit.filters.back')}
                     </button>
-                    <span className="ml-2">{DIMENSION_LABELS[pickingDimension]} 值</span>
+                    <span className="ml-2">{t('audit.filters.values', { dimension: dimensionLabel(pickingDimension) })}</span>
                   </div>
                   <div className="max-h-72 overflow-y-auto">
                     {valueOptions.map(opt => (
                       <button
-                        key={`${opt.value}-${opt.label}`}
+                        key={opt.value}
                         type="button"
                         onClick={() =>
-                          handleApplyValue(pickingDimension, opt.value, opt.label)
+                          handleApplyValue(pickingDimension, opt.value)
                         }
                         className="block w-full px-3 py-2 text-left text-sm text-[#111827] hover:bg-[#F9FAFB]"
                       >
@@ -432,7 +436,7 @@ export function AuditSearchBar({
           <button
             ref={dateAnchorRef}
             type="button"
-            aria-label="选择日期范围"
+            aria-label={t('audit.dates.selectRange')}
             onClick={() => setRangePickerOpen(true)}
             className="flex h-10 items-center gap-2 rounded-lg border border-[#E5E7EB] bg-white px-3 text-sm text-[#111827] hover:border-[#9CA3AF] focus:border-[#4F46E5] focus:outline-none focus:ring-2 focus:ring-[#E0E7FF]"
           >
@@ -456,7 +460,7 @@ export function AuditSearchBar({
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#D1D5DB] bg-white px-4 text-sm font-medium text-[#374151] hover:border-[#9CA3AF] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Download className="h-4 w-4" aria-hidden />
-            {exporting ? '导出中…' : '导出 CSV'}
+            {exporting ? t('audit.exporting') : t('audit.export')}
           </button>
         </div>
       </div>

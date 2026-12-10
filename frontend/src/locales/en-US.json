@@ -1,4 +1,148 @@
 {
+  "audit": {
+    "assetTypes": {"skill": "Skill", "swarmskill": "SwarmSkill"},
+    "title": "Audit log",
+    "subtitle": "View audit records of all platform changes",
+    "loading": "Loading…",
+    "refreshing": "Refreshing…",
+    "empty": "No audit records match the current filters",
+    "all": "All",
+    "allVersions": "All versions",
+    "viewDetails": "View details",
+    "stats": {
+      "total": "Operations",
+      "failed": "Failed",
+      "slow": "Slow operations"
+    },
+    "columns": {
+      "object": "Object",
+      "objectType": "Object type",
+      "version": "Version",
+      "action": "Action type",
+      "result": "Status",
+      "user": "Username",
+      "source": "Source",
+      "duration": "Duration",
+      "time": "Operation time",
+      "operations": "Actions"
+    },
+    "actions": {
+      "APPROVE": "Approve",
+      "REJECT": "Reject",
+      "PUBLISH": "Publish",
+      "DELETE": "Delete",
+      "GIT_SYNC": "Git sync",
+      "GIT_SOURCE_DELETE": "Delete Git source",
+      "IMPORT": "Bulk import",
+      "AUTO_REVIEW_PASS": "Automated review passed",
+      "AUTO_REVIEW_FAIL": "Automated review failed",
+      "AUTO_REVIEW_SYS_FAIL": "Automated review error",
+      "PENDING_MOD_SET": "Move to pending review",
+      "EXPORT": "Export",
+      "DOWNLOAD": "Download",
+      "MODERATE": "Moderate"
+    },
+    "results": {
+      "SUCCESS": "Success",
+      "FAILED": "Failed",
+      "PARTIAL_FAILED": "Partially failed"
+    },
+    "sources": {
+      "web": "Web",
+      "cli": "CLI",
+      "api": "API",
+      "background": "Background"
+    },
+    "eventTypes": {
+      "SKILL_MODERATION": "Skill moderation",
+      "SKILL_MANAGE": "Skill management",
+      "PLUGIN_MANAGE": "Plugin management",
+      "SKILL_REVIEW": "Automated review",
+      "SKILL_USE": "Skill usage",
+      "AUDIT": "Audit operations",
+      "UNKNOWN": "Unknown"
+    },
+    "objectTypes": {
+      "skill": "skill",
+      "swarmskill": "swarmskill",
+      "plugin": "Regular plugin",
+      "agent-plugin": "Plugin",
+      "agent-template": "Expert",
+      "agent-group": "Expert team",
+      "agent-mcp": "Connector",
+      "system-plugin": "System plugin",
+      "app": "Application",
+      "audit_log": "Log",
+      "git_source": "Git source",
+      "skill_bundle": "Skill bundle",
+      "unknown": "Unknown"
+    },
+    "objects": {
+      "unknown": "Unknown",
+      "gitSource": "Git source {{id}}",
+      "importFile": "Import bundle {{filename}}",
+      "bundleImport": "Skill bundle import",
+      "file": "File {{filename}}",
+      "rejectedSkill": "The request was rejected before a specific Skill was identified",
+      "missing": "No object information",
+      "rejectedObject": "The request was rejected before the target object was identified"
+    },
+    "filters": {
+      "skill_type": "Skill type",
+      "action": "Action type",
+      "result": "Status",
+      "source": "Source",
+      "clear": "Clear {{label}} filter",
+      "clearAll": "Clear all filters",
+      "back": "Back",
+      "backToDimensions": "Back to filter categories",
+      "selectValue": "Select a value below",
+      "search": "Add filters: search username, Skill name, resource ID or IP",
+      "selectDimension": "Select a filter category",
+      "values": "{{dimension}} values",
+      "bundle": "Bulk bundle"
+    },
+    "dates": {
+      "selectRange": "Select date range",
+      "selectStart": "Select a start date",
+      "selectEnd": "Start: {{date}}. Select an end date",
+      "current": "Current: {{from}} ~ {{to}}",
+      "today": "Today",
+      "last7Days": "Last 7 days",
+      "last30Days": "Last 30 days",
+      "clear": "Clear"
+    },
+    "export": "Export CSV",
+    "exporting": "Exporting…",
+    "detail": {
+      "title": "Audit record details",
+      "breadcrumb": "Breadcrumb",
+      "noSummary": "(No operation summary)",
+      "name": "Name",
+      "type": "Type",
+      "resourceId": "Resource ID",
+      "actor": "Actor",
+      "userId": "User ID",
+      "ip": "IP address",
+      "technical": "Technical information",
+      "eventId": "Event ID",
+      "requestId": "Request ID",
+      "time": "Time",
+      "extra": "Extra information",
+      "copy": "Copy",
+      "copyFailed": "Copy failed",
+      "copied": "Copied"
+    },
+    "errors": {
+      "range": "The date range must not exceed 90 days",
+      "load": "Failed to load",
+      "export": "Export failed",
+      "listCode": "Failed to load audit logs (code {{status}})",
+      "detailCode": "Failed to load audit record details (code {{status}})",
+      "statsCode": "Failed to load audit statistics (code {{status}})",
+      "exportHttp": "Export failed (HTTP {{status}})"
+    }
+  },
   "common": {
     "lang": {
       "zh": "中文",
@@ -312,6 +456,7 @@
     "reviewEvidence": "Evidence",
     "reviewNoEvidence": "No matched evidence for this check.",
     "reviewNoStructuredEvidence": "No structured review result is available to display.",
+    "reviewScannerPassedNoFindings": "Scan passed with no findings.",
     "reviewChooseCheck": "Choose a check from the left to inspect details.",
     "reviewOnlySemanticHint": "This issue comes from AI semantic findings and has no exact source snippet.",
     "reviewNoSourceSnippet": "No source snippet is available for this finding.",

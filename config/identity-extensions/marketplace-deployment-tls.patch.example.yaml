@@ -5,7 +5,7 @@
 # Use the backend's actual Deployment and container names.
 # This example uses backend; the repository Kubernetes template uses marketplace.
 # For an already trusted public CA, omit identity-ca-bundle from BOTH lists and
-# do not set a custom SSL_CERT_FILE. Keep the identity-extensions mount.
+# do not set a custom SSL_CERT_FILE. Identity YAML is injected through envFrom.
 # This patch deliberately does not change switches, replicas or history retention.
 apiVersion: apps/v1
 kind: Deployment
@@ -15,10 +15,6 @@ spec:
   template:
     spec:
       volumes:
-        - name: identity-extensions
-          configMap:
-            name: skillhub-identity-extensions
-            defaultMode: 420
         - name: identity-ca-bundle
           configMap:
             name: skillhub-ca-bundle
@@ -29,10 +25,6 @@ spec:
       containers:
         - name: backend
           volumeMounts:
-            - name: identity-extensions
-              mountPath: /app/config/identity-extensions.yaml
-              subPath: identity-extensions.yaml
-              readOnly: true
             - name: identity-ca-bundle
               mountPath: /app/certs/ca-bundle.pem
               subPath: ca-bundle.pem

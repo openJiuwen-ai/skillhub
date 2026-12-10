@@ -640,7 +640,7 @@ export default function MyProfilePage() {
                   }
                 >
                   <ScrollText className="h-[14px] w-[14px] text-[#191919]" aria-hidden />
-                  <span>审计日志</span>
+                  <span>{t('audit.title')}</span>
                 </Link>
               </>
             ) : null}
@@ -688,7 +688,7 @@ export default function MyProfilePage() {
                               : isPendingTab
                                 ? t('profile.pendingReviewTitle')
                                 : isAuditLogTab
-                                  ? '审计日志'
+                                  ? t('audit.title')
                                   : t('profile.auditHistoryTitle')}
                     </h2>
                     <p className="mt-1 text-xs text-[#6B7280]">
@@ -707,7 +707,7 @@ export default function MyProfilePage() {
                               : isPendingTab
                                 ? t('profile.pendingReviewSubtitle')
                                 : isAuditLogTab
-                                  ? '查看平台所有变更操作的审计记录'
+                                  ? t('audit.subtitle')
                                   : t('profile.auditHistorySubtitle')}
                     </p>
                   </div>

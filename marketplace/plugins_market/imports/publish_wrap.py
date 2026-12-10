@@ -16,7 +16,10 @@ from typing import Any
 import yaml
 
 from plugins_market.core.errors import PublishError
-from plugins_market.imports.bundle_safe_extract import skill_import_extract_zip_to_dir
+from plugins_market.imports.bundle_safe_extract import (
+    normalize_zip_entry_name,
+    skill_import_extract_zip_to_dir,
+)
 from plugins_market.imports.skill_entries import detect_import_entry_type, entry_to_publish_zip
 from plugins_market.imports.yaml_util import load_json_object_file
 from plugins_market.validation._pipeline import _find_plugin_yaml_path
@@ -186,23 +189,32 @@ def _wrapped_overrides_differ(
     return False
 
 
-def _mkdir_parents_replace_file_placeholders(path: Path, *, root: Path) -> None:
-    """Create ``path`` as a directory, replacing leftover zip dir-placeholder files.
+def _invalid_wrapped_path() -> PublishError:
+    return PublishError(
+        code=400,
+        error="invalid_plugin_structure",
+        message="资产包路径非法",
+    )
 
-    Some zip tools store a directory as a regular member (no trailing slash). Extracting
-    that member as a file, then a nested ``scripts/run.sh``, makes ``mkdir(scripts)``
-    raise FileExistsError on POSIX.
-    """
+
+def _resolve_extract_target(dest: Path, name: str) -> Path:
+    """Resolve an already normalized member and keep it inside the fresh temp dir."""
+    target = (dest / name).resolve()
     try:
-        path.relative_to(root)
+        target.relative_to(dest)
     except ValueError as exc:
-        raise PublishError(
-            code=400,
-            error="invalid_plugin_structure",
-            message="资产包路径非法",
-        ) from exc
+        raise _invalid_wrapped_path() from exc
+    return target
+
+
+def _mkdir_parents_replace_file_placeholders(path: Path, *, root: Path) -> None:
+    """Replace ZIP directory placeholder files only inside the private temp directory."""
+    try:
+        relative = path.relative_to(root)
+    except ValueError as exc:
+        raise _invalid_wrapped_path() from exc
     current = root
-    for part in path.relative_to(root).parts:
+    for part in relative.parts:
         current = current / part
         if current.exists() and not current.is_dir():
             current.unlink()
@@ -211,6 +223,11 @@ def _mkdir_parents_replace_file_placeholders(path: Path, *, root: Path) -> None:
 
 def _extract_wrapped_native_entry(content: bytes, dest: Path) -> None:
     with open_zip_bytes(content) as zf:
+        # 先做全包检查，确保任何目录创建、替换和写入都发生在校验通过之后。
+        validate_zip_safety(zf)
+        counter = DecompressCounter()
+        dest = dest.resolve()
+        seen_paths: set[str] = set()
         yaml_path = _find_plugin_yaml_path(zf)
         if not yaml_path:
             raise PublishError(
@@ -220,20 +237,30 @@ def _extract_wrapped_native_entry(content: bytes, dest: Path) -> None:
             )
         normalized = yaml_path.replace("\\", "/").strip("/")
         outer = normalized.rsplit("/", 1)[0]
-        yaml_raw = safe_read_zip_member(zf, yaml_path, DecompressCounter())
+        yaml_raw = safe_read_zip_member(zf, yaml_path, counter)
         yaml_text = validate_plugin_yaml_bytes(yaml_raw)
         yaml_data = safe_load_yaml(yaml_text, context="plugin.yaml")
         asset_name = validate_plugin_yaml_public(yaml_data).name
         payload_prefix = f"{outer}/{asset_name}/"
         found_payload = False
         for info in zf.infolist():
-            member = info.filename.replace("\\", "/").strip("/")
-            if not member.startswith(payload_prefix):
+            try:
+                member = normalize_zip_entry_name(info.filename)
+            except ValueError as exc:
+                raise _invalid_wrapped_path() from exc
+            if member is None or not member.startswith(payload_prefix):
                 continue
             relative = member[len(payload_prefix):]
             if not relative:
                 continue
-            target = dest / relative
+            if relative in seen_paths:
+                raise PublishError(
+                    code=400,
+                    error="invalid_plugin_structure",
+                    message="资产包包含重复文件路径",
+                )
+            seen_paths.add(relative)
+            target = _resolve_extract_target(dest, relative)
             if info.is_dir() or relative.endswith("/"):
                 _mkdir_parents_replace_file_placeholders(target, root=dest)
                 continue
@@ -241,7 +268,7 @@ def _extract_wrapped_native_entry(content: bytes, dest: Path) -> None:
             _mkdir_parents_replace_file_placeholders(target.parent, root=dest)
             if target.exists() and target.is_dir():
                 continue
-            target.write_bytes(zf.read(info))
+            target.write_bytes(safe_read_zip_member(zf, info.filename, counter))
         if not found_payload:
             raise PublishError(
                 code=400,

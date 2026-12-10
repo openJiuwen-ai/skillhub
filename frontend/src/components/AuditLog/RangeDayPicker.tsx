@@ -1,9 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useState } from 'react'
 import { Popover } from '@mui/material'
 import { DateCalendar, LocalizationProvider, PickersDay } from '@mui/x-date-pickers'
 import type { PickersDayProps } from '@mui/x-date-pickers'
+import { enUS, zhCN } from '@mui/x-date-pickers/locales'
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs'
 import dayjs, { Dayjs } from 'dayjs'
 import 'dayjs/locale/zh-cn'
@@ -106,6 +108,9 @@ function RangeAwareDay(props: RangeAwareDayProps) {
 }
 
 export function RangeDayPicker({ anchorEl, open, onClose, range, onChange }: RangeDayPickerProps) {
+  const { t, i18n } = useTranslation()
+  const isEnglish = (i18n.resolvedLanguage || i18n.language).startsWith('en')
+  const localeText = (isEnglish ? enUS : zhCN).components.MuiLocalizationProvider.defaultProps.localeText
   // pending = 用户已经点了"开始"还没点"结束"时的中间态。
   const [pendingStart, setPendingStart] = useState<number | null>(null)
 
@@ -174,15 +179,15 @@ export function RangeDayPicker({ anchorEl, open, onClose, range, onChange }: Ran
         <div className="flex items-center justify-between text-xs text-[#374151]">
           <span>
             {pendingStart === null
-              ? '请点击"开始日期"'
-              : `已选开始：${formatBjDate(pendingStart)}，请点击"结束日期"`}
+              ? t('audit.dates.selectStart')
+              : t('audit.dates.selectEnd', { date: formatBjDate(pendingStart) })}
           </span>
           <span className="text-[#9CA3AF]">
-            当前：{formatBjDate(range.date_from_ms)} ~ {formatBjDate(range.date_to_ms)}
+            {t('audit.dates.current', { from: formatBjDate(range.date_from_ms), to: formatBjDate(range.date_to_ms) })}
           </span>
         </div>
 
-        <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale="zh-cn">
+        <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={isEnglish ? 'en' : 'zh-cn'} localeText={localeText}>
           <DateCalendar
             value={initialMonth}
             onChange={handlePick}
@@ -206,21 +211,21 @@ export function RangeDayPicker({ anchorEl, open, onClose, range, onChange }: Ran
             onClick={() => applyPreset('today')}
             className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-[#374151] hover:bg-slate-50"
           >
-            今日
+            {t('audit.dates.today')}
           </button>
           <button
             type="button"
             onClick={() => applyPreset('7d')}
             className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-[#374151] hover:bg-slate-50"
           >
-            近 7 天
+            {t('audit.dates.last7Days')}
           </button>
           <button
             type="button"
             onClick={() => applyPreset('30d')}
             className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-[#374151] hover:bg-slate-50"
           >
-            近 30 天
+            {t('audit.dates.last30Days')}
           </button>
           <span className="grow" />
           <button
@@ -228,7 +233,7 @@ export function RangeDayPicker({ anchorEl, open, onClose, range, onChange }: Ran
             onClick={clear}
             className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-[#6B7280] hover:bg-slate-50"
           >
-            清空
+            {t('audit.dates.clear')}
           </button>
         </div>
       </div>

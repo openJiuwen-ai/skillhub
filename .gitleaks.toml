@@ -1,0 +1,11 @@
+# gitleaks 扫描配置
+# 继承官方默认检测规则，仅放行测试目录（tests/）下的测试夹具/Mock 凭证
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore tests directories"
+paths = [
+  '''(^|/)tests/''',
+]

@@ -36,12 +36,17 @@ skill-runner 仅从 K8s 注入的进程环境读取配置，不依赖隐式 `.en
 PLAYGROUND_ENABLED=true
 SKILL_RUNNER_URL=http://skill-runner.skillhub-system.svc.cluster.local:8900
 PLAYGROUND_DAILY_LIMIT=20
+# 以下凭证通过 K8s Secret 注入两端，不要提交到普通 .env 文件。
+SKILL_RUNNER_CONTROL_API_TOKEN=
 PLAYGROUND_MULTI_INSTANCE=false
 ```
 
 ### skill-runner 侧（K8s ConfigMap 与 Secret）
 
 ```env
+# 控制面共享密钥通过 K8s Secret 同时注入 marketplace 和 skill-runner。
+SKILL_RUNNER_CONTROL_API_TOKEN=your-random-control-plane-token
+
 # 控制面固定使用 k8s；local 仅由 worker Pod 内部使用，不是本地部署模式
 SKILL_RUNNER_EXECUTOR=k8s
 

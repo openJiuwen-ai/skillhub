@@ -1,11 +1,16 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import json
+import logging
 from pathlib import Path
 
 from common.redis_namespace import normalize_redis_key_prefix
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings
+
+logger = logging.getLogger(__name__)
+
+PACKAGE_SCAN_PLUGIN_TYPES = frozenset({"agent-mcp"})
 
 DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
 DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
@@ -52,8 +57,8 @@ class Settings(BaseSettings):
 
     # Global opt-in for all additional identity providers; built-in OAuth is unchanged.
     identity_extensions_enabled: bool = False
-    # Optional YAML file; individual channel switches cannot override the global gate.
-    identity_extensions_config: str = ""
+    # YAML body injected by the optional identity ConfigMap; no file loading.
+    identity_extensions_config_yaml: str = ""
 
     # Skill 审核管理员：env 中逗号分隔或 JSON 数组（如 ["a","b"]），须为 str 以便 pydantic-settings 不作 JSON 预解析
     review_admin_usernames: str = Field(
@@ -96,7 +101,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_REDIS_USERNAME", "REDIS_USERNAME"),
     )
     redis_password: str = Field(default="", validation_alias="MARKET_REDIS_PASSWORD")
-    redis_key_prefix: str = Field(default="", validation_alias="REDIS_KEY_PREFIX")
+    redis_key_prefix: str = Field(
+        default="",
+        validation_alias=AliasChoices("MARKET_REDIS_KEY_PREFIX", "REDIS_KEY_PREFIX"),
+    )
 
     @field_validator("redis_key_prefix", mode="before")
     @classmethod
@@ -581,6 +589,25 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_SKILL_REVIEW_ENABLED", "SKILL_REVIEW_ENABLED"),
     )
 
+    # Skill 审查引擎（仅在 skill_review_enabled=true 时有意义）：
+    # legacy 只跑原语义审查（需要审查模型）；agentos 只跑安全扫描器（不需要审查模型）。
+    skill_review_engine: str = Field(
+        default="legacy",
+        validation_alias=AliasChoices(
+            "MARKET_SKILL_REVIEW_ENGINE",
+            "SKILL_REVIEW_ENGINE",
+        ),
+    )
+
+    # 非 Skill 资产的包扫描总开关。
+    package_scan_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "MARKET_PACKAGE_SCAN_ENABLED",
+            "PACKAGE_SCAN_ENABLED",
+        ),
+    )
+
     # 开关：允许审核员审核自己发布的 Skill。默认关闭（安全优先）；如需自审自审场景，置
     # MARKET_ALLOW_SELF_MODERATION=true。仅当发布者同时也是拥有审核权限的市场审核员时才生效，
     # 不会绕过 is_market_moderation_admin 权限校验。
@@ -643,6 +670,10 @@ class Settings(BaseSettings):
         ),
     )
 
+    # AgentOS 扫描服务地址与鉴权；留空时若扫描开关打开会 fail-closed 拦截发布
+    agentos_scan_url: str = Field(default="", validation_alias="SCANNER_AGENTOS_URL")
+    agentos_scan_auth_token: str = Field(default="", validation_alias="SCANNER_AGENTOS_AUTH_TOKEN")
+
     # 接口日志开关（默认开启）
     interface_log_enabled: bool = Field(
         default=True,
@@ -658,6 +689,14 @@ class Settings(BaseSettings):
     skill_runner_url: str = Field(
         default="http://127.0.0.1:8900",
         validation_alias=AliasChoices("MARKET_SKILL_RUNNER_URL", "SKILL_RUNNER_URL"),
+    )
+    # Shared credential used only for authenticated marketplace -> runner requests.
+    skill_runner_control_api_token: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SKILL_RUNNER_CONTROL_API_TOKEN",
+            "MARKET_SKILL_RUNNER_CONTROL_API_TOKEN",
+        ),
     )
     # Playground 每日配额：每用户每自然日最多创建的 session 数（0 = 不限制；管理员始终不受限）
     playground_daily_limit: int = Field(
@@ -825,6 +864,13 @@ class Settings(BaseSettings):
     def _normalize_system_admin_user(cls, v: object) -> str:
         s = "" if v is None else str(v).strip()
         return s or "system_admin"
+
+    def model_post_init(self, __context: object) -> None:
+        skill_engine = (self.skill_review_engine or "legacy").strip().lower()
+        if skill_engine not in {"legacy", "agentos"}:
+            logger.warning("unknown MARKET_SKILL_REVIEW_ENGINE=%r, using legacy", skill_engine)
+            skill_engine = "legacy"
+        self.skill_review_engine = skill_engine
 
     class Config:
         env_prefix = "MARKET_"

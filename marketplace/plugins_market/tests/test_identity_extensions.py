@@ -41,7 +41,10 @@ from plugins_market.routers.oauth_provider import router as builtin_router
 
 @pytest.fixture(autouse=True)
 def isolated_registry(monkeypatch):
-    monkeypatch.setattr(http_error_logging, "audit_failed_mutation", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        http_error_logging, "audit_failed_mutation", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", "")
     # Extension scenarios opt in explicitly; individual tests exercise the off state.
     monkeypatch.setattr(settings, "identity_extensions_enabled", True)
     registry.clear_registry_caches()
@@ -61,24 +64,141 @@ def test_global_switch_defaults_off_and_reads_market_environment(
     assert Settings(_env_file=None).identity_extensions_enabled is expected
 
 
+@pytest.mark.parametrize("content", [None, "", " \n\t", "providers: {}\n"])
+def test_identity_yaml_environment_is_a_string(monkeypatch, content):
+    monkeypatch.delenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", raising=False)
+    if content is not None:
+        monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", content)
+    assert Settings(_env_file=None).identity_extensions_config_yaml == (content or "")
+
+
+@pytest.mark.parametrize("content", ["", " \n\t"])
+def test_empty_identity_yaml_warns_once_without_parsing(monkeypatch, content):
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", content)
+    log = Mock()
+    monkeypatch.setattr(registry, "logger", log)
+    parser = Mock(side_effect=AssertionError("Empty configuration must not be parsed"))
+    monkeypatch.setattr(registry, "_UniqueLoader", parser)
+    assert registry.get_registry().public_providers() == []
+    assert registry.get_runtime_registry().public_providers() == []
+    parser.assert_not_called()
+    log.warning.assert_called_once()
+    assert log.warning.call_args.kwargs["config_source"] == "environment"
+
+
+def test_removed_file_environment_does_not_configure_extensions(monkeypatch):
+    monkeypatch.delenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", raising=False)
+    monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG", "/private/legacy.yaml")
+    config = Settings(_env_file=None)
+    assert "identity_extensions_config" not in Settings.model_fields
+    assert config.identity_extensions_config_yaml == ""
+    assert registry.get_runtime_registry().public_providers() == []
+
+
+def test_yaml_errors_do_not_disclose_configuration(monkeypatch):
+    marker = "private-config-marker"
+    monkeypatch.setattr(
+        settings, "identity_extensions_config_yaml", "providers: [" + marker
+    )
+    log = Mock()
+    monkeypatch.setattr(registry, "logger", log)
+    assert registry.get_runtime_registry().public_providers() == []
+    assert marker not in str(log.mock_calls)
+    log.error.assert_called_once()
+    assert log.error.call_args.kwargs["config_source"] == "environment"
+
+
+def test_configmap_environment_initializes_channel_without_file_access(monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    manifest = yaml.safe_load(
+        (
+            root
+            / "config/identity-extensions/identity-extensions-configmap.example.yaml"
+        ).read_text(encoding="utf-8")
+    )
+    assert manifest["kind"] == "ConfigMap"
+    assert manifest["metadata"]["name"] == "skillhub-identity-extensions"
+    assert set(manifest["data"]) == {"MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML"}
+    config = yaml.safe_load(manifest["data"]["MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML"])
+    channel = config["providers"]["keycloak"]
+    assert channel["enabled"] is False
+    assert channel["settings"]["ssl_verify"] is True
+    monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", yaml.safe_dump(config))
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        Settings(_env_file=None).identity_extensions_config_yaml,
+    )
+    assert registry.get_registry().public_providers() == []
+    channel["enabled"] = True
+    monkeypatch.setenv(channel["settings"]["client_secret_env"], "test-client-secret")
+    monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", yaml.safe_dump(config))
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        Settings(_env_file=None).identity_extensions_config_yaml,
+    )
+    registry.clear_registry_caches()
+    forbidden = Mock(side_effect=AssertionError("Identity YAML must not use a file"))
+    monkeypatch.setattr(Path, "open", forbidden)
+    assert registry.get_registry().public_providers() == [
+        {
+            "id": "keycloak",
+            "display_name": channel["display_name"],
+            "adapter": "keycloak",
+        }
+    ]
+    forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("platform", ["k8s", "openshift"])
+def test_deployment_injects_optional_identity_configmap_with_default_gate_off(platform):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    directory = root / "docker" / platform
+    deployment_path = directory / "marketplace-deploy.yaml"
+    config_path = directory / "marketplace-config.yaml"
+    if platform == "openshift":
+        deployment_path = directory / "manifests/marketplace-deployment.yaml"
+        config_path = directory / "manifests/marketplace-configmap.yaml"
+    deployment = next(yaml.safe_load_all(deployment_path.read_text(encoding="utf-8")))
+    pod = deployment["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    assert {
+        "configMapRef": {"name": "skillhub-identity-extensions", "optional": True}
+    } in container["envFrom"]
+    assert not any(v["name"] == "identity-extensions" for v in pod.get("volumes", []))
+    assert not any(
+        v["name"] == "identity-extensions" for v in container.get("volumeMounts", [])
+    )
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))["data"]
+    assert data["MARKET_IDENTITY_EXTENSIONS_ENABLED"] == "false"
+    assert "MARKET_IDENTITY_EXTENSIONS_CONFIG" not in data
+    assert "MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML" not in data
+
+
 @pytest.mark.parametrize(
     "channel",
     [{"enabled": True}, {"enabled_env": "CUSTOM_LOGIN_ENABLED"}],
 )
 def test_global_off_skips_configuration_discovery_and_plugin_import(
-    tmp_path, monkeypatch, channel
+    monkeypatch, channel
 ):
-    path = tmp_path / "extensions.yaml"
-    path.write_text(
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
         yaml.safe_dump({"providers": {"keycloak": {**channel, "adapter": "keycloak"}}}),
-        encoding="utf-8",
     )
     monkeypatch.setenv("CUSTOM_LOGIN_ENABLED", "true")
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
     monkeypatch.setattr(settings, "identity_extensions_enabled", False)
-    forbidden = Mock(side_effect=AssertionError("Disabled extensions must not initialize"))
+    forbidden = Mock(
+        side_effect=AssertionError("Disabled extensions must not initialize")
+    )
     with monkeypatch.context() as blocked:
-        blocked.setattr(registry.Path, "open", forbidden)
+        blocked.setattr(registry, "_UniqueLoader", forbidden)
         blocked.setattr(registry.pkgutil, "iter_modules", forbidden)
         blocked.setattr(registry.importlib, "import_module", forbidden)
         assert registry.get_registry().get("keycloak") is None
@@ -99,7 +219,7 @@ def test_global_off_skips_configuration_discovery_and_plugin_import(
     ],
 )
 def test_global_and_channel_switches_are_both_required(
-    tmp_path, monkeypatch, global_enabled, channel_case
+    monkeypatch, global_enabled, channel_case
 ):
     from plugins_market.identity_extensions import keycloak
 
@@ -115,12 +235,11 @@ def test_global_and_channel_switches_are_both_required(
     )
     factory = Mock(return_value=adapter)
     monkeypatch.setattr(keycloak, "create_adapter", factory)
-    path = tmp_path / "extensions.yaml"
-    path.write_text(
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
         yaml.safe_dump({"providers": {"keycloak": {**channel, "adapter": "keycloak"}}}),
-        encoding="utf-8",
     )
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
     expected = global_enabled and channel_enabled
     strict = registry.get_registry()
     runtime = registry.get_runtime_registry()
@@ -132,7 +251,9 @@ def test_global_and_channel_switches_are_both_required(
         # The off state must not cache an empty result that prevents later opt-in.
         monkeypatch.setattr(settings, "identity_extensions_enabled", True)
         assert (registry.get_registry().get("keycloak") is not None) is channel_enabled
-        assert bool(registry.get_runtime_registry().public_providers()) is channel_enabled
+        assert (
+            bool(registry.get_runtime_registry().public_providers()) is channel_enabled
+        )
         assert factory.call_count == int(channel_enabled)
 
 
@@ -141,15 +262,24 @@ def test_unavailable_extension_token_never_falls_back_to_builtin(
     monkeypatch, extensions_enabled
 ):
     monkeypatch.setattr(settings, "identity_extensions_enabled", extensions_enabled)
-    monkeypatch.setattr(settings, "identity_extensions_config", "")
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", "")
     lookups = []
-    for name in ("fetch_gitcode_profile", "fetch_github_profile", "_fetch_agentos_profile"):
-        lookup = AsyncMock(side_effect=AssertionError("Extension token sent to built-in"))
+    for name in (
+        "fetch_gitcode_profile",
+        "fetch_github_profile",
+        "_fetch_agentos_profile",
+    ):
+        lookup = AsyncMock(
+            side_effect=AssertionError("Extension token sent to built-in")
+        )
         monkeypatch.setattr(oauth_user_profile, name, lookup)
         lookups.append(lookup)
-    assert asyncio.run(
-        oauth_user_profile.fetch_oauth_user_profile("keycloak", "extension-token")
-    ) is None
+    assert (
+        asyncio.run(
+            oauth_user_profile.fetch_oauth_user_profile("keycloak", "extension-token")
+        )
+        is None
+    )
     for lookup in lookups:
         lookup.assert_not_awaited()
 
@@ -247,12 +377,11 @@ def create_adapter(*, provider_id, settings):
         encoding="utf-8",
     )
     monkeypatch.setattr(extension_packages, "__path__", [str(tmp_path)])
-    path = tmp_path / "identity.yaml"
-    path.write_text(
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
         "providers:\n  tickets:\n    enabled: true\n    adapter: ticket_identity\n",
-        encoding="utf-8",
     )
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
     monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: store)
     store = _MemoryOAuthStore()
     app = FastAPI()
@@ -290,7 +419,7 @@ def test_reject_reserved_or_invalid_provider_ids(name):
         IdentityRegistry({"providers": {name: {"enabled": False}}})
 
 
-def test_invalid_and_disabled_configuration(tmp_path, monkeypatch):
+def test_invalid_and_disabled_configuration(monkeypatch):
     assert (
         IdentityRegistry(
             {"providers": {"unused": {"enabled": False, "adapter": "missing"}}}
@@ -301,9 +430,11 @@ def test_invalid_and_disabled_configuration(tmp_path, monkeypatch):
         IdentityRegistry(
             {"providers": {"keycloak": {"enabled": True, "adapter": "missing"}}}
         )
-    path = tmp_path / "duplicate.yaml"
-    path.write_text("providers:\n  duplicate: {}\n  duplicate: {}\n", encoding="utf-8")
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        "providers:\n  duplicate: {}\n  duplicate: {}\n",
+    )
     with pytest.raises(ValueError):
         registry.get_registry()
 
@@ -321,12 +452,8 @@ def test_invalid_and_disabled_configuration(tmp_path, monkeypatch):
         ("providers: {}\n---\nproviders: {}\n", yaml.composer.ComposerError),
     ],
 )
-def test_extension_yaml_rejects_ambiguous_or_unsafe_input(
-    tmp_path, monkeypatch, payload, error
-):
-    path = tmp_path / "extensions.yaml"
-    path.write_text(payload, encoding="utf-8")
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
+def test_extension_yaml_rejects_ambiguous_or_unsafe_input(monkeypatch, payload, error):
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", payload)
     with pytest.raises(error):
         registry.get_registry()
     assert registry.get_runtime_registry().public_providers() == []
@@ -347,12 +474,12 @@ def healthy_identity_channel(monkeypatch):
     }
 
 
-def _configure_isolation_channels(tmp_path, monkeypatch, channels):
-    path = tmp_path / "isolation.yaml"
-    path.write_text(
-        yaml.safe_dump({"providers": channels}, sort_keys=False), encoding="utf-8"
+def _configure_isolation_channels(monkeypatch, channels):
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        yaml.safe_dump({"providers": channels}, sort_keys=False),
     )
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
 
 
 def _assert_partial_registry_preserves_healthy_channel():
@@ -383,12 +510,12 @@ def _assert_partial_registry_preserves_healthy_channel():
     ],
 )
 def test_bad_channel_configuration_preserves_healthy_channel(
-    tmp_path, monkeypatch, healthy_identity_channel, bad_first, bad_entry
+    monkeypatch, healthy_identity_channel, bad_first, bad_entry
 ):
     channels = {"healthy": healthy_identity_channel, "broken": bad_entry}
     if bad_first:
         channels = dict(reversed(list(channels.items())))
-    _configure_isolation_channels(tmp_path, monkeypatch, channels)
+    _configure_isolation_channels(monkeypatch, channels)
     log = Mock()
     monkeypatch.setattr(registry, "logger", log)
     runtime = _assert_partial_registry_preserves_healthy_channel()
@@ -402,10 +529,9 @@ def test_bad_channel_configuration_preserves_healthy_channel(
     "bad_id", ["github", "gitcode", "agentos", "../private\nvalue"]
 )
 def test_invalid_or_reserved_channel_id_does_not_disable_other_channels(
-    tmp_path, monkeypatch, healthy_identity_channel, bad_id
+    monkeypatch, healthy_identity_channel, bad_id
 ):
     _configure_isolation_channels(
-        tmp_path,
         monkeypatch,
         {bad_id: {"enabled": True}, "healthy": healthy_identity_channel},
     )
@@ -449,7 +575,6 @@ def test_plugin_import_factory_or_contract_error_is_confined_to_its_channel(
         extension_packages, "__path__", [*extension_packages.__path__, str(tmp_path)]
     )
     _configure_isolation_channels(
-        tmp_path,
         monkeypatch,
         {
             "broken": {"enabled": True, "adapter": adapter_name},
@@ -468,7 +593,7 @@ def test_plugin_import_factory_or_contract_error_is_confined_to_its_channel(
 
 @pytest.mark.parametrize("bad_first", [False, True])
 def test_same_adapter_instances_are_isolated_and_initialization_is_cached(
-    tmp_path, monkeypatch, healthy_identity_channel, bad_first
+    monkeypatch, healthy_identity_channel, bad_first
 ):
     from plugins_market.identity_extensions import keycloak
 
@@ -483,7 +608,7 @@ def test_same_adapter_instances_are_isolated_and_initialization_is_cached(
     channels = {"healthy": healthy_identity_channel, "broken": broken}
     if bad_first:
         channels = dict(reversed(list(channels.items())))
-    _configure_isolation_channels(tmp_path, monkeypatch, channels)
+    _configure_isolation_channels(monkeypatch, channels)
     factory = Mock(wraps=keycloak.create_adapter)
     monkeypatch.setattr(keycloak, "create_adapter", factory)
     runtime = _assert_partial_registry_preserves_healthy_channel()
@@ -503,14 +628,19 @@ def test_same_adapter_instances_are_isolated_and_initialization_is_cached(
 
 @pytest.mark.parametrize(
     "payload",
-    ["null\n", "[]\n", "providers: []\n", "providers: {}\nunexpected: true\n"],
+    [
+        "null\n",
+        "[]\n",
+        "providers: []\n",
+        "providers: {}\nunexpected: true\n",
+        "/app/config/identity.yaml",
+        "apiVersion: v1\nkind: ConfigMap\ndata: {}\n",
+    ],
 )
-def test_file_level_structure_errors_still_disable_all_extensions(
-    tmp_path, monkeypatch, payload
+def test_configuration_structure_errors_still_disable_all_extensions(
+    monkeypatch, payload
 ):
-    path = tmp_path / "invalid.yaml"
-    path.write_text(payload, encoding="utf-8")
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", payload)
     with pytest.raises((ValueError, TypeError)):
         registry.get_registry()
     assert registry.get_runtime_registry().public_providers() == []
@@ -518,9 +648,11 @@ def test_file_level_structure_errors_still_disable_all_extensions(
 
 @pytest.mark.parametrize("extensions_enabled", [False, True])
 @pytest.mark.parametrize("provider", ["github", "gitcode", "agentos"])
-def test_builtin_profile_dispatch_is_unchanged(provider, monkeypatch, extensions_enabled):
+def test_builtin_profile_dispatch_is_unchanged(
+    provider, monkeypatch, extensions_enabled
+):
     monkeypatch.setattr(settings, "identity_extensions_enabled", extensions_enabled)
-    monkeypatch.setattr(settings, "identity_extensions_config", "")
+    monkeypatch.setattr(settings, "identity_extensions_config_yaml", "")
     expected = {"id": "original", "login": "original"}
     functions = {
         "github": "fetch_github_profile",
@@ -683,24 +815,29 @@ def test_builtin_full_oauth_contract_stays_compatible(provider, monkeypatch, ext
 
 
 @pytest.mark.parametrize(
-    "broken", ["missing-file", "invalid-yaml", "missing-adapter", "missing-secret"]
+    "broken", ["empty", "invalid-yaml", "missing-adapter", "missing-secret"]
 )
+@pytest.mark.parametrize("provider", ["github", "gitcode", "agentos"])
 def test_broken_extension_config_does_not_break_builtin_routes(
-    tmp_path, monkeypatch, broken
+    monkeypatch, broken, provider
 ):
     from plugins_market.routers.site_public import get_site_config
 
-    path = tmp_path / "extensions.yaml"
     if broken == "invalid-yaml":
-        path.write_text("providers: [invalid", encoding="utf-8")
+        monkeypatch.setattr(
+            settings, "identity_extensions_config_yaml", "providers: [invalid"
+        )
     elif broken == "missing-adapter":
-        path.write_text(
+        monkeypatch.setattr(
+            settings,
+            "identity_extensions_config_yaml",
             "providers:\n  keycloak:\n    enabled: true\n    adapter: absent\n",
-            encoding="utf-8",
         )
     elif broken == "missing-secret":
         monkeypatch.delenv("TEST_MISSING_EXTENSION_SECRET", raising=False)
-        path.write_text(
+        monkeypatch.setattr(
+            settings,
+            "identity_extensions_config_yaml",
             json.dumps(
                 {
                     "providers": {
@@ -717,22 +854,26 @@ def test_broken_extension_config_does_not_break_builtin_routes(
                     }
                 }
             ),
-            encoding="utf-8",
         )
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
-    monkeypatch.setattr(settings, "github_oauth_enabled", True)
-    monkeypatch.setattr(settings, "github_oauth_client_id", "original-client")
-    monkeypatch.setattr(
-        settings, "github_oauth_redirect_uri", "https://hub.test/original-callback"
-    )
+    for suffix, value in {
+        "enabled": True,
+        "client_id": "original-client",
+        "redirect_uri": "https://hub.test/original-callback",
+        "authorize_url": "https://idp.test/authorize",
+        "token_url": "https://idp.test/token",
+    }.items():
+        monkeypatch.setattr(settings, f"{provider}_oauth_{suffix}", value)
+    monkeypatch.setattr(settings, "agentos_auth_user_api_url", "https://idp.test/user")
     config = asyncio.run(get_site_config())
     assert config["identity_extensions"] == []
-    assert config["github_oauth_enabled"] is True
+    assert config[f"{provider}_oauth_enabled"] is True
     app = FastAPI()
     register_exception_handlers(app)
     app.include_router(builtin_router, prefix="/api/v1/auth")
     with TestClient(app) as client:
-        original = client.get("/api/v1/auth/oauth/github/start", follow_redirects=False)
+        original = client.get(
+            f"/api/v1/auth/oauth/{provider}/start", follow_redirects=False
+        )
         assert original.status_code == 302
         assert parse_qs(urlsplit(original.headers["location"]).query)["client_id"] == [
             "original-client"
@@ -741,14 +882,15 @@ def test_broken_extension_config_does_not_break_builtin_routes(
 
 
 @pytest.fixture
-def oidc_app(tmp_path, monkeypatch, request):
+def oidc_app(monkeypatch, request):
     issuer = "https://sso.example.test/realms/company"
     configured_issuer = issuer + getattr(request, "param", "")
     monkeypatch.setenv("TEST_IDENTITY_SECRET", "test-client-secret")
     monkeypatch.setenv("TEST_IDENTITY_EXTENSIONS_ENABLED", "true")
     monkeypatch.setattr(settings, "review_admin_usernames", "reviewer01")
-    path = tmp_path / "providers.yaml"
-    path.write_text(
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
         json.dumps(
             {
                 "providers": {
@@ -769,9 +911,7 @@ def oidc_app(tmp_path, monkeypatch, request):
                 }
             }
         ),
-        encoding="utf-8",
     )
-    monkeypatch.setattr(settings, "identity_extensions_config", str(path))
     store = _MemoryOAuthStore()
     monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: store)
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -902,7 +1042,9 @@ def oidc_app(tmp_path, monkeypatch, request):
             state["tls_requests"].append((request.url.path, verify))
             return upstream(request)
 
-        return original_client(transport=httpx.MockTransport(tracked_upstream), **kwargs)
+        return original_client(
+            transport=httpx.MockTransport(tracked_upstream), **kwargs
+        )
 
     monkeypatch.setattr(httpx, "AsyncClient", oidc_client)
     app = FastAPI()
@@ -945,9 +1087,83 @@ def test_optional_login_prompt(oidc_app, prompt):
     assert params.get("prompt") == (["login"] if prompt else None)
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),
+        ({"kc_idp_hint": None}, None),
+        ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tcorp-sso\r\n"}, "corp-sso"),
+        ({"kc_idp_hint": "mcp-gateway"}, "mcp-gateway"),
+        ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
+    ],
+)
+def test_optional_idp_hint_from_environment_preserves_login(
+    oidc_app, monkeypatch, options, expected
+):
+    app, state, _ = oidc_app
+    config = yaml.safe_load(settings.identity_extensions_config_yaml)
+    config["providers"]["keycloak"]["settings"].update(prompt="login", **options)
+    monkeypatch.setenv("MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML", yaml.safe_dump(config))
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        Settings(_env_file=None).identity_extensions_config_yaml,
+    )
+    with TestClient(app, base_url="https://hub.example.test") as client:
+        response = client.get(
+            "/api/v1/auth/oauth/keycloak/start", follow_redirects=False
+        )
+        assert response.status_code == 302
+        params = parse_qs(
+            urlsplit(response.headers["location"]).query, keep_blank_values=True
+        )
+        assert params.get("kc_idp_hint") == ([expected] if expected else None)
+        assert params["client_id"] == ["skillhub"]
+        assert params["response_type"] == ["code"]
+        assert params["redirect_uri"] == [
+            "https://hub.example.test/api/v1/auth/oauth/keycloak/callback"
+        ]
+        assert params["scope"] == ["openid profile email"]
+        assert params["prompt"] == ["login"]
+        assert params["code_challenge_method"] == ["S256"]
+        assert len(params["state"]) == 1
+        assert params["state"][0]
+        state["nonce"] = params["nonce"][0]
+        state["challenge"] = params["code_challenge"][0]
+        other = client.get("/api/v1/auth/oauth/other/start", follow_redirects=False)
+        assert other.status_code == 302
+        assert "kc_idp_hint" not in parse_qs(
+            urlsplit(other.headers["location"]).query, keep_blank_values=True
+        )
+        callback = finish(client, params["state"][0])
+        pending = parse_qs(urlsplit(callback.headers["location"]).query)[
+            "oauth_session"
+        ][0]
+        exchanged = client.post(
+            "/api/v1/auth/oauth/keycloak/session", json={"session": pending}
+        )
+        assert exchanged.status_code == 200
+        assert exchanged.json()["data"]["user"]["login"] == "reviewer01"
+        me = client.get(
+            "/api/v1/auth/me",
+            headers={
+                "Authorization": "Bearer access-token",
+                "X-OAuth-Provider": "keycloak",
+            },
+        )
+        assert me.status_code == 200
+        assert me.json()["data"]["is_market_moderation_admin"] is True
+    token_request = next(r for r in state["requests"] if r.url.path.endswith("/token"))
+    assert "kc_idp_hint" not in parse_qs(token_request.content.decode())
+
+
 @pytest.mark.parametrize("options", [{}, {"ssl_verify": True}, {"ssl_verify": False}])
 def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
-    tmp_path, monkeypatch, healthy_identity_channel, options
+    monkeypatch, healthy_identity_channel, options
 ):
     from plugins_market.identity_extensions.keycloak import adapter as adapter_module
 
@@ -957,7 +1173,7 @@ def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
         **healthy_identity_channel,
         "settings": {**healthy_identity_channel["settings"], **options},
     }
-    _configure_isolation_channels(tmp_path, monkeypatch, {"healthy": channel})
+    _configure_isolation_channels(monkeypatch, {"healthy": channel})
     for _ in range(3):
         assert registry.get_registry().get("healthy") is not None
         assert registry.get_runtime_registry().get("healthy") is not None
@@ -967,7 +1183,9 @@ def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
         log.warning.assert_called_once()
         assert "certificate verification is disabled" in log.warning.call_args.args[0]
         assert log.warning.call_args.kwargs == {
-            "stage": "provider_init", "provider_id": "healthy", "ssl_verify": False,
+            "stage": "provider_init",
+            "provider_id": "healthy",
+            "ssl_verify": False,
         }
         assert "test-client-secret" not in str(log.mock_calls)
 
@@ -977,7 +1195,7 @@ def test_keycloak_tls_warning_only_on_unverified_channel_initialization(
     [(False, True), (True, False), (False, False)],
 )
 def test_disabled_keycloak_channel_has_no_tls_warning(
-    tmp_path, monkeypatch, healthy_identity_channel, global_enabled, channel_enabled
+    monkeypatch, healthy_identity_channel, global_enabled, channel_enabled
 ):
     from plugins_market.identity_extensions.keycloak import adapter as adapter_module
 
@@ -989,31 +1207,32 @@ def test_disabled_keycloak_channel_has_no_tls_warning(
         "enabled": channel_enabled,
         "settings": {**healthy_identity_channel["settings"], "ssl_verify": False},
     }
-    _configure_isolation_channels(tmp_path, monkeypatch, {"healthy": channel})
+    _configure_isolation_channels(monkeypatch, {"healthy": channel})
     assert registry.get_registry().public_providers() == []
     assert registry.get_runtime_registry().public_providers() == []
     log.warning.assert_not_called()
 
 
 def test_keycloak_ssl_verify_is_isolated_between_channels(oidc_app, monkeypatch):
-    from pathlib import Path
-
     from plugins_market.identity_extensions.keycloak import adapter as adapter_module
 
     log = Mock()
     monkeypatch.setattr(adapter_module, "logger", log)
     _, state, _ = oidc_app
-    path = Path(settings.identity_extensions_config)
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(settings.identity_extensions_config_yaml)
     config["providers"]["keycloak"]["settings"]["ssl_verify"] = False
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(
+        settings, "identity_extensions_config_yaml", yaml.safe_dump(config)
+    )
     providers = registry.get_registry()
 
     for channel, expected_verify in (("keycloak", False), ("other", True)):
         state["tls_requests"].clear()
         adapter = providers.get(channel).adapter
         assert adapter.config.ssl_verify is expected_verify
-        assert asyncio.run(adapter.fetch_profile("access-token"))["login"] == "reviewer01"
+        assert (
+            asyncio.run(adapter.fetch_profile("access-token"))["login"] == "reviewer01"
+        )
         assert len(state["tls_requests"]) == 2
         assert all(verify is expected_verify for _, verify in state["tls_requests"])
 
@@ -1035,19 +1254,18 @@ def finish(client, login_state):
 def test_healthy_oidc_login_and_business_auth_survive_another_channel_failure(
     oidc_app, monkeypatch, bad_first
 ):
-    from pathlib import Path
-
     from plugins_market.routers.site_public import get_site_config
 
     app, state, _ = oidc_app
-    path = Path(settings.identity_extensions_config)
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(settings.identity_extensions_config_yaml)
     channels = config["providers"]
     channels["broken"] = {"enabled": True, "adapter": "absent"}
     if bad_first:
         channels = dict(reversed(list(channels.items())))
-    path.write_text(
-        yaml.safe_dump({"providers": channels}, sort_keys=False), encoding="utf-8"
+    monkeypatch.setattr(
+        settings,
+        "identity_extensions_config_yaml",
+        yaml.safe_dump({"providers": channels}, sort_keys=False),
     )
     log = Mock()
     monkeypatch.setattr(registry, "logger", log)
@@ -1376,8 +1594,6 @@ def test_extension_success_logs_have_real_request_context_and_verified_actor(
 def test_extension_resolution_failures_have_operation_logs(
     identity_operation_logs, monkeypatch, failure
 ):
-    from pathlib import Path
-
     app, state, _, log = identity_operation_logs
     provider = "keycloak"
     if failure == "global-off":
@@ -1386,10 +1602,11 @@ def test_extension_resolution_failures_have_operation_logs(
     elif failure == "unknown":
         provider = "absent"
     elif failure == "broken":
-        path = Path(settings.identity_extensions_config)
-        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config = yaml.safe_load(settings.identity_extensions_config_yaml)
         config["providers"]["broken"] = {"enabled": True, "adapter": "absent"}
-        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        monkeypatch.setattr(
+            settings, "identity_extensions_config_yaml", yaml.safe_dump(config)
+        )
         provider = "broken"
     else:
         provider = "invalid!private-marker"
@@ -1818,6 +2035,10 @@ def test_browser_binding_loopback_and_expiry(oidc_app, monkeypatch):
         {"ssl_verify": None},
         {"ssl_verify": False, "issuer": "http://sso.test"},
         {"ssl_verify": False, "redirect_uri": "http://hub.test/cb"},
+        {"kc_idp_hint": True},
+        {"kc_idp_hint": 123},
+        {"kc_idp_hint": ["corp-sso"]},
+        {"kc_idp_hint": {"alias": "corp-sso"}},
     ],
 )
 def test_oidc_configuration_rejects_invalid_protocol_settings(change):
@@ -1848,6 +2069,33 @@ def test_keycloak_ssl_verify_defaults_true_and_accepts_only_booleans(options, ex
         }
     )
     assert config.ssl_verify is expected
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, None),
+        ({"kc_idp_hint": None}, None),
+        ({"kc_idp_hint": ""}, None),
+        ({"kc_idp_hint": "  "}, None),
+        ({"kc_idp_hint": "\t\r\n"}, None),
+        ({"kc_idp_hint": " corp-sso "}, "corp-sso"),
+        ({"kc_idp_hint": "\tCoRp-SSO\r\n"}, "CoRp-SSO"),
+        ({"kc_idp_hint": "corp sso"}, "corp sso"),
+        ({"kc_idp_hint": "corp+银行&state=forged"}, "corp+银行&state=forged"),
+    ],
+)
+def test_keycloak_idp_hint_normalizes_only_surrounding_whitespace(options, expected):
+    config = KeycloakConfig.model_validate(
+        {
+            "issuer": "https://sso.test",
+            "client_id": "hub",
+            "client_secret_env": "SECRET",
+            "redirect_uri": "https://hub.test/cb",
+            **options,
+        }
+    )
+    assert config.kc_idp_hint == expected
 
 
 @pytest.mark.parametrize(
@@ -1886,12 +2134,12 @@ def test_oidc_configuration_accepts_trusted_urls(
 
 
 @pytest.mark.parametrize("ssl_verify", [True, False])
+@pytest.mark.parametrize("kc_idp_hint", [None, "corp-sso"])
 def test_extension_identity_reaches_existing_publish_and_moderation_services(
-    oidc_app, monkeypatch, ssl_verify
+    oidc_app, monkeypatch, ssl_verify, kc_idp_hint
 ):
     """Use actual publish routing and actual moderation service, with local I/O fixtures."""
     import io
-    from pathlib import Path
 
     from fastapi import BackgroundTasks, HTTPException, Request, UploadFile
     from plugins_market.core.errors import BusinessError
@@ -1904,11 +2152,13 @@ def test_extension_identity_reaches_existing_publish_and_moderation_services(
     from sqlalchemy.orm import sessionmaker
 
     app, state, _ = oidc_app
-    path = Path(settings.identity_extensions_config)
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config = yaml.safe_load(settings.identity_extensions_config_yaml)
     config["providers"]["broken"] = {"enabled": True, "adapter": "absent"}
     config["providers"]["keycloak"]["settings"]["ssl_verify"] = ssl_verify
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    config["providers"]["keycloak"]["settings"]["kc_idp_hint"] = kc_idp_hint
+    monkeypatch.setattr(
+        settings, "identity_extensions_config_yaml", yaml.safe_dump(config)
+    )
     # Initial /start obtains metadata; later userinfo requests use the same fixture.
     with TestClient(app, base_url="https://hub.example.test") as client:
         begin(client, state)

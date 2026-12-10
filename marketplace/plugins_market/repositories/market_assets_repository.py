@@ -213,7 +213,13 @@ def skill_moderation_list_clause(
     public_ok = and_(
         asset_visibility_public,
         or_(
-            not_(is_moderated),
+            and_(
+                not_(is_moderated),
+                or_(
+                    not_(or_(has_publish_result, public_version_exists)),
+                    public_version_exists,
+                ),
+            ),
             and_(moderated_market_asset_ok, moderated_public_surface),
         ),
     )

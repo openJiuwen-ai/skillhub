@@ -1,9 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import { useTranslation } from 'react-i18next'
 import { useQuery } from 'react-query'
 import { CalendarDays, HelpCircle, Timer, XCircle } from 'lucide-react'
 import { getAdminAuditStats } from '@/api/audit'
 import type { DateRange } from './AuditSearchBar'
+import { auditErrorMessage } from './labels'
 
 type CardProps = {
   label: string
@@ -67,6 +69,7 @@ export function AuditStatsCards({
   sourceChannel,
   enabled = true,
 }: AuditStatsCardsProps) {
+  const { t } = useTranslation()
   const { data, isLoading, error } = useQuery(
     [
       'audit-stats',
@@ -110,24 +113,32 @@ export function AuditStatsCards({
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
       <StatCard
-        label="操作"
+        label={t('audit.stats.total')}
         value={placeholder ?? total.toLocaleString()}
         icon={CalendarDays}
         iconClassName="bg-blue-50 text-blue-600"
       />
       <StatCard
-        label="失败"
+        label={t('audit.stats.failed')}
         value={placeholder ?? failed.toLocaleString()}
         icon={XCircle}
         iconClassName="bg-rose-50 text-rose-600"
       />
       <StatCard
-        label="慢操作"
+        label={t('audit.stats.slow')}
         hint={slowHint}
         value={placeholder ?? slow.toLocaleString()}
         icon={Timer}
         iconClassName="bg-amber-50 text-amber-600"
       />
+      {error ? (
+        <div
+          role="alert"
+          className="col-span-full rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+        >
+          {auditErrorMessage(error, t, 'load')}
+        </div>
+      ) : null}
     </div>
   )
 }
