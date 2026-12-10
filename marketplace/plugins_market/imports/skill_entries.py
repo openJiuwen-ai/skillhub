@@ -428,7 +428,10 @@ def build_simple_skill_staging(
     preserve_frontmatter: bool = False,
 ) -> tuple[str, str]:
     """简单包：根 SKILL.md -> 补全为标准包目录树（生成 plugin.yaml；无占位 icon）。"""
-    text = (entry / "SKILL.md").read_text(encoding="utf-8")
+    skill_md_path = entry / "SKILL.md"
+    if skill_md_path.is_symlink():
+        raise ValueError("symlink not allowed in skill entry: SKILL.md")
+    text = skill_md_path.read_text(encoding="utf-8")
     fm, body = split_skill_frontmatter(text)
     raw_name = fm.get("name")
     if not isinstance(raw_name, str):
@@ -463,8 +466,18 @@ def build_simple_skill_staging(
             continue
         if child.name == "SKILL.md":
             continue
+        if child.is_symlink():
+            raise ValueError(f"symlink not allowed in skill entry: {child.name}")
         dest = skill_dir / child.name
         if child.is_dir():
+            for root_dir, dirnames, filenames in os.walk(child, followlinks=False):
+                root_path = Path(root_dir)
+                for dname in dirnames:
+                    if (root_path / dname).is_symlink():
+                        raise ValueError(f"symlink not allowed in skill entry: {(root_path / dname).relative_to(entry)}")
+                for fname in filenames:
+                    if (root_path / fname).is_symlink():
+                        raise ValueError(f"symlink not allowed in skill entry: {(root_path / fname).relative_to(entry)}")
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.copytree(child, dest, dirs_exist_ok=True)
