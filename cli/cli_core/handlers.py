@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -120,6 +123,18 @@ def handle_init(args) -> int:
 
 def handle_validate(args) -> int:
     result = plugin_validate(Path(args.path).resolve())
+    if args.json:
+        payload = {
+            "ok": result.ok,
+            "runtime_type": result.runtime_type,
+            "errors": result.errors,
+            "warnings": result.warnings,
+        }
+        # Use a separate handler so JSON output does not inherit diagnostic formatting.
+        output_logger = logging.Logger("agentichub.validate", level=logging.INFO)
+        output_logger.addHandler(logging.StreamHandler(sys.stdout))
+        output_logger.info("%s", json.dumps(payload, ensure_ascii=False))
+        return 0 if result.ok else 1
     if result.warnings:
         for warning in result.warnings:
             logger.warning("%s", warning)
