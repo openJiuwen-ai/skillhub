@@ -22,12 +22,23 @@ import {
   type OAuthProvider,
   type OAuthUser,
 } from './gitcodeStorage'
-import { fetchOAuthMe, logoutOAuthSession } from '@/api/auth'
+import {
+  clearIdentityCenterCookie,
+  resolveInitialIdentityToken,
+  shouldClearIdentityCenterCookie,
+} from './identityCenter'
+import { fetchIdentityCenterMe, fetchOAuthMe, logoutOAuthSession } from '@/api/auth'
 
 type GitCodeAuthState = {
   user: OAuthUser | null
   provider: OAuthProvider
   isAuthenticated: boolean
+  /**
+   * True while the identity_center SSO cookie is being validated against the
+   * server (/auth/me in flight). Protected pages must wait for this to finish
+   * before redirecting to /login; it never implies an authenticated user.
+   */
+  bootstrapping: boolean
   /** Skill 上架审核管理员（配置文件用户名，与 /auth/me 一致） */
   isMarketModerationAdmin: boolean
   login: (user: OAuthUser, provider: OAuthProvider) => void
@@ -38,10 +49,30 @@ const GitCodeAuthContext = createContext<GitCodeAuthState | null>(null)
 
 export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
   /**
-   * 首帧即读本地展示态，避免刷新 /profile 等页时先渲染「未登录」、误跳 /login。
-   * 真正的登录凭证由后端 HttpOnly 会话 Cookie 持有，启动后通过 /auth/me 校验。
+   * First-frame session resolution: a valid identity_center SSO cookie wins over
+   * the vendor session, so protected pages open without a login redirect and the
+   * front-end identity matches the API-side identity (both fuser_*). Only when no
+   * valid identity cookie exists do we fall back to the vendor session, whose real
+   * credential lives in the backend HttpOnly session cookie and is validated via
+   * /auth/me. The local display state (stored user) is read first so refreshing
+   * /profile etc. never flashes an anonymous render and redirects to /login.
    */
   const { t } = useTranslation()
+  const initialIdentityRef = useRef<string | null>(null)
+  const initialIdentityResolvedRef = useRef(false)
+  if (!initialIdentityResolvedRef.current) {
+    // Resolve once per mount; without the flag a missing cookie (null) would
+    // re-read document.cookie on every render.
+    initialIdentityResolvedRef.current = true
+    initialIdentityRef.current = resolveInitialIdentityToken()
+  }
+  const initialIdentityToken = initialIdentityRef.current
+
+  // The first-frame user is only ever optimistic state previously validated by
+  // the server (stored display state); the unverified identity JWT payload is
+  // never used to claim an authenticated user. While an identity cookie is being
+  // validated, bootstrapping keeps protected pages from redirecting to /login.
+  const [bootstrapping, setBootstrapping] = useState(() => initialIdentityToken != null)
   const [user, setUser] = useState<OAuthUser | null>(() => getStoredOAuthUser())
   const [provider, setProvider] = useState<OAuthProvider>(() => getStoredOAuthProvider())
   /** 服务端登出失败时保留登录态并提示，可点「重试退出」。 */
@@ -49,7 +80,9 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
   const logoutInFlightRef = useRef(false)
 
   /**
-   * 避免 React.StrictMode（dev）双挂载导致 /auth/me 请求两次。
+   * Avoid React.StrictMode (dev) double-mounting issuing /auth/me twice.
+   * useRef survives StrictMode's mount → simulate unmount → mount, so the second
+   * effect run skips via the guard; no abort is issued, the request finishes naturally.
    */
   const didRefreshRef = useRef(false)
 
@@ -60,6 +93,47 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
     const p = getStoredOAuthProvider()
     setProvider(p)
 
+    if (initialIdentityToken) {
+      // The cookie token is already the session token (synchronous first frame);
+      // /auth/me only fills the profile and validates the cookie.
+      fetchIdentityCenterMe(initialIdentityToken)
+        .then(profile => {
+          setUser(profile)
+          setBootstrapping(false)
+        })
+        .catch(err => {
+          const status = (err as { response?: { status?: number } } | undefined)
+            ?.response?.status
+          if (!shouldClearIdentityCenterCookie(status)) {
+            // Transient network error, timeout or upstream 5xx: keep the shared
+            // SSO cookie; the profile simply stays empty until a later load retries.
+            setBootstrapping(false)
+            return
+          }
+          // Invalid/stale SSO cookie: drop it and fall back to the vendor session.
+          clearIdentityCenterCookie()
+          fetchOAuthMe()
+            .then(profile => {
+              const nextProvider = (profile.provider as OAuthProvider | undefined) || p
+              setUser(profile)
+              setProvider(nextProvider)
+              setOAuthSession(profile, nextProvider)
+              setBootstrapping(false)
+            })
+            .catch(err2 => {
+              if (axios.isCancel(err2)) return
+              const name = (err2 && (err2.name as string)) || ''
+              if (name === 'CanceledError' || name === 'AbortError') return
+              clearOAuthSession()
+              setUser(null)
+              setProvider('gitcode')
+              setBootstrapping(false)
+            })
+        })
+      return
+    }
+
+    setBootstrapping(false)
     fetchOAuthMe()
       .then(profile => {
         const nextProvider = (profile.provider as OAuthProvider | undefined) || p
@@ -71,6 +145,8 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
         if (axios.isCancel(err)) return
         const name = (err && (err.name as string)) || ''
         if (name === 'CanceledError' || name === 'AbortError') return
+        // Vendor session is stale: clear it (no valid identity cookie existed on the
+        // first frame, otherwise it would have been preferred).
         clearOAuthSession()
         setUser(null)
         setProvider('gitcode')
@@ -84,10 +160,11 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(() => {
-    // 先通知服务端删除会话（失败自动重试一次）；只有成功才清理本地登录态。
-    // 失败时保持登录态（服务端会话仍在），并提示用户重试退出。
+    // 先清 identity_center SSO cookie（本地立即生效，避免下次加载自动恢复会话），
+    // 再通知服务端删除会话（失败自动重试一次）；只有成功才清理本地登录态。
     if (logoutInFlightRef.current) return
     logoutInFlightRef.current = true
+    clearIdentityCenterCookie()
     void (async () => {
       const result = await logoutWithRetry(logoutOAuthSession, { retries: 1 })
       logoutInFlightRef.current = false
@@ -108,11 +185,12 @@ export function GitCodeAuthProvider({ children }: { children: ReactNode }) {
       user,
       provider,
       isAuthenticated: Boolean(user),
+      bootstrapping,
       isMarketModerationAdmin: Boolean(user?.is_market_moderation_admin),
       login,
       logout,
     }),
-    [user, provider, login, logout],
+    [user, provider, bootstrapping, login, logout],
   )
 
   return (

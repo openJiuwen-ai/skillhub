@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     # YAML body injected by the optional identity ConfigMap; no file loading.
     identity_extensions_config_yaml: str = ""
 
+    # identity_center 内部 JWT 验签（配置 GATEWAY_IDENTITY_CENTER_URL 即启用；留空=厂商登录）
+    jiuwen_identity_center_url: str = Field(
+        default="", validation_alias="GATEWAY_IDENTITY_CENTER_URL"
+    )
+
     # Skill 审核管理员：env 中逗号分隔或 JSON 数组（如 ["a","b"]），须为 str 以便 pydantic-settings 不作 JSON 预解析
     review_admin_usernames: str = Field(
         default="",
