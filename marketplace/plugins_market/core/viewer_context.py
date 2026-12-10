@@ -13,6 +13,7 @@ from plugins_market.core.moderation import (
     is_skill_like_plugin_type,
 )
 from plugins_market.core.publish_result import (
+    PUBLISH_RESULT_SUCCESS,
     is_skill_asset_publicly_visible,
     is_skill_version_publicly_visible,
 )
@@ -59,7 +60,9 @@ class ViewerContext:
     def can_view_skill_asset(self, asset: MarketAssetDB, db=None) -> bool:
         acl_source = self.skill_asset_access_source(asset, db)
         if not is_moderated_market_asset_type(asset.plugin_type):
-            return not self._is_private_skill_asset(asset) or acl_source in ("admin", "owner")
+            if self._is_private_skill_asset(asset) and acl_source not in ("admin", "owner"):
+                return False
+            return _non_moderated_asset_is_public(asset) or acl_source in ("admin", "owner")
         if acl_source in ("admin", "owner"):
             return True
         # group 来源（组群授权）仍须满足审核通过：未通过审核的 skill 不可经组群授权绕过审核
@@ -82,7 +85,14 @@ class ViewerContext:
         """非本人、非审核管理员时，仅可查看公开或组群授权的已通过版本；发布者可查看全部自有版本。"""
         acl_source = self.skill_asset_access_source(asset, db)
         if not is_moderated_market_asset_type(asset.plugin_type):
-            return not self._is_private_skill_asset(asset) or acl_source in ("admin", "owner")
+            version_ms = (getattr(version_row, "moderation_status", None) or "").strip().upper()
+            if version_ms == MODERATION_REJECTED:
+                return False
+            if acl_source in ("admin", "owner"):
+                return True
+            if self._is_private_skill_asset(asset):
+                return False
+            return _non_moderated_version_is_public(asset, version_row)
         if acl_source in ("admin", "owner"):
             return True
         # group 来源（组群授权）仍须满足版本审核通过：不可经组群授权绕过审核查看未通过版本
@@ -100,7 +110,14 @@ class ViewerContext:
         """下载闸门：驳回版本对任何人都不可下载；其余沿用审核可见性。"""
         acl_source = self.skill_asset_access_source(asset, db)
         if not is_moderated_market_asset_type(asset.plugin_type):
-            return not self._is_private_skill_asset(asset) or acl_source in ("admin", "owner")
+            version_ms = (getattr(version_row, "moderation_status", None) or "").strip().upper()
+            if version_ms == MODERATION_REJECTED:
+                return False
+            if acl_source in ("admin", "owner"):
+                return True
+            if self._is_private_skill_asset(asset):
+                return False
+            return _non_moderated_version_is_public(asset, version_row)
         version_ms = (getattr(version_row, "moderation_status", None) or "").strip().upper()
         if version_ms == MODERATION_REJECTED:
             return False
@@ -116,6 +133,54 @@ class ViewerContext:
             version_publish_result=getattr(version_row, "publish_result", None),
             version_moderation_status=getattr(version_row, "moderation_status", None),
         )
+
+
+def _non_moderated_asset_is_public(asset: MarketAssetDB) -> bool:
+    publish_result = getattr(asset, "publish_result", None)
+    moderation_status = getattr(asset, "moderation_status", None)
+    public_latest_version = getattr(asset, "public_latest_version", None)
+    legacy_status = str(moderation_status or "").strip().upper()
+    if (
+        not publish_result
+        and not public_latest_version
+        and legacy_status in ("", "APPROVED")
+    ):
+        # Legacy non-moderated assets predate the publish fields.  A row that
+        # only carries moderation_status=APPROVED is still legacy: it predates
+        # publish_result and must not disappear from list/detail pages.
+        return True
+    return is_skill_asset_publicly_visible(
+        publish_result=publish_result,
+        moderation_status=moderation_status,
+        public_latest_version=public_latest_version,
+    )
+
+
+def _non_moderated_version_is_public(
+    asset: MarketAssetDB,
+    version_row: MarketAssetVersionDB,
+) -> bool:
+    version_publish_result = getattr(version_row, "publish_result", None)
+    version_moderation_status = getattr(version_row, "moderation_status", None)
+    legacy_status = str(version_moderation_status or "").strip().upper()
+    asset_publish_result = getattr(asset, "publish_result", None)
+    asset_public_latest_version = getattr(asset, "public_latest_version", None)
+    if not version_publish_result and legacy_status in ("", "APPROVED"):
+        # Legacy rows or a version explicitly referenced as public stay visible;
+        # a failed package asset must not expose an unversioned row.
+        if not asset_publish_result or asset_publish_result == PUBLISH_RESULT_SUCCESS:
+            return True
+        return bool(
+            asset_public_latest_version
+            and asset_public_latest_version == getattr(version_row, "version", None)
+        )
+    return is_skill_version_publicly_visible(
+        asset_publish_result=asset_publish_result,
+        asset_public_latest_version=asset_public_latest_version,
+        version=getattr(version_row, "version", None),
+        version_publish_result=version_publish_result,
+        version_moderation_status=version_moderation_status,
+    )
 
 
 # ClawHub / 未登录列表等：仅可访问已审核通过的 Skill

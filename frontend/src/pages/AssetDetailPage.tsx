@@ -974,8 +974,7 @@ export default function AssetDetailPage() {
     versionDetailViewerModerator,
   ])
   const canShowReviewDetailLink = useMemo(() => {
-    if (isAgentDetail) return false
-    if (!skill || !selectedVersion.trim()) return false
+    if (!selectedVersion.trim()) return false
     const hasReviewDetail = Boolean(
       securityReview && (
         securityReview.status
@@ -990,15 +989,14 @@ export default function AssetDetailPage() {
     return versionDetailViewerModerator === true
   }, [
     detailQuery.data?.viewer_is_market_moderation_admin,
-    isAgentDetail,
     isMarketModerationAdmin,
     isOwnSkill,
     publishResult,
     securityReview,
     selectedVersion,
-    skill,
     versionDetailViewerModerator,
   ])
+  const showSecurityReviewPanel = !isAgentDetail || Boolean(securityReview?.status)
   const reviewDetailPath = skill && selectedVersion.trim()
     ? `/profile/plugins/${encodeURIComponent(skill.assetId)}/versions/${encodeURIComponent(selectedVersion.trim())}/review`
     : ''
@@ -1425,7 +1423,7 @@ export default function AssetDetailPage() {
                   </section>
                 ) : null}
 
-                <div className={`grid gap-8 xl:items-start ${isAgentDetail ? '' : 'xl:grid-cols-[minmax(0,1fr)_296px]'}`}>
+                <div className={`grid gap-8 xl:items-start ${showSecurityReviewPanel ? 'xl:grid-cols-[minmax(0,1fr)_296px]' : ''}`}>
                   <div className="min-w-0">
                     {/* Basic info */}
                     <section>
@@ -1625,7 +1623,7 @@ export default function AssetDetailPage() {
                       )}
                     </div>
                   </div>
-                  {!isAgentDetail ? (
+                  {showSecurityReviewPanel ? (
                     <aside className="xl:sticky xl:top-6">
                       <SecurityReviewPanel
                         review={securityReview}

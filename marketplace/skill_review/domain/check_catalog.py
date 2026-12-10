@@ -378,11 +378,119 @@ SECTION_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+PACKAGE_ONLY_SECTIONS: list[dict[str, Any]] = [
+    {
+        "key": "package_integrity",
+        "target_kinds": ("package",),
+        "title": "包结构与完整性",
+        "passed_summary": "包结构、归档边界和扫描覆盖均未发现风险。",
+        "attention_summary": "包结构、归档边界或扫描覆盖存在需要关注的问题。",
+        "failed_summary": "包结构、归档边界或扫描覆盖存在阻断性风险。",
+        "recommendation": "请修复包结构、归档路径或扫描覆盖问题后重新提交。",
+        "checks": [
+            _check(
+                "package_structure_integrity",
+                "包结构完整性检查",
+                "检查包目录、清单文件和关键资源是否完整。",
+                "压缩包文件列表、manifest、README 和资源目录。",
+                "请补齐缺失文件或修正异常包结构。",
+            ),
+            _check(
+                "archive_safety",
+                "归档与路径安全",
+                "检查符号链接逃逸、路径遍历和嵌套归档深度。",
+                "压缩包成员路径、符号链接和嵌套归档。",
+                "请移除逃逸路径或限制归档嵌套深度。",
+            ),
+            _check(
+                "scan_coverage",
+                "扫描覆盖完整性检查",
+                "检查未知扩展名、超出扫描预算或未扫描的内容。",
+                "文件扩展名、总量预算和未扫描成员。",
+                "请缩小包体积或补充可扫描的文本/代码内容。",
+            ),
+        ],
+    },
+    {
+        "key": "mcp_security",
+        "target_kinds": ("package",),
+        "title": "MCP 与工具面安全",
+        "passed_summary": "未发现 MCP 配置或工具面投毒风险。",
+        "attention_summary": "发现 MCP 配置或工具面需要关注的风险。",
+        "failed_summary": "发现需要阻断的 MCP 配置或工具面投毒风险。",
+        "recommendation": "请修复 MCP 凭据、传输、权限范围或工具描述问题。",
+        "checks": [
+            _check(
+                "mcp_plaintext_credential",
+                "MCP 明文凭据检查",
+                "检查 MCP server 配置中的明文 token、密码和密钥。",
+                "mcpServers、servers、env 和启动参数。",
+                "请改用运行时注入的凭据，不要把密钥写进配置。",
+            ),
+            _check(
+                "mcp_unpinned_server_package",
+                "MCP Server 包版本固定检查",
+                "检查 npx、uvx、docker 等 server 包是否固定版本。",
+                "MCP server command、args 和包引用。",
+                "请固定 server 包版本并校验来源。",
+            ),
+            _check(
+                "mcp_inline_shell_command",
+                "MCP 内联 Shell 命令检查",
+                "检查 MCP server 启动命令是否通过 shell -c 或拼接执行。",
+                "MCP server command 和 args。",
+                "请改为参数数组调用，避免 shell 解释。",
+            ),
+            _check(
+                "mcp_insecure_transport",
+                "MCP 传输安全检查",
+                "检查明文 http、关闭 TLS 校验或不安全 transport 配置。",
+                "MCP server URL、transport 和环境变量。",
+                "请使用 HTTPS 并保持证书校验。",
+            ),
+            _check(
+                "mcp_overbroad_scope",
+                "MCP 权限范围检查",
+                "检查 MCP 工具 schema 中过宽的 scope、cmd 或 exec 参数。",
+                "工具 schema、参数默认值和权限声明。",
+                "请收紧默认权限范围并要求用户确认。",
+            ),
+            _check(
+                "mcp_tool_description_poisoning",
+                "MCP 工具描述投毒检查",
+                "检查工具名称、描述或参数说明中的隐藏指令和诱导内容。",
+                "工具注册代码、工具 schema 和描述文本。",
+                "请移除隐藏指令和诱导性描述。",
+            ),
+            _check(
+                "mcp_tool_name_conflict",
+                "MCP 工具名冲突检查",
+                "检查重复或同名不同描述的工具，识别工具遮蔽。",
+                "工具注册代码、工具列表和 schema。",
+                "请确保工具名称唯一并清理遮蔽定义。",
+            ),
+            _check(
+                "mcp_config_risk",
+                "MCP 配置综合风险检查",
+                "兜底检查未能细分的 MCP 配置风险。",
+                "MCP 配置、server 声明和工具面资源。",
+                "请按具体 MCP 配置风险逐项修复。",
+            ),
+        ],
+    },
+]
+
+
+SECTION_DEFINITIONS.extend(PACKAGE_ONLY_SECTIONS)
 CHECK_BY_ID = {check["check_id"]: check for section in SECTION_DEFINITIONS for check in section["checks"]}
 
 
-def list_review_sections() -> list[dict[str, Any]]:
-    return SECTION_DEFINITIONS
+def list_review_sections(target_kind: str = "skill") -> list[dict[str, Any]]:
+    return [
+        section
+        for section in SECTION_DEFINITIONS
+        if target_kind in section.get("target_kinds", ("skill", "package"))
+    ]
 
 
 def get_review_check(check_id: str) -> dict[str, str]:
