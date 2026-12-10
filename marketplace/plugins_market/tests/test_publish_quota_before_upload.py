@@ -92,13 +92,22 @@ def _zip(name, *, version="1.0.0", body="# Skill\n"):
     return stream.getvalue()
 
 
-def _publish(hub, content, *, user="creator", plugin_version=None, force=False, **overrides):
+def _publish(
+    hub,
+    content,
+    *,
+    user="creator",
+    plugin_version=None,
+    force=False,
+    plugin_id=None,
+    **overrides,
+):
     return plugin.publish(
         user_id=user,
         content=content,
         filename="package.zip",
         expected_checksum=hashlib.sha256(content).hexdigest(),
-        plugin_id=None,
+        plugin_id=plugin_id,
         plugin_version=plugin_version,
         version_desc=None,
         force=force,
@@ -202,4 +211,33 @@ def test_unexpected_db_error_rolls_back_uploaded_objects(hub, monkeypatch):
         _publish(hub, content)
     assert hub.storage.objects == {}
     assert hub.storage.deleted
+
+
+def test_failed_force_overwrite_after_rename_rolls_back_new_zip(hub, monkeypatch):
+    """Renamed force overwrite writes a new zip key; failure must not leave that orphan."""
+    monkeypatch.setattr(plugin.settings, "max_skills_per_user", 0)
+    monkeypatch.setattr(plugin, "_validate_asset_name_immutable_for_skill", lambda *a, **k: None)
+    first = _publish(hub, _zip("skill-old", body="# Original\n"))
+    zip_keys = [key for key in hub.storage.list_keys() if key.endswith(".zip")]
+    assert len(zip_keys) == 1
+    live_zip = zip_keys[0]
+    original = hub.storage.objects[live_zip][0]
+    assert "skill-old" in live_zip
+
+    hub.storage.fail_suffix = "readme.md"
+    with pytest.raises(PublishError) as exc:
+        _publish(
+            hub,
+            _zip("skill-new", body="# Overwrite\n"),
+            force=True,
+            plugin_id=first.plugin_id,
+        )
+    assert exc.value.error == "storage_error"
+    assert live_zip in hub.storage.objects
+    assert hub.storage.objects[live_zip][0] == original
+    assert live_zip not in hub.storage.deleted
+    new_zips = [key for key in hub.storage.deleted if key.endswith(".zip")]
+    assert new_zips
+    assert all("skill-new" in key for key in new_zips)
+    assert all(key not in hub.storage.objects for key in new_zips)
 

@@ -1094,8 +1094,33 @@ def publish(
     # back on a later PublishError, or a failed overwrite would delete the
     # already-published zip/icon/preview/readme. New assets and new versions
     # still use fresh keys and should be cleaned up.
-    track_uploaded_for_rollback = not (existing_version and force)
+    # A renamed force overwrite writes a new zip_key under the same version
+    # dir; that new object is not live and must still be rolled back.
+    force_overwrite = bool(existing_version and force)
+    live_zip_key = None
+    if force_overwrite:
+        if existing_asset is not None:
+            live_zip_key = _build_storage_path(
+                publisher_id=user_id,
+                asset_id=asset_id,
+                version=version,
+                asset_name=existing_asset.name,
+                asset_type=asset_type,
+                plugin_type=plugin_type,
+            )
     uploaded_keys: list[str] = []
+
+    def _track_uploaded_key(key: str) -> None:
+        if not force_overwrite:
+            uploaded_keys.append(key)
+            return
+        if key != zip_key:
+            return
+        if live_zip_key is None:
+            return
+        if key == live_zip_key:
+            return
+        uploaded_keys.append(key)
 
     def _cleanup_uploaded_objects() -> None:
         for key in uploaded_keys:
@@ -1122,8 +1147,7 @@ def publish(
                 error="storage_error",
                 message=upload_result.get("error", "插件包上传失败"),
             )
-        if track_uploaded_for_rollback:
-            uploaded_keys.append(zip_key)
+        _track_uploaded_key(zip_key)
 
         if existing_version:
             _invalidate_force_overwrite_raw_artifact(
@@ -1144,8 +1168,7 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件图标上传失败"),
                 )
-            if track_uploaded_for_rollback:
-                uploaded_keys.append(icon_key)
+            _track_uploaded_key(icon_key)
 
         if preview_bytes:
             preview_key = f"{version_dir}preview.png"
@@ -1156,8 +1179,7 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件预览图上传失败"),
                 )
-            if track_uploaded_for_rollback:
-                uploaded_keys.append(preview_key)
+            _track_uploaded_key(preview_key)
 
         if detail_desc is not None:
             readme_key = f"{version_dir}readme.md"
@@ -1168,8 +1190,7 @@ def publish(
                     error="storage_error",
                     message=r.get("error", "插件 README 上传失败"),
                 )
-            if track_uploaded_for_rollback:
-                uploaded_keys.append(readme_key)
+            _track_uploaded_key(readme_key)
 
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
