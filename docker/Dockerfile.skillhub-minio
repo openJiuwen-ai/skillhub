@@ -1,0 +1,9 @@
+FROM minio/minio:RELEASE.2025-09-07T16-13-09Z AS upstream
+
+FROM upstream AS volume_layout
+RUN mkdir -p /volume-layout/data
+
+FROM upstream
+# COPY also sets /data ownership when the legacy builder discards RUN changes to volumes.
+COPY --from=volume_layout --chown=1000:1000 /volume-layout/ /
+USER 1000:1000

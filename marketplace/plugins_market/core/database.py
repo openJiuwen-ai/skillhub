@@ -6,7 +6,8 @@ from typing import Generator
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import sessionmaker
 
 from common.security.security_utils import SecurityUtils
@@ -60,8 +61,27 @@ def _build_database_url_from_shared_env() -> str | None:
     raise ValueError(f"DB_TYPE 当前仅支持 mysql，当前为: {db_type!r}")
 
 
-def _get_effective_database_url() -> str:
-    """环境变量整串 URL 优先，否则 DB_TYPE=mysql 拼装，再否则 settings.db_url。"""
+def _protected_database_url() -> URL:
+    if not os.getenv("STORE_DB_URL_FILE"):
+        raise RuntimeError("external-url mode requires STORE_DB_URL_FILE")
+    if os.getenv("STORE_DB_URL") or os.getenv("MARKET_DB_URL"):
+        raise RuntimeError("Remove plaintext database URL variables in external-url mode")
+    try:
+        url = make_url(SecurityUtils.get_decrypt_secret("STORE_DB_URL") or "")
+    except OSError:
+        raise RuntimeError("Cannot read the MySQL URL file set by STORE_DB_URL_FILE") from None
+    except (ArgumentError, ValueError):
+        raise RuntimeError("STORE_DB_URL_FILE must contain a valid SQLAlchemy MySQL URL") from None
+    if url.get_backend_name() not in {"mysql", "mariadb"}:
+        raise RuntimeError("STORE_DB_URL_FILE must contain a MySQL URL")
+    return url
+
+
+def _get_effective_database_url() -> str | URL:
+    """Compose 的凭据文件优先。其他部署沿用原 URL 和分项配置顺序。"""
+    if os.getenv("STORE_DB_URL_FILE") or os.getenv("SKILLHUB_MYSQL_MODE") == "external-url":
+        return _protected_database_url()
+
     explicit = (os.getenv("STORE_DB_URL") or os.getenv("MARKET_DB_URL") or "").strip()
     if explicit:
         url = explicit
@@ -84,13 +104,18 @@ def _get_effective_database_url() -> str:
 
 DATABASE_URL = _get_effective_database_url()
 
-engine = create_engine(
-    DATABASE_URL,
-    **sqlalchemy_pool_kwargs(),
-    # 同步 DB 在事件循环上执行：socket 读挂住会冻结整个服务，三超时保证秒级报错；
-    # 有超过 30s 的合法大查询需另建 engine（read_timeout 是 engine 级参数）。
-    connect_args={"connect_timeout": 5, "read_timeout": 30, "write_timeout": 30},
-)
+try:
+    engine = create_engine(
+        DATABASE_URL,
+        **sqlalchemy_pool_kwargs(),
+        # 同步 DB 在事件循环上执行：socket 读挂住会冻结整个服务，三超时保证秒级报错；
+        # 有超过 30s 的合法大查询需另建 engine（read_timeout 是 engine 级参数）。
+        connect_args={"connect_timeout": 5, "read_timeout": 30, "write_timeout": 30},
+    )
+except (ArgumentError, ImportError, ValueError):
+    if isinstance(DATABASE_URL, URL):
+        raise RuntimeError("Invalid driver or connection options in STORE_DB_URL_FILE") from None
+    raise
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

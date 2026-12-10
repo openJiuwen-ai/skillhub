@@ -1,0 +1,25 @@
+# Applied only by compose-local.sh. Label this launcher's resources at creation.
+x-local-labels: &local-labels
+  org.openjiuwen.skillhub.compose-local: ${SKILLHUB_LOCAL_PROJECT_OWNER:?run docker/compose-local.sh}
+
+services:
+  credentials:
+    labels: *local-labels
+  mysql:
+    labels: *local-labels
+  redis:
+    labels: *local-labels
+  minio:
+    labels: *local-labels
+  minio-init:
+    labels: *local-labels
+  backend:
+    labels: *local-labels
+    env_file: !override
+      - ../.env.example
+  frontend:
+    labels: *local-labels
+
+networks:
+  default:
+    labels: *local-labels

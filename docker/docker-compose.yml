@@ -6,13 +6,14 @@
 #   请勿在不可信网络环境运行。
 #
 # 用法（在仓库根目录执行）：
-#   1. 确保根目录有 .env 文件（可从 .env.example 复制）
+#   1. 按一键部署指南准备 .env 和加密凭据包
 #   2. （可选）在 hosts 文件添加一行以支持文件下载预签名 URL：
 #        Windows:  C:\Windows\System32\drivers\etc\hosts
 #        Linux/Mac: /etc/hosts
 #        追加: 127.0.0.1 minio
 #   3. docker compose -f docker/docker-compose.yml --env-file .env up -d --build
 #   4. 访问 http://localhost:9002
+#   Linux A2 部署前，在专用 Docker daemon 启用 userns-remap。见一键部署安装指导。
 #
 # 后续运维命令同样需带 -f docker/docker-compose.yml --env-file .env 前缀，
 # 如：docker compose -f docker/docker-compose.yml --env-file .env ps
@@ -22,13 +23,54 @@
 
 name: skillhub
 
+x-marketplace-image: &marketplace-image skillhub-marketplace:${COMPOSE_PROJECT_NAME}
+
+x-s3-credential-files: &s3-credential-files
+  MARKET_S3_ACCESS_KEY_FILE: /run/skillhub/s3/access-key
+  MARKET_S3_SECRET_KEY_FILE: /run/skillhub/s3/secret-key
+
+x-mysql-credential-volume: &mysql-credential-volume
+  driver: local
+  driver_opts:
+    type: tmpfs
+    device: tmpfs
+    # userns-remap 时填宿主侧映射后的 GID。容器内 GID 为 999。
+    o: "gid=${SKILLHUB_MYSQL_HOST_GID:-999},mode=02770,size=1m,nosuid,nodev,noexec"
+
 services:
+  credentials:
+    image: *marketplace-image
+    pull_policy: never
+    user: "${SKILLHUB_CREDENTIALS_UID:-1000}:19991"
+    group_add: ["999"]
+    network_mode: none
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    entrypoint: ["python", "/opt/skillhub/compose-credentials.py", "publish"]
+    environment:
+      SKILLHUB_MYSQL_MODE: ${SKILLHUB_MYSQL_MODE:-builtin}
+    restart: unless-stopped
+    secrets:
+      - skillhub_key
+      - skillhub_ciphertext
+    volumes:
+      - mysql-root-credentials:/run/skillhub/mysql-root:nocopy
+      - mysql-app-credentials:/run/skillhub/mysql-app:nocopy
+      - s3-credentials:/run/skillhub/s3:nocopy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/dev/shm/skillhub-credentials-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 5
+
   # ── MySQL ─────────────────────────────────────────────────────────────
   # 首次启动通过 docker/mysql-init/01-init.sh 执行 sql/baseline/ DDL，
   # 再按版本执行 sql/incremental/ 的 B001–B007。
   # backend 启动时 create_all 只补尚未存在的表，不会给已有表加列。
   mysql:
     image: mysql:8.0
+    user: mysql:mysql
     restart: unless-stopped
     # 限制 MySQL 容器的 stdout/stderr 日志；binlog 等文件日志需单独管理。
     # 已有容器需重建后生效，restart 不会更新日志配置。
@@ -38,12 +80,15 @@ services:
         max-size: "100m"
         max-file: "10"
         compress: "true"
+    entrypoint: ["/bin/bash", "/usr/local/bin/skillhub-mysql-credentials.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
+      SKILLHUB_MYSQL_MODE: ${SKILLHUB_MYSQL_MODE:-builtin}
       MYSQL_DATABASE: ${STORE_DB_NAME:-openjiuwen_market}
       MYSQL_USER: skillhub
-      MYSQL_PASSWORD: ${DB_PASSWORD:-root}
+    depends_on:
+      credentials:
+        condition: service_healthy
     ports:
       # 宿主机端口独立于 DB_PORT（DB_PORT=3306 是 backend 连库端口，不应用于宿主机映射）
       - "127.0.0.1:${MYSQL_HOST_PORT:-3001}:3306"
@@ -51,8 +96,11 @@ services:
       - mysql-data:/var/lib/mysql
       - ../sql:/sql:ro
       - ./mysql-init:/docker-entrypoint-initdb.d:ro
+      - ./mysql-credentials.sh:/usr/local/bin/skillhub-mysql-credentials.sh:ro
+      - mysql-root-credentials:/run/skillhub/mysql-root:ro,nocopy
+      - mysql-app-credentials:/run/skillhub/mysql-app:ro,nocopy
     healthcheck:
-      test: ["CMD", "mysql", "-uroot", "-p${DB_PASSWORD:-root}", "-e", "SELECT 1"]
+      test: ["CMD", "/bin/bash", "/usr/local/bin/skillhub-mysql-credentials.sh", "health"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -62,6 +110,7 @@ services:
   # 用于 OAuth session、索引热更新广播、Playground 状态
   redis:
     image: redis:7-alpine
+    user: redis:redis
     restart: unless-stopped
     ports:
       # 宿主机端口独立于 REDIS_PORT（REDIS_PORT=6379 是 backend 连接端口，不应用于宿主机映射）
@@ -81,38 +130,57 @@ services:
   # （127.0.0.1 绑定会拒绝来自 host-gateway 的非 loopback 连接）。本编排仅用于开发自验证，
   # 生产环境请使用独立部署的 MinIO/OBS 或 K8s 方案。
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: .
+      dockerfile: Dockerfile.skillhub-minio
     restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MARKET_S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MARKET_S3_SECRET_KEY:-minioadmin}
+    # MinIO uses O_NOATIME to open its config, so its process must own the copy.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s /run/skillhub/s3/minio.json ]; then
+          echo 'Built-in MinIO requires a non-default access key (at least 3 characters) and password (at least 8 characters).' >&2
+          exit 1
+        fi
+        umask 077
+        cat /run/skillhub/s3/minio.json > /run/skillhub-minio/minio.json
+        exec /usr/bin/docker-entrypoint.sh "$$@"
+      - skillhub-minio
+    command: ["server", "--anonymous", "--config", "/run/skillhub-minio/minio.json"]
+    tmpfs:
+      - /run/skillhub-minio:rw,uid=1000,gid=1000,mode=0700,size=1m,nosuid,nodev,noexec
+    group_add: ["19991"]
+    depends_on:
+      credentials:
+        condition: service_healthy
     ports:
       - "0.0.0.0:${MINIO_API_PORT:-3003}:9000"
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio-data:/data
+      - s3-credentials:/run/skillhub/s3:ro,nocopy
 
-  # 一次性初始化容器：等待 MinIO 就绪后创建 Bucket
-  # 不依赖 minio healthcheck（mc ready 在某些镜像中不可用），
-  # 改为 service_started + entrypoint 内重试循环
+  # 一次性初始化容器：通过 S3 API 创建 Bucket。
   minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    image: *marketplace-image
+    pull_policy: never
+    group_add: ["19991"]
     depends_on:
       minio:
         condition: service_started
     environment:
-      MINIO_ROOT_USER: ${MARKET_S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MARKET_S3_SECRET_KEY:-minioadmin}
+      <<: *s3-credential-files
       MARKET_BUCKET_NAME: ${MARKET_BUCKET_NAME:-openjiuwen-market-test}
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" > /dev/null 2>&1; do echo 'waiting for minio...'; sleep 2; done && mc mb --ignore-existing "local/$$MARKET_BUCKET_NAME" && echo 'bucket ready'
+    volumes:
+      - s3-credentials:/run/skillhub/s3:ro,nocopy
+    healthcheck:
+      disable: true
+    entrypoint: ["python", "/opt/skillhub/compose-credentials.py", "init-minio"]
 
   # ── Backend (FastAPI marketplace) ────────────────────────────────────
   backend:
+    image: *marketplace-image
     build:
       context: ..
       dockerfile: docker/Dockerfile.skillhub-backend
@@ -122,7 +190,28 @@ services:
         APT_MIRROR: ${APT_MIRROR:-}
     env_file: ../.env
     restart: unless-stopped
+    group_add: ["999", "19991"]
+    volumes:
+      - mysql-app-credentials:/run/skillhub/mysql-app:ro,nocopy
+      - s3-credentials:/run/skillhub/s3:ro,nocopy
     environment:
+      <<: *s3-credential-files
+      # 覆盖旧 .env 凭据，避免把口令或带口令的连接串传进容器。
+      DB_PASSWORD: ""
+      MARKET_DB_PASSWORD: ""
+      STORE_DB_URL: ""
+      MARKET_DB_URL: ""
+      MYSQL_PASSWORD: ""
+      MYSQL_ROOT_PASSWORD: ""
+      MYSQL_PWD: ""
+      MINIO_ROOT_PASSWORD: ""
+      MINIO_SECRET_KEY: ""
+      MARKET_S3_ACCESS_KEY: ""
+      MARKET_S3_SECRET_KEY: ""
+      OBS_SECRET_KEY: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      SKILLHUB_MYSQL_MODE: ${SKILLHUB_MYSQL_MODE:-builtin}
+      DB_PASSWORD_FILE: /run/skillhub/mysql-app/password
       # 覆盖 .env 中的本地开发值，改为 Docker 内部服务名
       DB_HOST: mysql
       DB_PORT: "3306"
@@ -140,6 +229,8 @@ services:
     ports:
       - "127.0.0.1:${STORE_PORT:-8100}:8100"
     depends_on:
+      credentials:
+        condition: service_healthy
       mysql:
         condition: service_healthy
       redis:
@@ -159,6 +250,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.skillhub-frontend
+      target: compose
     environment:
       BACKEND_URL: backend
       BACKEND_PORT: "8100"
@@ -172,3 +264,18 @@ volumes:
   mysql-data:
   redis-data:
   minio-data:
+  mysql-root-credentials: *mysql-credential-volume
+  mysql-app-credentials: *mysql-credential-volume
+  s3-credentials:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      # userns-remap 时填宿主侧映射后的 GID。容器内 GID 为 19991。
+      o: "gid=${SKILLHUB_S3_HOST_GID:-19991},mode=02770,size=1m,nosuid,nodev,noexec"
+
+secrets:
+  skillhub_key:
+    file: ${SKILLHUB_CREDENTIALS_KEY_FILE:?set SKILLHUB_CREDENTIALS_KEY_FILE in .env}
+  skillhub_ciphertext:
+    file: ${SKILLHUB_CREDENTIALS_FILE:?set SKILLHUB_CREDENTIALS_FILE in .env}

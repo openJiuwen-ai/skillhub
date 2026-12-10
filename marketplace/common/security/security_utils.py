@@ -6,6 +6,7 @@ import base64
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 from cryptography.hazmat.primitives import hashes
@@ -21,6 +22,7 @@ _SECRET_CACHE_LOCK = threading.Lock()
 _SECRET_KEY_LOCKS: dict[str, threading.Lock] = {}
 _SECRET_KEY_LOCKS_LOCK = threading.Lock()
 _NO_CACHE_SECRET_KEYS = {"SYSTEM_ADMIN_TOKEN"}
+_FILE_SECRET_KEYS = {"DB_PASSWORD", "STORE_DB_URL", "MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"}
 _SALT_LEN = 16
 _NONCE_LEN = 12
 _TAG_LEN = 16
@@ -228,6 +230,20 @@ class SecurityUtils:
 
     @staticmethod
     def get_decrypted_secret(env_key: str, default: Optional[str] = None) -> Optional[str]:
+        if env_key in _FILE_SECRET_KEYS:
+            file_variable = f"{env_key}_FILE"
+            secret_path = os.getenv(file_variable)
+            if secret_path:
+                if os.getenv(env_key):
+                    raise ValueError(f"Set only one of {env_key} and {file_variable}")
+                # Match the MySQL shell reader while preserving significant spaces.
+                value = Path(secret_path).read_text(encoding="utf-8").rstrip("\n")
+                if not value:
+                    if env_key == "DB_PASSWORD" and os.getenv("SKILLHUB_MYSQL_MODE") == "external-url":
+                        return default
+                    raise ValueError(f"{file_variable} points to an empty file")
+                return value
+
         encrypted_value = os.getenv(env_key, default)
         if not encrypted_value:
             return default
