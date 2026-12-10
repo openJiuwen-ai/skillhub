@@ -83,12 +83,40 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return authorization[7:].strip()
 
 
+def _is_oauth_provider_enabled(provider: str) -> bool:
+    """检查内置 OAuth 渠道是否在配置中启用。
+
+    当部署至少启用了一个内置 OAuth 渠道时，拒绝所有未启用的内置渠道以防止跨渠道抢注；
+    若全部内置开关均保持默认 False（例如本地/单测环境），保留兼容行为。
+    """
+    flag_map = {
+        "gitcode": "gitcode_oauth_enabled",
+        "github": "github_oauth_enabled",
+        "agentos": "agentos_oauth_enabled",
+    }
+    attr = flag_map.get(provider)
+    if attr is None:
+        return True
+    any_enabled = any(bool(getattr(settings, name, False)) for name in flag_map.values())
+    if not any_enabled:
+        return True
+    return bool(getattr(settings, attr, False))
+
+
 def normalize_oauth_provider_header(raw: Optional[str]) -> str:
-    """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400。"""
+    """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400，未启用渠道抛 403。"""
     if raw is None or not str(raw).strip():
-        return "gitcode"
-    p = str(raw).strip().lower()
+        p = "gitcode"
+    else:
+        p = str(raw).strip().lower()
     if p in ("gitcode", "github", "agentos"):
+        if not _is_oauth_provider_enabled(p):
+            raise _http_exception(
+                status.HTTP_403_FORBIDDEN,
+                f"OAuth provider '{p}' is disabled",
+                error="oauth_provider_disabled",
+                auth_error_code="SKILLHUB_OAUTH_PROVIDER_DISABLED",
+            )
         return p
     from plugins_market.identity_extensions.registry import get_runtime_registry
     if get_runtime_registry().get(p) is not None:
