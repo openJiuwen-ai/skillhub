@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test:auth": "node --test tests/auth.test.mjs tests/identity-ui.test.mjs",
+    "test:audit": "node --test tests/audit-i18n.test.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
@@ -44,6 +45,7 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
     "autoprefixer": "^10.4.14",
+    "esbuild": "0.25.12",
     "postcss": "^8.5.23",
     "tailwindcss": "^3.3.3",
     "typescript": "~5.9.3",

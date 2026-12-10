@@ -1,4 +1,148 @@
 {
+  "audit": {
+    "assetTypes": {"skill": "Skill", "swarmskill": "SwarmSkill"},
+    "title": "审计日志",
+    "subtitle": "查看平台所有变更操作的审计记录",
+    "loading": "加载中…",
+    "refreshing": "刷新中…",
+    "empty": "当前条件下没有审计记录",
+    "all": "全部",
+    "allVersions": "全部版本",
+    "viewDetails": "查看详情",
+    "stats": {
+      "total": "操作",
+      "failed": "失败",
+      "slow": "慢操作"
+    },
+    "columns": {
+      "object": "操作对象",
+      "objectType": "对象类型",
+      "version": "版本",
+      "action": "操作类型",
+      "result": "状态",
+      "user": "用户名称",
+      "source": "来源",
+      "duration": "耗时",
+      "time": "操作时间",
+      "operations": "操作"
+    },
+    "actions": {
+      "APPROVE": "审核通过",
+      "REJECT": "驳回",
+      "PUBLISH": "发布",
+      "DELETE": "删除",
+      "GIT_SYNC": "Git 同步",
+      "GIT_SOURCE_DELETE": "删除 Git 源",
+      "IMPORT": "批量导入",
+      "AUTO_REVIEW_PASS": "审查通过",
+      "AUTO_REVIEW_FAIL": "审查未通过",
+      "AUTO_REVIEW_SYS_FAIL": "审查异常",
+      "PENDING_MOD_SET": "转入待审",
+      "EXPORT": "导出",
+      "DOWNLOAD": "下载",
+      "MODERATE": "审核操作"
+    },
+    "results": {
+      "SUCCESS": "成功",
+      "FAILED": "失败",
+      "PARTIAL_FAILED": "部分失败"
+    },
+    "sources": {
+      "web": "Web",
+      "cli": "CLI",
+      "api": "API",
+      "background": "后台"
+    },
+    "eventTypes": {
+      "SKILL_MODERATION": "Skill 审核",
+      "SKILL_MANAGE": "Skill 管理",
+      "PLUGIN_MANAGE": "插件管理",
+      "SKILL_REVIEW": "审查",
+      "SKILL_USE": "Skill 使用",
+      "AUDIT": "审计自身",
+      "UNKNOWN": "未识别"
+    },
+    "objectTypes": {
+      "skill": "skill",
+      "swarmskill": "swarmskill",
+      "plugin": "普通插件",
+      "agent-plugin": "插件",
+      "agent-template": "专家",
+      "agent-group": "专家团",
+      "agent-mcp": "连接器",
+      "system-plugin": "系统插件",
+      "app": "应用",
+      "audit_log": "日志",
+      "git_source": "Git 源",
+      "skill_bundle": "Skill 包",
+      "unknown": "未识别"
+    },
+    "objects": {
+      "unknown": "未知",
+      "gitSource": "Git 源 {{id}}",
+      "importFile": "导入包 {{filename}}",
+      "bundleImport": "Skill 包导入",
+      "file": "文件 {{filename}}",
+      "rejectedSkill": "请求在识别出具体 Skill 之前已被拒绝",
+      "missing": "无对象信息",
+      "rejectedObject": "请求被早期拒绝，未识别出操作对象"
+    },
+    "filters": {
+      "skill_type": "Skill 类型",
+      "action": "操作类型",
+      "result": "状态",
+      "source": "来源",
+      "clear": "清除 {{label}} 筛选",
+      "clearAll": "清除所有筛选",
+      "back": "返回",
+      "backToDimensions": "返回选择筛选维度",
+      "selectValue": "在下方选择值",
+      "search": "添加筛选条件：搜索用户名、Skill 名称、资源 ID 或 IP",
+      "selectDimension": "选择筛选维度",
+      "values": "{{dimension}} 值",
+      "bundle": "批量包"
+    },
+    "dates": {
+      "selectRange": "选择日期范围",
+      "selectStart": "请点击“开始日期”",
+      "selectEnd": "已选开始：{{date}}，请点击“结束日期”",
+      "current": "当前：{{from}} ~ {{to}}",
+      "today": "今日",
+      "last7Days": "近 7 天",
+      "last30Days": "近 30 天",
+      "clear": "清空"
+    },
+    "export": "导出 CSV",
+    "exporting": "导出中…",
+    "detail": {
+      "title": "审计记录详情",
+      "breadcrumb": "面包屑",
+      "noSummary": "(无操作摘要)",
+      "name": "名称",
+      "type": "类型",
+      "resourceId": "资源 ID",
+      "actor": "操作者",
+      "userId": "用户 ID",
+      "ip": "IP 地址",
+      "technical": "技术信息",
+      "eventId": "事件 ID",
+      "requestId": "请求 ID",
+      "time": "时间",
+      "extra": "扩展信息",
+      "copy": "复制",
+      "copyFailed": "复制失败",
+      "copied": "已复制"
+    },
+    "errors": {
+      "range": "日期范围最大不能超过 90 天",
+      "load": "加载失败",
+      "export": "导出失败",
+      "listCode": "审计日志加载失败（code {{status}}）",
+      "detailCode": "审计日志详情加载失败（code {{status}}）",
+      "statsCode": "审计统计加载失败（code {{status}}）",
+      "exportHttp": "导出失败（HTTP {{status}}）"
+    }
+  },
   "common": {
     "lang": {
       "zh": "中文",
