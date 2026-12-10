@@ -168,6 +168,48 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertFalse(result.ok)
             self.assertTrue(any("mcpServers" in e for e in result.errors))
 
+    def test_validate_rejects_file_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("path-demo", Path(tmp), plugin_type="agent-plugin")
+            archive = plugin_pack(root)
+            skill_md = Path(tmp) / "SKILL.md"
+            skill_md.write_text("---\nname: path-demo\ndescription: example\n---\n", encoding="utf-8")
+            for path in (skill_md, root / "plugin.yaml", archive):
+                with self.subTest(path=path.name):
+                    result = plugin_validate(path)
+                    self.assertFalse(result.ok)
+                    self.assertEqual(result.errors, [f"plugin path is not a directory: {path.resolve()}"])
+                    self.assertEqual(result.warnings, [])
+                    self.assertIsNone(result.runtime_type)
+
+    def test_validate_missing_path_returns_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing"
+            result = plugin_validate(missing)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.errors, [f"plugin path not found: {missing.resolve()}"])
+            self.assertIsNone(result.runtime_type)
+
+    def test_cli_validate_file_path_reports_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SKILL.md"
+            path.write_text("example", encoding="utf-8")
+            with patch("cli_core.handlers.logger") as logger:
+                self.assertEqual(main(["validate", str(path)]), 1)
+            logger.error.assert_called_once_with("failed: %s", f"plugin path is not a directory: {path.resolve()}")
+
+    def test_cli_validate_directory_still_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("path-demo", Path(tmp), plugin_type="agent-plugin")
+            self.assertEqual(main(["validate", str(root)]), 0)
+
+    def test_pack_file_path_still_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SKILL.md"
+            path.write_text("example", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not found or not a directory"):
+                plugin_pack(path)
+
     def test_validate_fails_with_missing_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "broken"
