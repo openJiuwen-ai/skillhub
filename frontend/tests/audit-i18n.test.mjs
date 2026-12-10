@@ -33,7 +33,7 @@ test('audit UI follows the selected language without changing audit data', async
   }
   const i18n = createInstance()
   await i18n.use(initReactI18next).init({ resources, lng: 'en-US', fallbackLng: 'zh-CN', interpolation: { escapeValue: false } })
-  const components = ['AuditLogTable', 'AuditSearchBar', 'AuditStatsCards', 'AuditLogDetailDrawer', 'RangeDayPicker', 'badges', 'labels']
+  const components = ['AuditLogTab', 'AuditLogTable', 'AuditSearchBar', 'AuditStatsCards', 'AuditLogDetailDrawer', 'RangeDayPicker', 'badges', 'labels']
   const bundled = await build({
     stdin: {
       contents: components.map(name => `export * from './src/components/AuditLog/${name}'`).join(';') + ";export * from './src/api/audit';export * from './src/api/client'",
@@ -60,10 +60,10 @@ test('audit UI follows the selected language without changing audit data', async
   try {
     await writeFile(bundlePath, bundled.outputFiles[0].text)
     const modules = createRequire(import.meta.url)(bundlePath)
-    const render = (Component, props = {}) => renderToStaticMarkup(
-      h(I18nextProvider, { i18n }, h(QueryClientProvider, { client }, h(StaticRouter, { location: '/profile?tab=audit-log' }, h(Component, props)))),
+    const render = (Component, props = {}, queryClient = client) => renderToStaticMarkup(
+      h(I18nextProvider, { i18n }, h(QueryClientProvider, { client: queryClient }, h(StaticRouter, { location: '/profile?tab=audit-log' }, h(Component, props)))),
     )
-    const { AuditLogTable, AuditSearchBar, buildLast7DaysRange, AuditStatsCards, AuditLogDetailDrawer, RangeDayPicker, auditLabel, auditErrorMessage } = modules
+    const { AuditLogTab, AuditLogTable, AuditSearchBar, buildLast7DaysRange, AuditStatsCards, AuditLogDetailDrawer, RangeDayPicker, auditLabel, auditErrorMessage } = modules
     const badges = modules
     const api = modules
 
@@ -124,6 +124,96 @@ test('audit UI follows the selected language without changing audit data', async
       assert.ok(render(AuditStatsCards, { range }).includes('慢操作'))
       assert.ok(render(AuditLogDetailDrawer, { eventId: item.event_id, onClose() {} }).includes('技术信息'))
       await i18n.changeLanguage('en-US')
+    })
+
+    await t.test('statistics errors render once, follow language changes and preserve server messages', async () => {
+      const http = modules.getApiClient()
+      const previous = http.defaults.adapter
+      try {
+        for (const message of [undefined, 'Statistics service unavailable']) {
+          const errorClient = new QueryClient({
+            defaultOptions: { queries: { retry: false, retryOnMount: false, cacheTime: Infinity } },
+          })
+          const statsKey = ['audit-stats', range.date_from_ms, range.date_to_ms, '', '', '', '', '', '']
+          const calls = []
+          http.defaults.adapter = async config => {
+            calls.push({ url: config.url, params: config.params })
+            return { data: { code: 503, message }, status: 200, statusText: 'OK', headers: {}, config }
+          }
+          try {
+            await assert.rejects(
+              errorClient.fetchQuery(statsKey, () => api.getAdminAuditStats(range)),
+              error => error instanceof api.AuditApiError && error.status === 503,
+            )
+            await i18n.changeLanguage('en-US')
+            const en = render(AuditStatsCards, { range }, errorClient)
+            const enMessage = message || 'Failed to load audit statistics (code 503)'
+            assert.equal(en.split(enMessage).length - 1, 1)
+            assert.equal((en.match(/role="alert"/g) || []).length, 1)
+            assert.equal((en.match(/>—</g) || []).length, 3)
+            await i18n.changeLanguage('zh-CN')
+            const zh = render(AuditStatsCards, { range }, errorClient)
+            assert.ok(zh.includes(message || '审计统计加载失败（code 503）'))
+            assert.equal((zh.match(/role="alert"/g) || []).length, 1)
+            assert.equal(calls.length, 1, 'language changes must not request statistics again')
+            assert.deepEqual(calls[0], {
+              url: '/audit/stats', params: { date_from_ms: range.date_from_ms, date_to_ms: range.date_to_ms },
+            })
+          } finally {
+            errorClient.clear()
+          }
+        }
+      } finally {
+        http.defaults.adapter = previous
+        await i18n.changeLanguage('en-US')
+      }
+    })
+
+    await t.test('statistics failure leaves the audit list visible and the error clears after recovery', async () => {
+      const http = modules.getApiClient()
+      const previous = http.defaults.adapter
+      const integrationClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, retryOnMount: false, cacheTime: Infinity } },
+      })
+      const currentRange = buildLast7DaysRange()
+      const statsKey = ['audit-stats', currentRange.date_from_ms, currentRange.date_to_ms, '', '', '', '', '', '']
+      const listKey = ['audit-logs', '', currentRange.date_from_ms, currentRange.date_to_ms, '', '', '', '', '', 1, 50]
+      http.defaults.adapter = async config => ({
+        data: config.url === '/audit/stats'
+          ? { code: 503 }
+          : { code: 200, data: { items: [item], total: 1, page: 1, page_size: 50 } },
+        status: 200, statusText: 'OK', headers: {}, config,
+      })
+      try {
+        await assert.rejects(integrationClient.fetchQuery(statsKey, () => api.getAdminAuditStats(currentRange)))
+        await integrationClient.fetchQuery(listKey, () => api.getAdminAuditLogs({ ...currentRange, page: 1, page_size: 50 }))
+        const failed = render(AuditLogTab, {}, integrationClient)
+        assert.ok(failed.includes('Failed to load audit statistics (code 503)'))
+        for (const label of ['客户 Skill', 'reviewer01', 'Approve', 'View details']) assert.ok(failed.includes(label), label)
+        assert.equal((failed.match(/role="alert"/g) || []).length, 1)
+        integrationClient.setQueryData(statsKey, { total: 1, failed: 0, slow: 0, slow_threshold_ms: 3000 })
+        const recovered = render(AuditLogTab, {}, integrationClient)
+        assert.doesNotMatch(recovered, /role="alert"|Failed to load audit statistics/)
+        assert.ok(recovered.includes('客户 Skill'))
+      } finally {
+        http.defaults.adapter = previous
+        integrationClient.clear()
+      }
+    })
+
+    await t.test('successful zero statistics show zero values without an error alert', () => {
+      const zeroClient = new QueryClient({ defaultOptions: { queries: { cacheTime: Infinity } } })
+      try {
+        zeroClient.setQueryData(
+          ['audit-stats', range.date_from_ms, range.date_to_ms, '', '', '', '', '', ''],
+          { total: 0, failed: 0, slow: 0, slow_threshold_ms: 3000 },
+        )
+        const html = render(AuditStatsCards, { range }, zeroClient)
+        assert.equal((html.match(/>0</g) || []).length, 3)
+        assert.doesNotMatch(html, /role="alert"|>—</)
+      } finally {
+        zeroClient.clear()
+      }
     })
 
     await t.test('calendar month, weekday, navigation and shortcut text use the active locale', async () => {

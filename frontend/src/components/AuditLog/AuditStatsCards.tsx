@@ -5,6 +5,7 @@ import { useQuery } from 'react-query'
 import { CalendarDays, HelpCircle, Timer, XCircle } from 'lucide-react'
 import { getAdminAuditStats } from '@/api/audit'
 import type { DateRange } from './AuditSearchBar'
+import { auditErrorMessage } from './labels'
 
 type CardProps = {
   label: string
@@ -130,6 +131,14 @@ export function AuditStatsCards({
         icon={Timer}
         iconClassName="bg-amber-50 text-amber-600"
       />
+      {error ? (
+        <div
+          role="alert"
+          className="col-span-full rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+        >
+          {auditErrorMessage(error, t, 'load')}
+        </div>
+      ) : null}
     </div>
   )
 }
