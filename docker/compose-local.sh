@@ -139,7 +139,14 @@ lock_project() {
     exec 9>>"$lock_file"
     # Hold the host-side lock through startup. Docker Desktop bind mounts may not enforce guest locks.
     case "$(uname -s)" in
-        Darwin) /usr/bin/lockf -s 9 ;;
+        Darwin)
+            /usr/bin/lockf -s /dev/fd/9 2>/dev/null || {
+                # Older macOS lockf requires a command and returns EX_USAGE (64).
+                [[ $? == 64 ]] || fail "Could not acquire the project lock."
+                # Perl locks the inherited descriptor, which Bash keeps open.
+                /usr/bin/perl -MFcntl=LOCK_EX -e 'flock(STDIN, LOCK_EX) or die "Could not acquire the project lock: $!\n"' <&9
+            }
+            ;;
         Linux) flock -x 9 ;;
         *) fail "Run on macOS or Linux (including a WSL 2 Linux filesystem)." ;;
     esac
