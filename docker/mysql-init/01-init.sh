@@ -7,8 +7,9 @@ set -e
 # In that case load its SQL helper and read the same mounted root credential.
 if ! declare -F docker_process_sql >/dev/null; then
   source /usr/local/bin/docker-entrypoint.sh
+  source /usr/local/bin/skillhub-mysql-credentials.sh
   unset MYSQL_ROOT_PASSWORD
-  MYSQL_ROOT_PASSWORD="$(< /run/skillhub/mysql-root/password)"
+  MYSQL_ROOT_PASSWORD="$(read_mysql_password /run/skillhub/mysql-root/password)"
 fi
 
 SKIPPED=0

@@ -1,5 +1,20 @@
 #!/bin/bash
 # Adapt the official MySQL entrypoint so bootstrap credentials stay in shell variables.
+read_mysql_password() {
+    local password
+    password=$(< "$1") || return
+    # Strip trailing LF and CRLF while preserving significant password spaces.
+    while [[ "$password" == *$'\r' || "$password" == *$'\n' ]]; do
+        password=${password%?}
+    done
+    printf '%s' "$password"
+}
+
+# The executable SQL init hook sources this file to reuse the password reader.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
 set -eo pipefail
 source /usr/local/bin/docker-entrypoint.sh
 
@@ -20,14 +35,14 @@ check_pending_initialization() {
 if [ "$1" = "health" ]; then
     require_builtin_credentials
     # TCP avoids treating the temporary bootstrap server as ready.
-    password="$(< /run/skillhub/mysql-root/password)"
+    password="$(read_mysql_password /run/skillhub/mysql-root/password)"
     test -n "$password"
     datadir="$(mysql --defaults-file=<(printf '[client]\npassword="%s"\n' "$password") \
         --protocol=TCP --host=127.0.0.1 --user=root --batch --skip-column-names --raw \
         --execute='SELECT @@datadir')"
     test -n "$datadir"
     check_pending_initialization "$datadir"
-    password="$(< /run/skillhub/mysql-app/password)"
+    password="$(read_mysql_password /run/skillhub/mysql-app/password)"
     test -n "$password"
     mysql --defaults-file=<(printf '[client]\npassword="%s"\n' "$password") \
         --protocol=TCP --host=127.0.0.1 --user="$MYSQL_USER" \
@@ -58,8 +73,8 @@ docker_setup_env() {
     file_env MYSQL_USER
 
     unset MYSQL_PASSWORD MYSQL_ROOT_PASSWORD MYSQL_PWD
-    MYSQL_ROOT_PASSWORD="$(< /run/skillhub/mysql-root/password)"
-    MYSQL_PASSWORD="$(< /run/skillhub/mysql-app/password)"
+    MYSQL_ROOT_PASSWORD="$(read_mysql_password /run/skillhub/mysql-root/password)"
+    MYSQL_PASSWORD="$(read_mysql_password /run/skillhub/mysql-app/password)"
     [ -n "$MYSQL_ROOT_PASSWORD" ] && [ -n "$MYSQL_PASSWORD" ] \
         || mysql_error 'MySQL credential files must be nonempty'
     if [ -d "$DATADIR/mysql" ]; then
