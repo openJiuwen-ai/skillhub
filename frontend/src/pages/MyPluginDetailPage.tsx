@@ -87,7 +87,7 @@ export default function MyPluginDetailPage() {
   const queryClient = useQueryClient()
   const { assetId: assetIdParam } = useParams<{ assetId: string }>()
   const assetId = assetIdParam ? decodeURIComponent(assetIdParam) : ''
-  const { user, isAuthenticated, logout } = useGitCodeAuth()
+  const { user, isAuthenticated, bootstrapping, logout } = useGitCodeAuth()
   const stateVersion = (location.state as { latestVersion?: string } | null)?.latestVersion
   const queryVersion = useMemo(() => new URLSearchParams(location.search).get('version')?.trim() || null, [location.search])
 
@@ -98,10 +98,10 @@ export default function MyPluginDetailPage() {
   const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated || bootstrapping) return
     setPostLoginRedirect(`/profile/plugins/${encodeURIComponent(assetId)}`)
     navigate('/login', { replace: true })
-  }, [isAuthenticated, navigate, assetId])
+  }, [isAuthenticated, bootstrapping, navigate, assetId])
 
   const {
     data: summaryRes,

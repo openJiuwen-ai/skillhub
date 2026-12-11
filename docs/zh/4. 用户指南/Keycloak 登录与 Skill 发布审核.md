@@ -2,6 +2,39 @@
 
 本指南适用于已在服务器上部署 Skillhub 和 Keycloak 的环境。管理员配置 Keycloak 登录后，发布者可以上传已下载的 Skill，审核员可在 Skillhub 中处理发布申请。
 
+## 0. 两种接入方式（勿混用）
+
+Skillhub 支持两种使用 Keycloak 的方式，**同一部署只选一种，不要同时配置**：
+
+| 方式 | 谁对接 Keycloak | 登录凭据 | 适用 |
+| --- | --- | --- | --- |
+| A. 直连 Keycloak（本文 1~6 节） | Skillhub 自身经 identity extension 适配器（`enterprise` 渠道） | 厂商 OAuth session | 独立部署、不引入 identity_center |
+| B. 企业统一身份（identity_center 内部 JWT） | **identity_center**（唯一对接方）签发 RS256 内部 JWT，Skillhub 只验签 | 浏览器登录 cookie `openjiuwen_user_access_token` | 配合 jiuwen 企业版部署（Keycloak 已由 identity_center 联邦） |
+
+方式 B 启用后（后端配置 `GATEWAY_IDENTITY_CENTER_URL`）：
+
+- **不要再配置本文 1~6 节的 Keycloak 客户端与 identity extension 渠道**；Identity Center 负责对接 Keycloak。
+- 鉴权走“先验签内部 JWT”：`sub→publisher_id`、`name→publisher_name`、`roles` 含
+  `admin`/`reviewer` → 审核权限；`surface != user` 拒绝。
+- **JWT 形 token 验签失败一律 401，不回落厂商**；完全没有 JWT（或非 JWT 厂商 token）的
+  请求在迁移期仍走厂商 OAuth 登录。
+- 前端以 `openjiuwen_user_access_token` cookie 为优先会话（双会话并存时前后端身份一致）；
+  网络抖动/5xx 不清除共享 cookie，仅凭据无效（401/403）时清理；身份中心临时不可达时
+  业务接口返回 503（不是 401），前端保留 cookie 并在下次加载自动重试。
+- **首帧 SSO（`bootstrapping`）**：检测到 identity cookie 后，受保护页先进入
+  “认证中”状态等待 `/auth/me` 完成再决定是否跳登录（不信任未验签 cookie 的 payload、
+  首帧用户资料只用上一次服务端验证的展示态）；`/auth/me` 返回 401/403 才清 cookie 并回退，
+  503/网络错误则结束认证中状态、保留 cookie（下次加载自动重试）。
+- 配置：见下节“企业统一身份配置”；回退：消费方置空 `GATEWAY_IDENTITY_CENTER_URL` 重启即回到方式 A 或
+  原厂商登录。
+
+## 0.1 企业统一身份配置（方式 B）
+
+```dotenv
+GATEWAY_IDENTITY_CENTER_URL=http://identity-center:8770
+```
+（验签 issuer/audience 固定为 identity_center 默认值 `openjiuwen-identity` / `openjiuwen`。）
+
 ## 1. 确认服务器访问地址
 
 准备 Skillhub 和 Keycloak 的实际 HTTPS 地址、目标 Realm，以及能管理 Keycloak 客户端和 Skillhub 后端配置的管理员账号。示例中的域名、Realm 和用户名按实际环境替换。

@@ -15,6 +15,13 @@ from plugins_market.core.config import settings
 from plugins_market.core.errors import auth_error_payload, http_error_payload
 from plugins_market.core.logging import get_logger
 from plugins_market.core.context import set_user_id, set_user_name
+from plugins_market.core.identity_center import (
+    IdentityCenterUnavailable,
+    identity_center_auth_enabled,
+    is_moderation_role,
+    looks_like_jwt,
+    verify_identity_center_token,
+)
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.core.session_store import (
@@ -62,6 +69,7 @@ class AuthContext:
     acting_user_id: str
     acting_user_name: Optional[str] = None
     is_market_moderation_admin: bool = False
+    roles: tuple[str, ...] = ()
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
 
@@ -247,6 +255,16 @@ def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return authorization[7:].strip()
 
 
+def _identity_claims_to_identity(claims: dict) -> tuple[str, str, tuple[str, ...]]:
+    """identity_center JWT claims → (user_id, user_name, roles)。"""
+    user_id = str(claims.get("sub") or "").strip()
+    name = str(claims.get("name") or user_id).strip() or user_id
+    roles = tuple(
+        str(role).strip() for role in (claims.get("roles") or []) if str(role).strip()
+    )
+    return user_id, name, roles
+
+
 def normalize_oauth_provider_header(raw: Optional[str]) -> str:
     """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400。"""
     if raw is None or not str(raw).strip():
@@ -350,6 +368,45 @@ async def require_auth(
             auth_error_code="SKILLHUB_SYSTEM_TOKEN_INVALID",
         )
 
+    # identity_center JWT 分支（配置 GATEWAY_IDENTITY_CENTER_URL 时）：先本地验签内部 JWT，
+    # sub→publisher_id、name→publisher_name、roles→审核权限；JWT 形 token 验签失败 401 不回落。
+    if identity_center_auth_enabled():
+        token = extract_bearer_token(authorization) or ""
+        try:
+            claims = await verify_identity_center_token(token)
+        except IdentityCenterUnavailable:
+            # Upstream outage is 503, never 401: a temporary identity_center
+            # unavailability must not be treated as a logged-out client (the
+            # frontend keeps the SSO cookie on 503 and retries later).
+            raise _http_exception(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Authentication service unavailable",
+                error="auth_service_unavailable",
+                auth_error_code="SKILLHUB_IDENTITY_UNAVAILABLE",
+            )
+        if claims is not None:
+            user_id, user_name, roles = _identity_claims_to_identity(claims)
+            set_user_id(user_id)
+            set_user_name(user_name)
+            return AuthContext(
+                # A JWT never grants the site system-admin capability; that stays a
+                # deployment concern (X-System-Token). Moderation is roles-only.
+                is_admin=False,
+                acting_user_id=user_id,
+                acting_user_name=user_name,
+                is_market_moderation_admin=is_moderation_role(claims.get("roles")),
+                roles=roles,
+                ip_address=client_ip,
+                user_agent=ua,
+            )
+        if looks_like_jwt(token):
+            # A JWT-shaped token that fails verification must not fall back to the vendor path.
+            raise _http_exception(
+                status.HTTP_401_UNAUTHORIZED,
+                "Invalid or expired identity token",
+                error="auth_token_invalid",
+                auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+            )
     identity = await resolve_oauth_identity(request, authorization, x_oauth_provider)
     set_user_id(identity.user_id)
     set_user_name(identity.login)
@@ -391,6 +448,34 @@ async def resolve_viewer_context(
         token = extract_bearer_token(authorization) or ""
         if not token:
             return anonymous
+        # identity_center JWT 分支：先验签，成功即用 claims；JWT 形失败匿名，不回落厂商。
+        if identity_center_auth_enabled():
+            try:
+                claims = await verify_identity_center_token(token)
+            except IdentityCenterUnavailable:
+                # Only a JWT-shaped token can reach the verifier; surface the
+                # outage as 503 instead of an anonymous (→ 401) result.
+                if looks_like_jwt(token):
+                    raise _http_exception(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Authentication service unavailable",
+                        error="auth_service_unavailable",
+                        auth_error_code="SKILLHUB_IDENTITY_UNAVAILABLE",
+                    )
+                return anonymous
+            if claims is not None:
+                uid, login, roles = _identity_claims_to_identity(claims)
+                set_user_id(uid)
+                set_user_name(login)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    roles=roles,
+                )
+            if looks_like_jwt(token):
+                # A JWT-shaped token that fails verification is treated as anonymous (no vendor fallback).
+                return anonymous
         if is_session_token(token):
             record = get_session(token)
             if not record:
@@ -444,6 +529,27 @@ async def optional_auth(
         token = extract_bearer_token(authorization) or ""
         if not token:
             return
+        # identity_center JWT 分支：先验签，成功即用 claims；JWT 形失败匿名，不回落厂商。
+        if identity_center_auth_enabled():
+            try:
+                claims = await verify_identity_center_token(token)
+            except IdentityCenterUnavailable:
+                if looks_like_jwt(token):
+                    raise _http_exception(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Authentication service unavailable",
+                        error="auth_service_unavailable",
+                        auth_error_code="SKILLHUB_IDENTITY_UNAVAILABLE",
+                    )
+                return
+            if claims is not None:
+                uid, login, _ = _identity_claims_to_identity(claims)
+                set_user_id(uid)
+                set_user_name(login)
+                return
+            if looks_like_jwt(token):
+                # A JWT-shaped token that fails verification is treated as anonymous (no vendor fallback).
+                return
         if is_session_token(token):
             record = get_session(token)
             if record:

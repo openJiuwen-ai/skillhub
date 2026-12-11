@@ -96,7 +96,7 @@ export default function MyProfilePage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
-  const { user, isAuthenticated, logout, isMarketModerationAdmin } = useGitCodeAuth()
+  const { user, isAuthenticated, bootstrapping, logout, isMarketModerationAdmin } = useGitCodeAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
 
@@ -110,10 +110,10 @@ export default function MyProfilePage() {
   const [revokingGrantKey, setRevokingGrantKey] = useState<string | null>(null)
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated || bootstrapping) return
     setPostLoginRedirect(`/profile${location.search || '?tab=skill'}`)
     navigate('/login', { replace: true })
-  }, [isAuthenticated, location.search, navigate])
+  }, [isAuthenticated, bootstrapping, location.search, navigate])
 
   const tabParam = searchParams.get('tab')
 

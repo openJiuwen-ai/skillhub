@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 from fastapi import APIRouter, Header, Request, Response, status
 from fastapi.responses import RedirectResponse
+
 from plugins_market.core.auth import (
     extract_bearer_token,
     normalize_oauth_provider_header,
@@ -26,6 +27,13 @@ from plugins_market.core.auth import (
 )
 from plugins_market.core.config import settings
 from plugins_market.core.errors import BusinessError
+from plugins_market.core.identity_center import (
+    IdentityCenterUnavailable,
+    identity_center_auth_enabled,
+    is_moderation_role,
+    looks_like_jwt,
+    verify_identity_center_token,
+)
 from plugins_market.core.logging import get_logger
 from plugins_market.core.oauth_flow import (
     PENDING_TTL_SECONDS,
@@ -1300,6 +1308,51 @@ async def auth_me(
                 error="auth_header_missing",
                 error_code="SKILLHUB_AUTH_HEADER_MISSING",
             )
+        token = authorization[7:].strip()
+        # identity_center JWT 分支（配置 GATEWAY_IDENTITY_CENTER_URL 时）：先本地验签内部 JWT，
+        # 返回与厂商 /me 相同形状；JWT 形失败 401，不回落厂商；身份中心不可达 → 503。
+        if identity_center_auth_enabled():
+            try:
+                claims = await verify_identity_center_token(token)
+            except IdentityCenterUnavailable:
+                raise _oauth_api_error(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    message="Authentication service unavailable",
+                    error="auth_service_unavailable",
+                    error_code="SKILLHUB_IDENTITY_UNAVAILABLE",
+                )
+            if claims is not None:
+                uid = str(claims.get("sub") or "").strip()
+                name = str(claims.get("name") or uid).strip() or uid
+                bind_operation_actor(actor_id=uid, actor_name=name, actor_type="oauth_user")
+                logger.info(
+                    "oauthme",
+                    **complete_operation_result(
+                        result="success", provider="identity_center", user_id=uid
+                    ),
+                )
+                return ResponseModel(
+                    code=200,
+                    message="ok",
+                    data={
+                        "id": uid,
+                        "name": name,
+                        "login": uid,
+                        "avatar_url": None,
+                        "is_market_moderation_admin": is_moderation_role(
+                            claims.get("roles")
+                        ),
+                        # 前端从 /auth/me 获取 CSRF Cookie 名，不再硬编码（R5）。
+                        "csrf_cookie_name": settings.session_csrf_cookie_name,
+                    },
+                )
+            if looks_like_jwt(token):
+                raise _oauth_api_error(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    message="Invalid or expired token",
+                    error="auth_token_invalid",
+                    error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+                )
         if not settings.legacy_oauth_bearer_enabled:
             raise _oauth_api_error(
                 status_code=status.HTTP_401_UNAUTHORIZED,

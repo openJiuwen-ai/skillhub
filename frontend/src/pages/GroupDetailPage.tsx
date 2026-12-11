@@ -100,7 +100,7 @@ export default function GroupDetailPage() {
   const location = useLocation()
   const params = useParams()
   const queryClient = useQueryClient()
-  const { isAuthenticated, user } = useGitCodeAuth()
+  const { isAuthenticated, bootstrapping, user } = useGitCodeAuth()
   const groupId = params.groupId || ''
   const [memberPage, setMemberPage] = useState(1)
   const [memberPageSize, setMemberPageSize] = useState(20)
@@ -128,10 +128,10 @@ export default function GroupDetailPage() {
   const [revokingAssetId, setRevokingAssetId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated || bootstrapping) return
     setPostLoginRedirect(`/groups/${encodeURIComponent(groupId)}${location.search || ''}${location.hash || ''}`)
     navigate('/login', { replace: true })
-  }, [groupId, isAuthenticated, location.search, navigate])
+  }, [groupId, isAuthenticated, bootstrapping, location.search, navigate])
 
   const groupQuery = useQuery(['group', groupId], () => getGroup(groupId), {
     enabled: isAuthenticated && Boolean(groupId),

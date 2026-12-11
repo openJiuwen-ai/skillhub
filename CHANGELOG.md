@@ -12,6 +12,7 @@
 - 第四类 Agent 资产 **专家团**（`plugin_type` / `runtime.type` = `agent-group`，内层 `package_type` = `agent_group`；对象存储 `agent-groups/`）
 - **火爆值**（`hot_score`）：近 7 天下载、累计下载、浏览、点赞与收藏、评分加权后定时回写；市场「热门」按该分排序，条数上限 `MARKET_HOT_LIST_TOP_K`（`GET /site/config` 的 `hot_list_top_k`）。与推荐开关无关
 - 列表与详情返回 `publisher_official`：发布者 ID 为系统管理员账号时，前端显示官方徽标；`publisher_name` 仍为原名
+- 支持 **企业统一身份（identity_center 内部 JWT）**：配置 `GATEWAY_IDENTITY_CENTER_URL` 后后端先验签 identity_center 签发的 RS256 JWT（`sub→publisher_id`、`roles` 含 admin/reviewer→审核权限，`surface=user` 强制），JWT 形 token 验签失败立即 401 不回落厂商；前端以 `openjiuwen_user_access_token` 登录 cookie 为优先会话（首帧即登录、双会话并存时身份一致），网络抖动/5xx 不清除共享 cookie。未配置该 URL 时原有 GitCode/GitHub/AgentOS 与直连 Keycloak（identity extension）登录行为不变；与直连 Keycloak 方式**勿混用**（见「Keycloak 登录与 Skill 发布审核」0 节）
 - 用户文档体系：新用户入门、前端操作手册、角色与权限、场景化指引与 FAQ、环境配置说明（使用者）
 - 根目录 `CHANGELOG.md` 持续记录版本变更
 
