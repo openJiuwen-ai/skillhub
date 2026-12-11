@@ -63,7 +63,9 @@ export function getApiClient(): AxiosInstance {
         config.headers.Authorization = `Bearer ${identityToken}`
         delete config.headers['X-OAuth-Provider']
         ;(config as RetryableRequestConfig).__identityUsed = true
-      } else {
+      } else if ((config as RetryableRequestConfig).__identityUsed) {
+        // Only undo a bearer this interceptor injected itself (the 401 retry path).
+        // Never clobber Authorization / X-OAuth-Provider a caller set by hand.
         delete config.headers.Authorization
         delete config.headers['X-OAuth-Provider']
         ;(config as RetryableRequestConfig).__identityUsed = false

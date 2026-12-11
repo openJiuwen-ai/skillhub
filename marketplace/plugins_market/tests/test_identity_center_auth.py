@@ -15,7 +15,6 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
-
 from plugins_market.core import auth as auth_module
 from plugins_market.core import identity_center as identity_center_module
 from plugins_market.core.auth import (

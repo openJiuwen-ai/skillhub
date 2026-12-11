@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
+from typing import Optional
 
 from fastapi import Header, HTTPException, Request, status
 
 from common.security.security_utils import SecurityUtils
 from plugins_market.core.config import settings
-from plugins_market.core.context import set_user_id, set_user_name
 from plugins_market.core.errors import auth_error_payload, http_error_payload
+from plugins_market.core.logging import get_logger
+from plugins_market.core.context import set_user_id, set_user_name
 from plugins_market.core.identity_center import (
     IdentityCenterUnavailable,
     identity_center_auth_enabled,
@@ -20,7 +22,6 @@ from plugins_market.core.identity_center import (
     looks_like_jwt,
     verify_identity_center_token,
 )
-from plugins_market.core.logging import get_logger
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.core.session_store import (
@@ -56,7 +57,7 @@ def _http_exception(
     return HTTPException(status_code=status_code, detail=payload)
 
 
-def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: str | None) -> bool:
+def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: Optional[str]) -> bool:
     if is_system_admin:
         return True
     return is_market_moderation_username(acting_user_name)
@@ -66,11 +67,11 @@ def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: str 
 class AuthContext:
     is_admin: bool
     acting_user_id: str
-    acting_user_name: str | None = None
+    acting_user_name: Optional[str] = None
     is_market_moderation_admin: bool = False
     roles: tuple[str, ...] = ()
-    ip_address: str | None = None
-    user_agent: str | None = None
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,17 +85,17 @@ class OAuthIdentity:
     user_id: str
     login: str
     provider: str
-    provider_token: str | None = None
+    provider_token: Optional[str] = None
     is_session: bool = False
-    name: str | None = None
-    avatar_url: str | None = None
+    name: Optional[str] = None
+    avatar_url: Optional[str] = None
 
 
 SESSION_CSRF_HEADER = "X-CSRF-Token"
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
-def session_cookie_token(request: Request | None) -> str | None:
+def session_cookie_token(request: Optional[Request]) -> Optional[str]:
     if request is None:
         return None
     raw = request.cookies.get(settings.session_cookie_name) or ""
@@ -102,7 +103,7 @@ def session_cookie_token(request: Request | None) -> str | None:
     return token or None
 
 
-def validate_session_csrf(request: Request | None, record: dict) -> None:
+def validate_session_csrf(request: Optional[Request], record: dict) -> None:
     """Cookie 会话的写请求必须携带与会话记录一致的 X-CSRF-Token（双提交）。"""
     if request is None or request.method.upper() not in _UNSAFE_METHODS:
         return
@@ -145,9 +146,9 @@ def _identity_from_session_record(record: dict) -> OAuthIdentity:
 
 
 async def resolve_oauth_identity(
-    request: Request | None,
-    authorization: str | None = None,
-    x_oauth_provider: str | None = None,
+    request: Optional[Request],
+    authorization: Optional[str] = None,
+    x_oauth_provider: Optional[str] = None,
     *,
     enforce_csrf: bool = True,
 ) -> OAuthIdentity:
@@ -232,7 +233,7 @@ async def resolve_oauth_identity(
     )
 
 
-def _has_bearer(authorization: str | None) -> bool:
+def _has_bearer(authorization: Optional[str]) -> bool:
     return bool(
         authorization
         and authorization.strip().lower().startswith("bearer ")
@@ -240,7 +241,7 @@ def _has_bearer(authorization: str | None) -> bool:
     )
 
 
-def _has_system_token(x_system_token: str | None) -> bool:
+def _has_system_token(x_system_token: Optional[str]) -> bool:
     return bool(x_system_token is not None and x_system_token.strip())
 
 
@@ -248,7 +249,7 @@ def _resolved_system_admin_token() -> str:
     return SecurityUtils.get_decrypt_secret("SYSTEM_ADMIN_TOKEN", default="") or ""
 
 
-def extract_bearer_token(authorization: str | None) -> str | None:
+def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     if not _has_bearer(authorization):
         return None
     return authorization[7:].strip()
@@ -264,7 +265,7 @@ def _identity_claims_to_identity(claims: dict) -> tuple[str, str, tuple[str, ...
     return user_id, name, roles
 
 
-def normalize_oauth_provider_header(raw: str | None) -> str:
+def normalize_oauth_provider_header(raw: Optional[str]) -> str:
     """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400。"""
     if raw is None or not str(raw).strip():
         return "gitcode"
@@ -311,9 +312,9 @@ async def get_oauth_user_id(token: str, provider: str) -> str:
 
 async def require_auth(
     request: Request,
-    authorization: str | None = Header(None),
-    x_system_token: str | None = Header(None, alias="X-System-Token"),
-    x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
+    authorization: Optional[str] = Header(None),
+    x_system_token: Optional[str] = Header(None, alias="X-System-Token"),
+    x_oauth_provider: Optional[str] = Header(None, alias="X-OAuth-Provider"),
 ) -> AuthContext:
     """
     接口鉴权，三选一：
@@ -424,9 +425,9 @@ async def require_auth(
 
 async def resolve_viewer_context(
     request: Request,
-    authorization: str | None = Header(None),
-    x_system_token: str | None = Header(None, alias="X-System-Token"),
-    x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
+    authorization: Optional[str] = Header(None),
+    x_system_token: Optional[str] = Header(None, alias="X-System-Token"),
+    x_oauth_provider: Optional[str] = Header(None, alias="X-OAuth-Provider"),
 ) -> ViewerContext:
     """可选鉴权：无凭证/无效凭证视为匿名；会话 Cookie 的写请求仍校验 CSRF。"""
     anonymous = ViewerContext(user_id=None, user_login=None, is_system_admin=False)
@@ -513,9 +514,9 @@ async def resolve_viewer_context(
 
 async def optional_auth(
     request: Request,
-    authorization: str | None = Header(None),
-    x_system_token: str | None = Header(None, alias="X-System-Token"),
-    x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
+    authorization: Optional[str] = Header(None),
+    x_system_token: Optional[str] = Header(None, alias="X-System-Token"),
+    x_oauth_provider: Optional[str] = Header(None, alias="X-OAuth-Provider"),
 ) -> None:
     if _has_system_token(x_system_token):
         system_admin_token = _resolved_system_admin_token()

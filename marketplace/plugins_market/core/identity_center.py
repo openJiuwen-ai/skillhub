@@ -28,7 +28,6 @@ from typing import Any
 
 import httpx
 import jwt
-
 from plugins_market.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -253,12 +252,6 @@ def is_moderation_role(roles: Any) -> bool:
     return bool({str(role).strip().lower() for role in roles} & _MODERATION_ROLES)
 
 
-def is_admin_role(claims: dict[str, Any]) -> bool:
-    return bool(claims.get("is_admin", False)) or "admin" in {
-        str(role).strip().lower() for role in (claims.get("roles") or [])
-    }
-
-
 def looks_like_jwt(token: str) -> bool:
     """Whether the bearer string is a JWT-shaped token (three segments, JSON header with alg).
 
@@ -280,7 +273,6 @@ __all__ = [
     "IdentityCenterJwtVerifier",
     "IdentityCenterUnavailable",
     "identity_center_auth_enabled",
-    "is_admin_role",
     "is_moderation_role",
     "looks_like_jwt",
     "verify_identity_center_token",

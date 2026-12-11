@@ -18,7 +18,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 from fastapi import APIRouter, Header, Request, Response, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
 
 from plugins_market.core.auth import (
     extract_bearer_token,
@@ -49,14 +48,6 @@ from plugins_market.core.oauth_flow import (
 )
 from plugins_market.core.oauth_session_store import get_oauth_str_store
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
-from plugins_market.core.operation_log import (
-    bind_operation_actor,
-    bind_operation_resource,
-    complete_operation_result,
-    operation_log_fields,
-    safe_error_summary,
-)
-from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
     create_session,
@@ -68,6 +59,14 @@ from plugins_market.core.session_store import (
     is_session_token,
     revoke_provider_token,
 )
+from plugins_market.core.operation_log import (
+    bind_operation_actor,
+    bind_operation_resource,
+    complete_operation_result,
+    operation_log_fields,
+    safe_error_summary,
+)
+from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.identity_extensions.contracts import (
     AuthorizationStart,
     IdentityError,
@@ -79,6 +78,7 @@ from plugins_market.identity_extensions.operations import (
     oauth_operation_context,
 )
 from plugins_market.schemas.common import ResponseModel
+from pydantic import BaseModel, Field
 
 logger = get_logger(__name__)
 
