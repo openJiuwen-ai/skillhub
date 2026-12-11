@@ -1388,24 +1388,7 @@ def publish(
             message=r.get("error", "插件 changelog.log 上传失败"),
         )
 
-    storage_url = zip_key
-    published_at = datetime.fromtimestamp(
-        (version_row.create_time or asset.create_time) / 1000, tz=timezone.utc
-    ).isoformat()
-
-    return PluginPublishResult(
-        plugin_id=asset.asset_id,
-        asset_id=asset.asset_id,
-        name=asset.name,
-        display_name=asset.display_name,
-        version=version_row.version,
-        status=version_row.status or "ACTIVE",
-        published_at=published_at,
-        storage_url=storage_url,
-        plugin_type=asset.plugin_type,
-        asset_type=asset.asset_type,
-        publish_result=_resolved_version_publish_result_value(version_row),
-    )
+    return _make_publish_result(asset, version_row, zip_key)
 
 
 def _rows_pin_order_first(
