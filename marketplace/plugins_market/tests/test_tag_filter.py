@@ -344,6 +344,51 @@ def test_retrieval_returns_none_falls_back_to_db_like(monkeypatch):
     assert resp.total == 1
 
 
+def test_retrieval_total_is_not_capped_by_first_page_size(monkeypatch):
+    """关键词搜索的 total 不被首页页大小截断（#280）。
+
+    走真实 retrieval_search + 服从 top_k 的假索引管理器：命中 30 条资产、
+    page_size=12 时 total 必须是 30（修复前第 1 页候选被截到 12 条，total=12，
+    前端 totalPages 恒为 1，第二页永远翻不到）。第二页返回剩余 18 条。
+    """
+    total_assets = 30
+
+    class _TopKHonoringManager:
+        def is_ready(self, group: str) -> bool:
+            return True
+
+        def search(self, group: str, query: str, top_k: int, method: str = "embedding"):
+            return [f"s{i:02d}" for i in range(min(top_k, total_assets))]
+
+    monkeypatch.setattr(
+        "plugins_market.services.plugin.get_index_manager", lambda: _TopKHonoringManager()
+    )
+
+    db = _db()
+    for i in range(total_assets):
+        db.add(_skill(f"s{i:02d}", tags=None, name=f"skill-{i:02d}", short_desc="kw hit"))
+    db.commit()
+
+    q = PluginListQuery(plugin_type="skill", search_keyword="hit", page=1, page_size=12)
+    resp = list_plugins_service(q, db, None, viewer=_viewer(), use_retrieval_search=True)
+    assert resp.total == total_assets
+    assert len(resp.items) == 12
+    assert [it.asset_id for it in resp.items] == [f"s{i:02d}" for i in range(12)]
+
+    q2 = PluginListQuery(plugin_type="skill", search_keyword="hit", page=2, page_size=12)
+    resp2 = list_plugins_service(q2, db, None, viewer=_viewer(), use_retrieval_search=True)
+    assert resp2.total == total_assets
+    # 30 条 / 页 12：第 2 页 12 条（s12-s23），末页 6 条——第二页起可正常翻页
+    assert len(resp2.items) == 12
+    assert [it.asset_id for it in resp2.items] == [f"s{i:02d}" for i in range(12, 24)]
+
+    q3 = PluginListQuery(plugin_type="skill", search_keyword="hit", page=3, page_size=12)
+    resp3 = list_plugins_service(q3, db, None, viewer=_viewer(), use_retrieval_search=True)
+    assert resp3.total == total_assets
+    assert len(resp3.items) == 6
+    assert [it.asset_id for it in resp3.items] == [f"s{i:02d}" for i in range(24, 30)]
+
+
 def test_retrieval_returns_empty_returns_empty_page(monkeypatch):
     """检索返回 []（确认无命中）-> 返回空页，不回退 DB LIKE，守契约、保精度。
 
