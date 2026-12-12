@@ -656,6 +656,19 @@ def _resolve_publish_failed_reason(
     return conclusion or None
 
 
+def _cleanup_uploaded_objects(storage: S3StorageClient, keys: list[str]) -> None:
+    """发布失败时回滚本次新写入的对象，防止桶内孤儿（#259）。
+
+    仅清理「本次发布新写入、无既有版本行引用」的 key；删除失败只记 warning，
+    不掩盖原始发布异常。
+    """
+    for key in keys:
+        try:
+            storage.delete_object(key)
+        except Exception:
+            logger.warning("publish rollback: failed to delete uploaded object key=%s", key, exc_info=True)
+
+
 def _resolved_publish_result_value(asset: MarketAssetDB) -> str | None:
     return coalesce_skill_publish_result(
         getattr(asset, "publish_result", None),
@@ -1119,6 +1132,25 @@ def publish(
             },
         )
 
+    # 配额校验前移至任何对象写入之前：原顺序（上传 zip/icon/preview/readme 之后才校验）
+    # 在超限拒绝时会把已上传对象遗留成桶内孤儿（#259）。幂等重试（同版本同内容）
+    # 已在上方提前返回，不受影响。
+    if not existing_asset and is_skill_like_plugin_type(rt) and not is_system_admin_publisher:
+        max_skills = settings.max_skills_per_user
+        if max_skills > 0:
+            skill_count = asset_repo.count_skills_by_publisher(user_id)
+            if skill_count >= max_skills:
+                raise PublishError(
+                    code=409,
+                    error="skill_limit_exceeded",
+                    message=f"您已发布 {skill_count} 个 Skill，达到发布上限（最多 {max_skills} 个）",
+                )
+
+    # 回滚登记：仅收集「本次新写入、无既有版本行引用」的 key——新版本失败可安全删除；
+    # force 覆盖既有版本时 key 被既有版本行引用，删除会连带破坏线上版本，不参与回滚。
+    uploaded_keys: list[str] = []
+    rollback_new_artifacts = existing_version is None
+
     # 写入校验和/大小到对象 metadata，避免下载时读全量对象重复计算
     upload_metadata = {"sha256": computed, "size": str(content_size)}
     if is_app_asset:
@@ -1135,71 +1167,72 @@ def publish(
                 ),
             }
         )
-    upload_result = storage.upload_bytes(
-        content,
-        zip_key,
-        metadata=upload_metadata,
-    )
-    if not upload_result.get("success"):
-        raise PublishError(
-            code=500,
-            error="storage_error",
-            message=upload_result.get("error", "插件包上传失败"),
+    try:
+        upload_result = storage.upload_bytes(
+            content,
+            zip_key,
+            metadata=upload_metadata,
         )
-
-    if existing_version:
-        _invalidate_force_overwrite_raw_artifact(
-            storage,
-            publisher_id=user_id,
-            asset_id=asset_id,
-            version=version,
-            name=name,
-            plugin_type=plugin_type,
-        )
-
-    if icon_bytes:
-        icon_key = f"{version_dir}icon.png"
-        r = storage.upload_bytes(icon_bytes, icon_key)
-        if not r.get("success"):
+        if not upload_result.get("success"):
             raise PublishError(
                 code=500,
                 error="storage_error",
-                message=r.get("error", "插件图标上传失败"),
+                message=upload_result.get("error", "插件包上传失败"),
+            )
+        if rollback_new_artifacts:
+            uploaded_keys.append(zip_key)
+
+        if existing_version:
+            _invalidate_force_overwrite_raw_artifact(
+                storage,
+                publisher_id=user_id,
+                asset_id=asset_id,
+                version=version,
+                name=name,
+                plugin_type=plugin_type,
             )
 
-    if preview_bytes:
-        preview_key = f"{version_dir}preview.png"
-        r = storage.upload_bytes(preview_bytes, preview_key)
-        if not r.get("success"):
-            raise PublishError(
-                code=500,
-                error="storage_error",
-                message=r.get("error", "插件预览图上传失败"),
-            )
+        if icon_bytes:
+            icon_key = f"{version_dir}icon.png"
+            r = storage.upload_bytes(icon_bytes, icon_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件图标上传失败"),
+                )
+            if rollback_new_artifacts:
+                uploaded_keys.append(icon_key)
 
-    if detail_desc is not None:
-        readme_key = f"{version_dir}readme.md"
-        r = storage.upload_bytes(detail_desc.encode("utf-8"), readme_key)
-        if not r.get("success"):
-            raise PublishError(
-                code=500,
-                error="storage_error",
-                message=r.get("error", "插件 README 上传失败"),
-            )
+        if preview_bytes:
+            preview_key = f"{version_dir}preview.png"
+            r = storage.upload_bytes(preview_bytes, preview_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件预览图上传失败"),
+                )
+            if rollback_new_artifacts:
+                uploaded_keys.append(preview_key)
+
+        if detail_desc is not None:
+            readme_key = f"{version_dir}readme.md"
+            r = storage.upload_bytes(detail_desc.encode("utf-8"), readme_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件 README 上传失败"),
+                )
+            if rollback_new_artifacts:
+                uploaded_keys.append(readme_key)
+    except PublishError:
+        # 任一对象上传失败：回滚本次已写入的对象（#259），再抛原始发布异常
+        _cleanup_uploaded_objects(storage, uploaded_keys)
+        raise
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-
-    # Validate skill count for new skill assets (system admin is exempt).
-    if not existing_asset and is_skill_like_plugin_type(rt) and not is_system_admin_publisher:
-        max_skills = settings.max_skills_per_user
-        if max_skills > 0:
-            skill_count = asset_repo.count_skills_by_publisher(user_id)
-            if skill_count >= max_skills:
-                raise PublishError(
-                    code=409,
-                    error="skill_limit_exceeded",
-                    message=f"您已发布 {skill_count} 个 Skill，达到发布上限（最多 {max_skills} 个）",
-                )
 
     try:
         if not existing_asset:
@@ -1352,6 +1385,8 @@ def publish(
 
     except IntegrityError as e:
         db.rollback()
+        # DB 写入失败（含唯一键冲突转 PublishError）：回滚本次已上传对象，不留孤儿（#259）
+        _cleanup_uploaded_objects(storage, uploaded_keys)
         if _is_uk_publisher_name_error(e):
             raise PublishError(
                 code=409,
@@ -1365,6 +1400,10 @@ def publish(
                 message=f"插件版本 '{version}' 已存在，如需覆盖请勾选强制覆盖",
                 data={"existing_version": version},
             ) from e
+        raise
+    except PublishError:
+        # DB 段业务校验失败（如 plugin_type_immutable）：回滚本次已上传对象（#259）
+        _cleanup_uploaded_objects(storage, uploaded_keys)
         raise
 
     if (
