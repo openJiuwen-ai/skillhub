@@ -389,7 +389,11 @@ def test_publish_new_index_version_gc_load_and_broadcast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gc_calls: List[Dict[str, Any]] = []
-    monkeypatch.setattr(daily_rebuild, "_gc_old_indexes", lambda storage, prefix, max_versions=168: gc_calls.append({"prefix": prefix, "max": max_versions}))
+
+    def fake_gc(storage, prefix, max_versions=168):
+        gc_calls.append({"prefix": prefix, "max": max_versions})
+
+    monkeypatch.setattr(daily_rebuild, "_gc_old_indexes", fake_gc)
     index_manager = _FakeIndexManager()
     redis_client = _FakeRedis()
     daily_rebuild.publish_new_index_version(
