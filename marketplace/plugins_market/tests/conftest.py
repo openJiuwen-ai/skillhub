@@ -11,8 +11,20 @@ import pytest
 
 
 def _ensure_skill_review_stub() -> None:
+    """轻量环境缺 skill_review 时才 stub；真实包可导入时必须保留真实包。
+
+    整包 stub（sys.modules["skill_review"] = MagicMock）会拦截真实子模块的深层
+    导入：services.plugin 的 import 链（agentos_mapper -> skill_review.domain.
+    check_catalog）会在收集期报 ModuleNotFoundError: 'skill_review' is not a
+    package，导致 plugins_market/tests 全目录无法收集。
+    """
     if "skill_review.model.openai_compatible" in sys.modules:
         return
+    try:
+        import skill_review.model.openai_compatible  # noqa: F401
+        return
+    except Exception:
+        pass
     stub = MagicMock()
     sys.modules.setdefault("skill_review", stub)
     sys.modules.setdefault("skill_review.model", stub)
