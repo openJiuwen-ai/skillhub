@@ -484,6 +484,8 @@ async def lifespan(app: FastAPI):
             index_manager=index_manager,
             uri_scheme=uri_scheme,
             max_index_versions=settings.retrieval_index_max_versions,
+            # 与全量轨同源的构建配置(缺 embedding config 时增量产物无向量索引)
+            build_config=_index_build_config,
         )
 
         def _run_index_flush() -> None:
@@ -495,7 +497,9 @@ async def lifespan(app: FastAPI):
 
         async def _index_flush_job() -> None:
             loop = asyncio.get_running_loop()
-            # 常态秒级;混合窗口含 embedding 时放宽。须小于 flush 锁 TTL(900s)。
+            # 常态秒级;混合窗口含 embedding 时放宽。须显著小于 flush 锁
+            # TTL(3600s,见 index_flush._FLUSH_LOCK_TTL_SECONDS):超时只是放弃
+            # 协程等待,executor 线程仍在持锁运行,锁 TTL 保证期间无双消费者。
             try:
                 await asyncio.wait_for(loop.run_in_executor(None, _run_index_flush), timeout=600)
             except asyncio.TimeoutError:

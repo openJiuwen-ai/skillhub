@@ -6,7 +6,11 @@
 - 空队列空转,不触碰索引;
 - 全量重建进行中(flush 锁/全量锁被持)让路;
 - 处理成功 ACK 原始条目(含抵消项),失败条目留队下窗重试;
+- 基线必须是拼好 scheme/bucket 的完整 URI,build_config 透传给
+  IndexBuilder.add/delete(缺省时增量产物无向量索引);
 - 混合窗口先 delete 后 add,产出两个不同版本目录;
+- 发布前基线被全量轨超越时弃发并清理产物,条目留队重试;
+- flush 锁 compare-and-delete 释放,不误删他人锁;
 - publish_new_index_version(与全量共用的发布函数)的 GC/热载/广播行为。
 """
 
@@ -35,6 +39,13 @@ class _FakeConfig:
 
 class _FakeStorage:
     config = _FakeConfig()
+
+    def __init__(self) -> None:
+        self.delete_prefix_calls: List[str] = []
+
+    def delete_prefix(self, prefix: str) -> Dict[str, Any]:
+        self.delete_prefix_calls.append(prefix)
+        return {"success": True, "deleted": 0, "errors": []}
 
 
 class _FakeRedis:
@@ -81,6 +92,14 @@ class _FakeRedis:
     def exists(self, *keys: str) -> int:
         return int(any(key in self._strings or key in self._sets for key in keys))
 
+    def eval(self, script: str, numkeys: int, *args: str) -> int:
+        # compare-and-delete 语义(与 _RELEASE_LOCK_LUA 对应)
+        key, owner = args[0], args[1]
+        if self._strings.get(key) == owner:
+            self._strings.pop(key, None)
+            return 1
+        return 0
+
     def xadd(self, name: str, fields: Dict[str, str]) -> str:
         self.xadd_calls.append((name, dict(fields)))
         return "0-0"
@@ -92,26 +111,26 @@ class _RaisingRedis(_FakeRedis):
 
 
 class _FakeBuilder:
-    """IndexBuilder 替身:记录调用,可按操作注入失败。"""
+    """IndexBuilder 替身:记录调用(含 config 透传),可按操作注入失败。"""
 
     def __init__(self, fail_on: str | None = None) -> None:
         self.delete_calls: List[Dict[str, Any]] = []
         self.add_calls: List[Dict[str, Any]] = []
         self._fail_on = fail_on
 
-    def delete(self, item_paths, base_index_dir, output_dir, *, item_type) -> str:
+    def delete(self, item_paths, base_index_dir, output_dir, *, item_type, config=None) -> str:
         if self._fail_on == "delete":
             raise RuntimeError("delete boom")
         self.delete_calls.append(
-            {"paths": list(item_paths), "base": str(base_index_dir), "out": str(output_dir)}
+            {"paths": list(item_paths), "base": str(base_index_dir), "out": str(output_dir), "config": config}
         )
         return str(output_dir)
 
-    def add(self, item_paths, base_index_dir, output_dir, *, item_type) -> str:
+    def add(self, item_paths, base_index_dir, output_dir, *, item_type, config=None) -> str:
         if self._fail_on == "add":
             raise RuntimeError("add boom")
         self.add_calls.append(
-            {"paths": list(item_paths), "base": str(base_index_dir), "out": str(output_dir)}
+            {"paths": list(item_paths), "base": str(base_index_dir), "out": str(output_dir), "config": config}
         )
         return str(output_dir)
 
@@ -124,6 +143,9 @@ class _FakeIndexManager:
         self.load_calls.append((group, str(index_path)))
 
 
+# 真实 list_index_dirs 返回相对路径(不带 scheme/bucket);BASE_DIR 是
+# flush 应拼出的完整 URI,桩返回相对形态以覆盖基线补全逻辑
+BASE_DIR_RELATIVE = "skills-index/20261207000000"
 BASE_DIR = "obs://bucket-test/skills-index/20261207000000"
 
 
@@ -132,7 +154,7 @@ def _patch_daily_rebuild(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]
     published: List[Dict[str, Any]] = []
 
     def fake_list_index_dirs(storage, group_prefix):
-        return [BASE_DIR]
+        return [BASE_DIR_RELATIVE]
 
     def fake_publish(group, new_path_str, **kwargs):
         published.append({"group": group, "path": str(new_path_str), "kwargs": kwargs})
@@ -150,12 +172,15 @@ def _make_options(
     redis_client: _FakeRedis,
     builder: _FakeBuilder,
     index_manager: _FakeIndexManager | None = None,
+    storage: _FakeStorage | None = None,
+    build_config: Any = None,
 ) -> IndexFlushOptions:
     return IndexFlushOptions(
         group_prefixes={"skill": "skills-index"},
-        storage=_FakeStorage(),
+        storage=storage or _FakeStorage(),
         redis_client=redis_client,
         index_manager=index_manager,
+        build_config=build_config,
         builder=builder,
     )
 
@@ -225,11 +250,15 @@ def test_flush_add_only_publishes_and_acks(monkeypatch: pytest.MonkeyPatch) -> N
     redis_client = _FakeRedis()
     enqueue_index_changes(redis_client, "skill", added_paths=["p1", "p2"])
     builder = _FakeBuilder()
-    run_index_flush(_make_options(redis_client, builder))
+    build_config = object()
+    run_index_flush(_make_options(redis_client, builder, build_config=build_config))
     assert len(builder.add_calls) == 1
     call = builder.add_calls[0]
     assert call["paths"] == ["p1", "p2"]
+    # 基线必须是拼好 scheme/bucket 的完整 URI(相对路径会被当本地目录)
     assert call["base"] == BASE_DIR
+    # 构建配置须透传(缺省时增量产物无向量索引)
+    assert call["config"] is build_config
     assert call["out"].startswith("obs://bucket-test/skills-index/20261207010101")
     assert len(published) == 1
     assert published[0]["group"] == "skill"
@@ -243,11 +272,13 @@ def test_flush_remove_only_calls_delete(monkeypatch: pytest.MonkeyPatch) -> None
     redis_client = _FakeRedis()
     enqueue_index_changes(redis_client, "skill", removed_paths=["p1"])
     builder = _FakeBuilder()
-    run_index_flush(_make_options(redis_client, builder))
+    build_config = object()
+    run_index_flush(_make_options(redis_client, builder, build_config=build_config))
     assert builder.add_calls == []
     assert len(builder.delete_calls) == 1
     assert builder.delete_calls[0]["paths"] == ["p1"]
     assert builder.delete_calls[0]["base"] == BASE_DIR
+    assert builder.delete_calls[0]["config"] is build_config
     assert len(published) == 1
     assert redis_client.smembers(REMOVE_KEY) == set()
 
@@ -307,6 +338,51 @@ def test_flush_ignores_groups_not_in_options(monkeypatch: pytest.MonkeyPatch) ->
     run_index_flush(_make_options(redis_client, builder))
     assert builder.add_calls == []
     assert redis_client.smembers(OTHER_ADD_KEY) == {"p1"}
+
+
+def test_flush_defers_publish_when_baseline_superseded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """全量轨在本窗构建期间发布新版本:弃发并清理产物,条目留队下窗重试。"""
+    published = _patch_daily_rebuild(monkeypatch)
+    listing_calls = {"n": 0}
+
+    def fake_list_index_dirs(storage, group_prefix):
+        listing_calls["n"] += 1
+        if listing_calls["n"] == 1:
+            return [BASE_DIR_RELATIVE]
+        # 全量重建在本窗构建完成后发布了更新的版本
+        return ["skills-index/20261207999999", BASE_DIR_RELATIVE]
+
+    monkeypatch.setattr(daily_rebuild, "list_index_dirs", fake_list_index_dirs)
+    redis_client = _FakeRedis()
+    enqueue_index_changes(redis_client, "skill", added_paths=["p1"])
+    builder = _FakeBuilder()
+    storage = _FakeStorage()
+    run_index_flush(_make_options(redis_client, builder, storage=storage))
+    # 已构建但不发布,产物目录被清理(避免残留目录成为"最新版本")
+    assert len(builder.add_calls) == 1
+    assert published == []
+    assert storage.delete_prefix_calls == ["skills-index/20261207010101/"]
+    # 条目留队,下一窗口基于新基线重试(add/delete 幂等)
+    assert redis_client.smembers(ADD_KEY) == {"p1"}
+    # 锁正常释放,下窗可重试
+    assert redis_client.exists("retrieval:index:flush:lock") == 0
+
+
+def test_release_flush_lock_only_deletes_own_lock() -> None:
+    """compare-and-delete:不误删他人(TTL 过期后接棒者)持有的锁。"""
+    from plugins_market.retrieval.index_flush import (
+        _INDEX_FLUSH_LOCK_KEY,
+        _release_flush_lock,
+    )
+
+    redis_client = _FakeRedis()
+    redis_client.set(_INDEX_FLUSH_LOCK_KEY, "other-owner")
+    _release_flush_lock(redis_client, "my-owner")
+    assert redis_client.get(_INDEX_FLUSH_LOCK_KEY) == "other-owner"
+
+    redis_client.set(_INDEX_FLUSH_LOCK_KEY, "my-owner")
+    _release_flush_lock(redis_client, "my-owner")
+    assert redis_client.get(_INDEX_FLUSH_LOCK_KEY) is None
 
 
 def test_publish_new_index_version_gc_load_and_broadcast(
