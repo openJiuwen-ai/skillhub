@@ -772,6 +772,33 @@ def _run_skill_tag_refresh(
             )
 
 
+def publish_new_index_version(
+    group: str,
+    new_path_str: str,
+    *,
+    storage,
+    group_prefix: str,
+    index_manager=None,
+    redis_client=None,
+    max_index_versions: int = _MAX_INDEX_VERSIONS,
+) -> None:
+    """发布新索引版本:GC 旧版本、本副本 RCU 热加载、广播其他副本 reload。
+
+    全量重建(rebuild_one_group)与事件增量 flush(index_flush)共用,
+    保证两条轨道产出的版本以完全一致的方式生效。
+    """
+    _gc_old_indexes(storage, group_prefix, max_versions=max_index_versions)
+
+    if index_manager is not None:
+        index_manager.load(group, new_path_str)
+
+    if redis_client is not None:
+        try:
+            redis_client.xadd(_RELOAD_STREAM, {"group": group, "index_path": new_path_str})
+        except Exception as exc:
+            logger.warning("broadcast reload failed group=%s: %s", group, exc)
+
+
 def rebuild_one_group(
     group: str,
     db,
@@ -897,16 +924,15 @@ def rebuild_one_group(
             # Category build/refresh failure should not break index rebuild availability.
             logger.warning("skill category build/refresh skipped: %s", exc, exc_info=True)
 
-    _gc_old_indexes(storage, group_prefix, max_versions=max_index_versions)
-
-    if index_manager is not None:
-        index_manager.load(group, new_path_str)
-
-    if redis_client is not None:
-        try:
-            redis_client.xadd(_RELOAD_STREAM, {"group": group, "index_path": new_path_str})
-        except Exception as exc:
-            logger.warning("broadcast reload failed group=%s: %s", group, exc)
+    publish_new_index_version(
+        group,
+        new_path_str,
+        storage=storage,
+        group_prefix=group_prefix,
+        index_manager=index_manager,
+        redis_client=redis_client,
+        max_index_versions=max_index_versions,
+    )
 
     return new_path_str
 
