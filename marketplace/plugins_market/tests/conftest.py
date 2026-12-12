@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from unittest.mock import MagicMock
 
 import pytest
+
+_logger = logging.getLogger(__name__)
 
 
 def _ensure_skill_review_stub() -> None:
@@ -29,7 +32,7 @@ def _ensure_skill_review_stub() -> None:
     except Exception as exc:  # noqa: BLE001
         # 真实包存在但 import 期破损（依赖缺失/合并冲突破坏）：显式告警，防止
         # 静默回退 stub 造成测试假绿（G.ERR.07：不得无声抑制异常）
-        print(f"[conftest] skill_review import failed ({exc!r}); falling back to MagicMock stub", file=sys.stderr)
+        _logger.warning("skill_review import failed (%r); falling back to MagicMock stub", exc)
     stub = MagicMock()
     sys.modules.setdefault("skill_review", stub)
     sys.modules.setdefault("skill_review.model", stub)
