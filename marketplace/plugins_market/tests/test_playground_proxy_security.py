@@ -135,8 +135,11 @@ def test_proxy_session_routes_use_registered_owner_not_client_header() -> None:
 
 
 def test_session_owner_check_fails_closed_when_record_missing() -> None:
-    """归属校验 fail-closed（#261）：会话记录缺失（Redis 重启/TTL 淘汰/多实例不共享
-    state store）时拒绝，防止仅凭已知 session_id 越权操作他人会话。"""
+    """归属校验 fail-closed（#261）：会话记录缺失时拒绝。
+
+    记录缺失（Redis 重启/TTL 淘汰/多实例不共享 state store）时拒绝，
+    防止仅凭已知 session_id 越权操作他人会话。
+    """
     store = MemoryPlaygroundStateStore()
     auth = AuthContext(is_admin=False, acting_user_id="user-a")
     with patch.object(playground_proxy, "_store", return_value=store):
@@ -147,8 +150,10 @@ def test_session_owner_check_fails_closed_when_record_missing() -> None:
 
 
 def test_session_owner_check_fails_closed_when_record_has_no_owner() -> None:
-    """归属校验 fail-closed（#261）：记录存在但无归属（user_id 为空）同样拒绝，
-    孤儿会话不得被任意用户驱动。"""
+    """归属校验 fail-closed（#261）：记录存在但无归属（user_id 为空）同样拒绝。
+
+    孤儿会话不得被任意用户驱动。
+    """
     store = MemoryPlaygroundStateStore()
     _run(store.register_session(
         "session-orphan", PlaygroundSessionRecord("", token="capability"), 3600,
