@@ -217,15 +217,20 @@ def test_retrieval_search_routes_by_agent_asset_type() -> None:
 
 
 def test_retrieval_search_requests_full_candidate_set_not_page_sized() -> None:
-    """检索候选集不被页大小截断（#280）：按 page*page_size 截断会使第 1 页候选
-    就等于页大小，total 恒 <= page_size，前端 totalPages 恒为 1。"""
+    """检索候选集不被页大小截断（#280）。
+
+    按 page*page_size 截断会使第 1 页候选就等于页大小，total 恒 <= page_size，
+    前端 totalPages 恒为 1。
+    """
     requested_top_k: list[int] = []
 
     class Manager:
-        def is_ready(self, group: str) -> bool:
+        @staticmethod
+        def is_ready(group: str) -> bool:
             return True
 
-        def search(self, group: str, query: str, top_k: int, method: str = "embedding") -> list[str]:
+        @staticmethod
+        def search(group: str, query: str, top_k: int, method: str = "embedding") -> list[str]:
             requested_top_k.append(top_k)
             return [f"asset-{i}" for i in range(top_k)]
 

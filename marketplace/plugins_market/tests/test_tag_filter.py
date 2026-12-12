@@ -354,10 +354,12 @@ def test_retrieval_total_is_not_capped_by_first_page_size(monkeypatch):
     total_assets = 30
 
     class _TopKHonoringManager:
-        def is_ready(self, group: str) -> bool:
+        @staticmethod
+        def is_ready(group: str) -> bool:
             return True
 
-        def search(self, group: str, query: str, top_k: int, method: str = "embedding"):
+        @staticmethod
+        def search(group: str, query: str, top_k: int, method: str = "embedding"):
             return [f"s{i:02d}" for i in range(min(top_k, total_assets))]
 
     monkeypatch.setattr(
