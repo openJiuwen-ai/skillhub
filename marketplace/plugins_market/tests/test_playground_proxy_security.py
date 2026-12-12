@@ -132,3 +132,55 @@ def test_proxy_session_routes_use_registered_owner_not_client_header() -> None:
         assert raised.value.status_code == 403
 
     assert captured == [{"marketplace-user-id": "user-a"}]
+
+
+def test_session_owner_check_fails_closed_when_record_missing() -> None:
+    """归属校验 fail-closed（#261）：会话记录缺失时拒绝。
+
+    记录缺失（Redis 重启/TTL 淘汰/多实例不共享 state store）时拒绝，
+    防止仅凭已知 session_id 越权操作他人会话。
+    """
+    store = MemoryPlaygroundStateStore()
+    auth = AuthContext(is_admin=False, acting_user_id="user-a")
+    with patch.object(playground_proxy, "_store", return_value=store):
+        with pytest.raises(HTTPException) as raised:
+            _run(playground_proxy._ensure_session_owner("missing-session", auth))
+    assert raised.value.status_code == 404
+    assert raised.value.detail["error"] == "session_not_found"
+
+
+def test_session_owner_check_fails_closed_when_record_has_no_owner() -> None:
+    """归属校验 fail-closed（#261）：记录存在但无归属（user_id 为空）同样拒绝。
+
+    孤儿会话不得被任意用户驱动。
+    """
+    store = MemoryPlaygroundStateStore()
+    _run(store.register_session(
+        "session-orphan", PlaygroundSessionRecord("", token="capability"), 3600,
+    ))
+    auth = AuthContext(is_admin=False, acting_user_id="user-a")
+    with patch.object(playground_proxy, "_store", return_value=store):
+        with pytest.raises(HTTPException) as raised:
+            _run(playground_proxy._ensure_session_owner("session-orphan", auth))
+    assert raised.value.status_code == 403
+    assert raised.value.detail["error"] == "session_orphaned"
+
+
+def test_session_owner_check_keeps_owner_mismatch_and_admin_exempt() -> None:
+    """归属校验（#261）：他人会话仍 403；管理员豁免语义不变。"""
+    store = MemoryPlaygroundStateStore()
+    _run(store.register_session(
+        "session-b", PlaygroundSessionRecord("user-b", token=""), 3600,
+    ))
+    with patch.object(playground_proxy, "_store", return_value=store):
+        with pytest.raises(HTTPException) as raised:
+            _run(playground_proxy._ensure_session_owner(
+                "session-b", AuthContext(is_admin=False, acting_user_id="user-a"),
+            ))
+        assert raised.value.status_code == 403
+        assert raised.value.detail["error"] == "not_your_session"
+
+        # 管理员豁免不因 fail-closed 收紧而变化
+        _run(playground_proxy._ensure_session_owner(
+            "session-b", AuthContext(is_admin=True, acting_user_id="admin"),
+        ))

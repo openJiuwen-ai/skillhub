@@ -100,11 +100,26 @@ async def _check_session_token(session_id: str, request: Request) -> bool:
 
 
 async def _ensure_session_owner(session_id: str, auth: AuthContext) -> None:
-    """归属校验：记录不存在时放行（避免重启锁死）。"""
+    """归属校验 fail-closed：记录缺失/无归属即拒绝（与 _check_session_token 同策略）。
+
+    记录缺失（Redis 重启 / TTL 淘汰 / 多实例 state store 不共享）时若放行，
+    已知 session_id 即可越权驱动他人会话（send_message / delete_session /
+    upload_file 等全部会话级路径），故统一拒绝。
+    """
     if auth.is_admin:
         return
     rec = await _store().get_session(session_id)
-    if rec is not None and rec.user_id and rec.user_id != auth.acting_user_id:
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "session_not_found", "message": "Playground 会话不存在或已失效"},
+        )
+    if not (rec.user_id or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "session_orphaned", "message": "Playground 会话缺少归属信息，已拒绝操作"},
+        )
+    if rec.user_id != auth.acting_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "not_your_session", "message": "无权操作他人的 Playground 会话"},
