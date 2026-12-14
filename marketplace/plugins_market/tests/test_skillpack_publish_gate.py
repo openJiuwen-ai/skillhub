@@ -411,6 +411,23 @@ def test_pack_form_override_approves_and_downloads_with_stored_artifact_checksum
         assert json.loads(archive.read(f"{outer}/{_PACK_NAME}/skillpack.lock.json")) == lock
 
 
+@pytest.mark.parametrize("visibility", ["public", "private"])
+def test_skill_publish_returns_stored_visibility_on_upload_and_retry(hub, visibility):
+    content = _zip("publish-visibility")
+    first = _publish(hub, content, visibility=visibility)
+    asset = hub.db.get(MarketAssetDB, first.asset_id)
+    assert first.visibility == asset.visibility == visibility
+    assert first.deduplicated is False
+
+    stored_objects = dict(hub.storage.objects)
+    repeated = _publish(hub, content, visibility=visibility)
+    assert repeated.visibility == asset.visibility
+    assert repeated.asset_id == first.asset_id
+    assert repeated.deduplicated is True
+    assert hub.db.query(MarketAssetVersionDB).filter_by(asset_id=first.asset_id).count() == 1
+    assert hub.storage.objects == stored_objects
+
+
 def test_same_upload_and_form_override_remains_idempotent(hub):
     members = _members(hub)
     uploaded = _zip(_PACK_NAME, members=members, lock=_lock(members))
