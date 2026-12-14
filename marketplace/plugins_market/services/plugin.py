@@ -1119,6 +1119,19 @@ def publish(
             },
         )
 
+    # Validate skill count for new skill assets (system admin is exempt).
+    # Must run before any object upload so a rejected publish does not leave orphans.
+    if not existing_asset and is_skill_like_plugin_type(rt) and not is_system_admin_publisher:
+        max_skills = settings.max_skills_per_user
+        if max_skills > 0:
+            skill_count = asset_repo.count_skills_by_publisher(user_id)
+            if skill_count >= max_skills:
+                raise PublishError(
+                    code=409,
+                    error="skill_limit_exceeded",
+                    message=f"您已发布 {skill_count} 个 Skill，达到发布上限（最多 {max_skills} 个）",
+                )
+
     # 写入校验和/大小到对象 metadata，避免下载时读全量对象重复计算
     upload_metadata = {"sha256": computed, "size": str(content_size)}
     if is_app_asset:
@@ -1135,192 +1148,133 @@ def publish(
                 ),
             }
         )
-    upload_result = storage.upload_bytes(
-        content,
-        zip_key,
-        metadata=upload_metadata,
-    )
-    if not upload_result.get("success"):
-        raise PublishError(
-            code=500,
-            error="storage_error",
-            message=upload_result.get("error", "插件包上传失败"),
-        )
-
-    if existing_version:
-        _invalidate_force_overwrite_raw_artifact(
-            storage,
-            publisher_id=user_id,
-            asset_id=asset_id,
-            version=version,
-            name=name,
-            plugin_type=plugin_type,
-        )
-
-    if icon_bytes:
-        icon_key = f"{version_dir}icon.png"
-        r = storage.upload_bytes(icon_bytes, icon_key)
-        if not r.get("success"):
-            raise PublishError(
-                code=500,
-                error="storage_error",
-                message=r.get("error", "插件图标上传失败"),
-            )
-
-    if preview_bytes:
-        preview_key = f"{version_dir}preview.png"
-        r = storage.upload_bytes(preview_bytes, preview_key)
-        if not r.get("success"):
-            raise PublishError(
-                code=500,
-                error="storage_error",
-                message=r.get("error", "插件预览图上传失败"),
-            )
-
-    if detail_desc is not None:
-        readme_key = f"{version_dir}readme.md"
-        r = storage.upload_bytes(detail_desc.encode("utf-8"), readme_key)
-        if not r.get("success"):
-            raise PublishError(
-                code=500,
-                error="storage_error",
-                message=r.get("error", "插件 README 上传失败"),
-            )
-
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-
-    # Validate skill count for new skill assets (system admin is exempt).
-    if not existing_asset and is_skill_like_plugin_type(rt) and not is_system_admin_publisher:
-        max_skills = settings.max_skills_per_user
-        if max_skills > 0:
-            skill_count = asset_repo.count_skills_by_publisher(user_id)
-            if skill_count >= max_skills:
-                raise PublishError(
-                    code=409,
-                    error="skill_limit_exceeded",
-                    message=f"您已发布 {skill_count} 个 Skill，达到发布上限（最多 {max_skills} 个）",
-                )
-
-    try:
-        if not existing_asset:
-            # 新建插件：插入主表 + 版本表（审核态在版本上，主表由聚合重算）
-            mod_st, mod_rs = _moderation_for_publish(user_id=user_id, plugin_type=plugin_type)
-            asset_obj = MarketAssetDB(
-                asset_id=asset_id,
-                asset_type=asset_type,
-                name=name,
-                display_name=display_name,
-                short_desc=short_desc,
-                detail_desc=detail_desc,
+    # Force overwrite reuses the live version's object keys. Do not roll those
+    # back on a later PublishError, or a failed overwrite would delete the
+    # already-published zip/icon/preview/readme. New assets and new versions
+    # still use fresh keys and should be cleaned up.
+    # A renamed force overwrite writes a new zip_key under the same version
+    # dir; that new object is not live and must still be rolled back.
+    force_overwrite = bool(existing_version and force)
+    live_zip_key = None
+    if force_overwrite:
+        if existing_asset is not None:
+            live_zip_key = _build_storage_path(
                 publisher_id=user_id,
-                publisher_name=publisher_name,
-                tags=tags if tags else None,
-                status="PUBLISHED",
-                plugin_type=plugin_type,
-                publish_result=initial_publish_result,
-                visibility=asset_visibility,
-                latest_version=version,
-                create_time=now_ms,
-                update_time=now_ms,
-            )
-            version_obj = MarketAssetVersionDB(
-                version_id=uuid.uuid4().hex,
                 asset_id=asset_id,
                 version=version,
-                changelog=version_desc,
-                status="ACTIVE",
-                create_time=now_ms,
-                file_path=file_path,
-                artifact_sha256=computed,
-                has_icon=bool(icon_bytes),
-                has_preview=bool(preview_bytes),
-                moderation_status=mod_st,
-                moderation_reject_reason=mod_rs if mod_st == MODERATION_REJECTED else None,
-                publish_result=initial_version_publish_result,
+                asset_name=existing_asset.name,
+                asset_type=asset_type,
+                plugin_type=plugin_type,
             )
-            db.add(asset_obj)
-            db.add(version_obj)
-            if needs_system_review:
-                initialize_skill_review(
-                    db=db,
-                    asset_id=asset_id,
-                    version_id=version_obj.version_id,
-                    created_at=now_ms,
-                )
-            _apply_skill_asset_aggregate_from_versions(db, asset_id)
-            db.commit()
-            db.refresh(asset_obj)
-            db.refresh(version_obj)
-            asset = asset_obj
-            version_row = version_obj
-        else:
-            # 已有插件：更新主表 + 新增或覆盖版本（不直接写主表审核态）
-            mod_st, mod_rs = _moderation_for_publish(user_id=user_id, plugin_type=plugin_type)
-            had_any_approved_version = (
-                _compute_latest_approved_skill_version_row(
-                    asset_id=asset_id,
-                    version_repo=version_repo,
-                )
-                is not None
-            )
-            skip_listing_fields_for_pending_skill = (
-                is_moderated_market_asset_type(plugin_type)
-                and mod_st == MODERATION_PENDING
-                and had_any_approved_version
-            )
+    uploaded_keys: list[str] = []
 
-            existing_plugin_type = (
-                normalize_skill_like_plugin_type(existing_asset.plugin_type)
-                or (existing_asset.plugin_type or "").strip().lower()
-                or None
-            )
-            incoming_plugin_type = (
-                normalize_skill_like_plugin_type(plugin_type)
-                or (plugin_type or "").strip().lower()
-                or None
-            )
-            canonical_plugin_type = incoming_plugin_type or existing_plugin_type or None
-            # plugin_type 一经确定即不可变：已发布资产新增版本时，skill 与 swarmskill 之间任意方向的
-            # 变更都拒绝（包括 skill→swarmskill 的“升级”），避免同一资产跨类型漂移。
-            if existing_plugin_type and incoming_plugin_type and existing_plugin_type != incoming_plugin_type:
-                if existing_plugin_type == "swarmskill" and incoming_plugin_type == "skill":
-                    msg = (
-                        "该资产为团队技能（plugin_type=swarmskill），不能降级为普通技能；"
-                        "请确认 SKILL.md 的 kind 字段是否被误删（应为 team-skill / swarm-skill）"
+    def _track_uploaded_key(key: str) -> None:
+        if not force_overwrite:
+            uploaded_keys.append(key)
+            return
+        if key != zip_key:
+            return
+        if live_zip_key is None:
+            return
+        if key == live_zip_key:
+            return
+        uploaded_keys.append(key)
+
+    def _cleanup_uploaded_objects() -> None:
+        for key in uploaded_keys:
+            try:
+                result = storage.delete_object(key)
+                if not result.get("success"):
+                    logger.warning(
+                        "failed to delete leftover publish object %s: %s",
+                        key,
+                        result.get("error"),
                     )
-                else:
-                    msg = (
-                        f"该资产 plugin_type 已为 '{existing_plugin_type}'，"
-                        f"本次包派生为 '{incoming_plugin_type}'，类型不可变"
-                    )
-                raise PublishError(code=422, error="plugin_type_immutable", message=msg)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("failed to delete leftover publish object %s: %s", key, exc)
 
-            existing_asset.name = name
-            existing_asset.latest_version = version
-            existing_asset.update_time = now_ms
-            existing_asset.publisher_name = publisher_name
-            existing_asset.plugin_type = canonical_plugin_type
-            existing_asset.publish_result = initial_publish_result
-            if not skip_listing_fields_for_pending_skill:
-                existing_asset.display_name = display_name
-                existing_asset.short_desc = short_desc
-                existing_asset.detail_desc = detail_desc
-                existing_asset.tags = tags if tags else None
+    try:
+        upload_result = storage.upload_bytes(
+            content,
+            zip_key,
+            metadata=upload_metadata,
+        )
+        if not upload_result.get("success"):
+            raise PublishError(
+                code=500,
+                error="storage_error",
+                message=upload_result.get("error", "插件包上传失败"),
+            )
+        _track_uploaded_key(zip_key)
 
-            if existing_version and force:
-                existing_version.changelog = version_desc
-                existing_version.status = "ACTIVE"
-                existing_version.create_time = now_ms
-                existing_version.file_path = file_path
-                existing_version.artifact_sha256 = computed
-                existing_version.has_icon = bool(icon_bytes)
-                existing_version.has_preview = bool(preview_bytes)
-                existing_version.moderation_status = mod_st
-                existing_version.moderation_reject_reason = mod_rs if mod_st == MODERATION_REJECTED else None
-                existing_version.publish_result = initial_version_publish_result
-                version_row = existing_version
-            else:
-                version_row = MarketAssetVersionDB(
+        if existing_version:
+            _invalidate_force_overwrite_raw_artifact(
+                storage,
+                publisher_id=user_id,
+                asset_id=asset_id,
+                version=version,
+                name=name,
+                plugin_type=plugin_type,
+            )
+
+        if icon_bytes:
+            icon_key = f"{version_dir}icon.png"
+            r = storage.upload_bytes(icon_bytes, icon_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件图标上传失败"),
+                )
+            _track_uploaded_key(icon_key)
+
+        if preview_bytes:
+            preview_key = f"{version_dir}preview.png"
+            r = storage.upload_bytes(preview_bytes, preview_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件预览图上传失败"),
+                )
+            _track_uploaded_key(preview_key)
+
+        if detail_desc is not None:
+            readme_key = f"{version_dir}readme.md"
+            r = storage.upload_bytes(detail_desc.encode("utf-8"), readme_key)
+            if not r.get("success"):
+                raise PublishError(
+                    code=500,
+                    error="storage_error",
+                    message=r.get("error", "插件 README 上传失败"),
+                )
+            _track_uploaded_key(readme_key)
+
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        try:
+            if not existing_asset:
+                # 新建插件：插入主表 + 版本表（审核态在版本上，主表由聚合重算）
+                mod_st, mod_rs = _moderation_for_publish(user_id=user_id, plugin_type=plugin_type)
+                asset_obj = MarketAssetDB(
+                    asset_id=asset_id,
+                    asset_type=asset_type,
+                    name=name,
+                    display_name=display_name,
+                    short_desc=short_desc,
+                    detail_desc=detail_desc,
+                    publisher_id=user_id,
+                    publisher_name=publisher_name,
+                    tags=tags if tags else None,
+                    status="PUBLISHED",
+                    plugin_type=plugin_type,
+                    publish_result=initial_publish_result,
+                    visibility=asset_visibility,
+                    latest_version=version,
+                    create_time=now_ms,
+                    update_time=now_ms,
+                )
+                version_obj = MarketAssetVersionDB(
                     version_id=uuid.uuid4().hex,
                     asset_id=asset_id,
                     version=version,
@@ -1335,37 +1289,141 @@ def publish(
                     moderation_reject_reason=mod_rs if mod_st == MODERATION_REJECTED else None,
                     publish_result=initial_version_publish_result,
                 )
-                db.add(version_row)
-            if needs_system_review:
-                initialize_skill_review(
-                    db=db,
-                    asset_id=asset_id,
-                    version_id=version_row.version_id,
-                    created_at=now_ms,
+                db.add(asset_obj)
+                db.add(version_obj)
+                if needs_system_review:
+                    initialize_skill_review(
+                        db=db,
+                        asset_id=asset_id,
+                        version_id=version_obj.version_id,
+                        created_at=now_ms,
+                    )
+                _apply_skill_asset_aggregate_from_versions(db, asset_id)
+                db.commit()
+                db.refresh(asset_obj)
+                db.refresh(version_obj)
+                asset = asset_obj
+                version_row = version_obj
+            else:
+                # 已有插件：更新主表 + 新增或覆盖版本（不直接写主表审核态）
+                mod_st, mod_rs = _moderation_for_publish(user_id=user_id, plugin_type=plugin_type)
+                had_any_approved_version = (
+                    _compute_latest_approved_skill_version_row(
+                        asset_id=asset_id,
+                        version_repo=version_repo,
+                    )
+                    is not None
                 )
-            db.add(existing_asset)
-            _apply_skill_asset_aggregate_from_versions(db, asset_id)
-            db.commit()
-            db.refresh(existing_asset)
-            db.refresh(version_row)
-            asset = existing_asset
+                skip_listing_fields_for_pending_skill = (
+                    is_moderated_market_asset_type(plugin_type)
+                    and mod_st == MODERATION_PENDING
+                    and had_any_approved_version
+                )
 
-    except IntegrityError as e:
-        db.rollback()
-        if _is_uk_publisher_name_error(e):
-            raise PublishError(
-                code=409,
-                error="plugin_name_exists",
-                message=f"您已发布过同名插件 '{name}'，请使用其他名称或为现有插件添加新版本",
-            ) from e
-        if _is_uk_asset_version_error(e):
-            raise PublishError(
-                code=409,
-                error="version_exists",
-                message=f"插件版本 '{version}' 已存在，如需覆盖请勾选强制覆盖",
-                data={"existing_version": version},
-            ) from e
+                existing_plugin_type = (
+                    normalize_skill_like_plugin_type(existing_asset.plugin_type)
+                    or (existing_asset.plugin_type or "").strip().lower()
+                    or None
+                )
+                incoming_plugin_type = (
+                    normalize_skill_like_plugin_type(plugin_type)
+                    or (plugin_type or "").strip().lower()
+                    or None
+                )
+                canonical_plugin_type = incoming_plugin_type or existing_plugin_type or None
+                # plugin_type 一经确定即不可变：已发布资产新增版本时，skill 与 swarmskill 之间任意方向的
+                # 变更都拒绝（包括 skill→swarmskill 的“升级”），避免同一资产跨类型漂移。
+                if existing_plugin_type and incoming_plugin_type and existing_plugin_type != incoming_plugin_type:
+                    if existing_plugin_type == "swarmskill" and incoming_plugin_type == "skill":
+                        msg = (
+                            "该资产为团队技能（plugin_type=swarmskill），不能降级为普通技能；"
+                            "请确认 SKILL.md 的 kind 字段是否被误删（应为 team-skill / swarm-skill）"
+                        )
+                    else:
+                        msg = (
+                            f"该资产 plugin_type 已为 '{existing_plugin_type}'，"
+                            f"本次包派生为 '{incoming_plugin_type}'，类型不可变"
+                        )
+                    raise PublishError(code=422, error="plugin_type_immutable", message=msg)
+
+                existing_asset.name = name
+                existing_asset.latest_version = version
+                existing_asset.update_time = now_ms
+                existing_asset.publisher_name = publisher_name
+                existing_asset.plugin_type = canonical_plugin_type
+                existing_asset.publish_result = initial_publish_result
+                if not skip_listing_fields_for_pending_skill:
+                    existing_asset.display_name = display_name
+                    existing_asset.short_desc = short_desc
+                    existing_asset.detail_desc = detail_desc
+                    existing_asset.tags = tags if tags else None
+
+                if existing_version and force:
+                    existing_version.changelog = version_desc
+                    existing_version.status = "ACTIVE"
+                    existing_version.create_time = now_ms
+                    existing_version.file_path = file_path
+                    existing_version.artifact_sha256 = computed
+                    existing_version.has_icon = bool(icon_bytes)
+                    existing_version.has_preview = bool(preview_bytes)
+                    existing_version.moderation_status = mod_st
+                    existing_version.moderation_reject_reason = mod_rs if mod_st == MODERATION_REJECTED else None
+                    existing_version.publish_result = initial_version_publish_result
+                    version_row = existing_version
+                else:
+                    version_row = MarketAssetVersionDB(
+                        version_id=uuid.uuid4().hex,
+                        asset_id=asset_id,
+                        version=version,
+                        changelog=version_desc,
+                        status="ACTIVE",
+                        create_time=now_ms,
+                        file_path=file_path,
+                        artifact_sha256=computed,
+                        has_icon=bool(icon_bytes),
+                        has_preview=bool(preview_bytes),
+                        moderation_status=mod_st,
+                        moderation_reject_reason=mod_rs if mod_st == MODERATION_REJECTED else None,
+                        publish_result=initial_version_publish_result,
+                    )
+                    db.add(version_row)
+                if needs_system_review:
+                    initialize_skill_review(
+                        db=db,
+                        asset_id=asset_id,
+                        version_id=version_row.version_id,
+                        created_at=now_ms,
+                    )
+                db.add(existing_asset)
+                _apply_skill_asset_aggregate_from_versions(db, asset_id)
+                db.commit()
+                db.refresh(existing_asset)
+                db.refresh(version_row)
+                asset = existing_asset
+
+        except IntegrityError as e:
+            db.rollback()
+            if _is_uk_publisher_name_error(e):
+                raise PublishError(
+                    code=409,
+                    error="plugin_name_exists",
+                    message=f"您已发布过同名插件 '{name}'，请使用其他名称或为现有插件添加新版本",
+                ) from e
+            if _is_uk_asset_version_error(e):
+                raise PublishError(
+                    code=409,
+                    error="version_exists",
+                    message=f"插件版本 '{version}' 已存在，如需覆盖请勾选强制覆盖",
+                    data={"existing_version": version},
+                ) from e
+            raise
+    except PublishError:
+        _cleanup_uploaded_objects()
         raise
+    except Exception:  # noqa: BLE001
+        _cleanup_uploaded_objects()
+        raise
+
 
     if (
         notify_review_admins_after_publish
