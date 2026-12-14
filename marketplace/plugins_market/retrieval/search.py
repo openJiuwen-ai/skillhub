@@ -41,17 +41,20 @@ def retrieval_search(
     index_manager,
     plugin_type: str,
     query: str,
-    page: int,
-    page_size: int,
     method: str = "embedding",
     asset_type: str | None = None,
 ) -> Optional[List[str]]:
-    """Return ranked item_id list or None (triggers LIKE fallback in caller)."""
+    """Return full ranked candidate list (capped at MAX_TOP_K) or None.
+
+    分页由调用方负责（list_plugins_service 过滤后自行按 page/page_size 切片）。
+    此处若按 page*page_size 截断候选，第 1 页的候选数就等于页大小，total 恒
+    <= page_size，前端 totalPages 恒为 1，第二页永远翻不到（#280）。
+    """
     group = plugin_type_to_group(plugin_type, asset_type=asset_type)
     if not index_manager.is_ready(group):
         logger.info("retrieval_search: index not ready for group=%s, fallback", group)
         return None
-    top_k = min(page * page_size, MAX_TOP_K)
+    top_k = MAX_TOP_K
     try:
         result = index_manager.search(group, query, top_k, method=method)
         if result is None:

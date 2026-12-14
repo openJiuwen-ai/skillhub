@@ -27,7 +27,7 @@ from plugins_market.retrieval.daily_rebuild import (
     refresh_agent_tags,
 )
 from plugins_market.retrieval.index_manager import _build_cid_to_asset_map
-from plugins_market.retrieval.search import retrieval_search
+from plugins_market.retrieval.search import MAX_TOP_K, retrieval_search
 from indexing.io import load_catalog_records, load_manifest
 from indexing.models import CATALOG_FILENAME
 from indexing.workflows.artifacts import BuildConfig, BuildMethod, build_catalog_records_from_nodes
@@ -209,13 +209,35 @@ def test_retrieval_search_routes_by_agent_asset_type() -> None:
         manager,
         "agent-plugin",
         "hello",
-        1,
-        20,
         asset_type="agent-plugin",
     )
 
     assert result == ["asset-1"]
     assert manager.groups == ["agent-plugin", "agent-plugin"]
+
+
+def test_retrieval_search_requests_full_candidate_set_not_page_sized() -> None:
+    """检索候选集不被页大小截断（#280）。
+
+    按 page*page_size 截断会使第 1 页候选就等于页大小，total 恒 <= page_size，
+    前端 totalPages 恒为 1。
+    """
+    requested_top_k: list[int] = []
+
+    class Manager:
+        @staticmethod
+        def is_ready(group: str) -> bool:
+            return True
+
+        @staticmethod
+        def search(group: str, query: str, top_k: int, method: str = "embedding") -> list[str]:
+            requested_top_k.append(top_k)
+            return [f"asset-{i}" for i in range(top_k)]
+
+    result = retrieval_search(Manager(), "skill", "kw")
+
+    assert requested_top_k == [MAX_TOP_K]
+    assert len(result) == MAX_TOP_K
 
 
 @pytest.mark.parametrize(

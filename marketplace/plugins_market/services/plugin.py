@@ -1926,8 +1926,6 @@ def list_plugins_service(
             get_index_manager(),
             plugin_type,
             keyword,
-            query.page,
-            query.page_size,
             method=settings.retrieval_search_method,
             asset_type=query.asset_type,
         )
