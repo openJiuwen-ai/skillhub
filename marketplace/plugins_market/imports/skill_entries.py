@@ -65,6 +65,21 @@ def _validate_plugin_skill_name(name: str) -> None:
         )
 
 
+def _reject_entry_symlinks(entry: Path) -> None:
+    """导入条目内禁止符号链接（CWE-59）。
+
+    shutil.copytree / copy2 默认解引用符号链接：条目内一个指向仓库外文件的链接
+    （如 leak.txt -> /etc/passwd）会把宿主文件内容打进发布 ZIP。Git 源导入在打包前
+    统一拒绝，与 zip 安全校验（validate_zip_safety）的符号链接拒绝口径一致。
+    """
+    if entry.is_symlink():
+        raise ValueError("symlink_entry_forbidden: skill source root")
+    for root, dirs, files in os.walk(entry):
+        for name in dirs + files:
+            if (Path(root) / name).is_symlink():
+                raise ValueError(f"symlink_entry_forbidden: {name}")
+
+
 def _normalize_description(desc: str) -> str:
     s = desc.strip()
     if not s:
@@ -428,6 +443,7 @@ def build_simple_skill_staging(
     preserve_frontmatter: bool = False,
 ) -> tuple[str, str]:
     """简单包：根 SKILL.md -> 补全为标准包目录树（生成 plugin.yaml；无占位 icon）。"""
+    _reject_entry_symlinks(entry)
     text = (entry / "SKILL.md").read_text(encoding="utf-8")
     fm, body = split_skill_frontmatter(text)
     raw_name = fm.get("name")
@@ -511,6 +527,9 @@ def entry_to_publish_zip(
     try:
         staging = tmp / "staging"
         staging.mkdir()
+
+        # Git 源导入统一入口：staging 拷贝（copytree/copy2 会解引用）前拒绝符号链接
+        _reject_entry_symlinks(entry)
 
         entry_type = detect_import_entry_type(entry) if allow_multi_asset else None
         if entry_type and entry_type.startswith("unsupported:"):
