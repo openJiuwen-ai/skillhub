@@ -86,12 +86,9 @@ def is_market_moderation_username(
             entry_provider, entry_login = entry.split(":", 1)
             entry_provider = entry_provider.strip().lower()
             entry_login = entry_login.strip()
-            if (
-                entry_provider
-                and entry_login
-                and clean_provider == entry_provider
-                and clean_login == entry_login
-            ):
+            if not entry_provider or not entry_login:
+                continue
+            if clean_provider == entry_provider and clean_login == entry_login:
                 return True
         elif clean_login == entry:
             return True
