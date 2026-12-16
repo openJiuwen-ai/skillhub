@@ -15,7 +15,7 @@ import { getPrimarySkillPluginType, parseMarketTabType } from '@/utils/pluginTyp
 export default function PublishPluginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { isAuthenticated } = useGitCodeAuth()
+  const { isAuthenticated, bootstrapping } = useGitCodeAuth()
   const { openPublish } = usePublishDrawer()
   const publishType = useMemo(() => {
     const kind = new URLSearchParams(location.search).get('kind')
@@ -23,6 +23,7 @@ export default function PublishPluginPage() {
   }, [location.search])
 
   useEffect(() => {
+    if (bootstrapping) return
     if (!isAuthenticated) {
       setPostLoginRedirect(`/profile/publish?kind=${publishType}`)
       navigate('/login', { replace: true })
@@ -30,7 +31,7 @@ export default function PublishPluginPage() {
     }
     openPublish(publishType)
     navigate('/profile?tab=skill', { replace: true })
-  }, [isAuthenticated, navigate, openPublish, publishType])
+  }, [isAuthenticated, bootstrapping, navigate, openPublish, publishType])
 
   return null
 }

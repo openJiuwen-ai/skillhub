@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "test:auth": "node --test tests/auth.test.mjs tests/identity-ui.test.mjs",
+    "test:auth": "node --test tests/auth.test.mjs tests/identity-ui.test.mjs tests/identity-session.test.mjs",
     "test:audit": "node --test tests/audit-i18n.test.mjs",
     "dev": "vite",
     "build": "tsc && vite build",

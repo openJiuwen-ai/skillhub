@@ -96,3 +96,24 @@ export async function logoutOAuthSession(): Promise<void> {
     withCredentials: true,
   })
 }
+
+/**
+ * Resolve the profile for an identity_center SSO token (no vendor headers).
+ * The backend `/auth/me` verifies the internal JWT and returns the same shape
+ * as the vendor endpoint (id = sub, login = sub).
+ */
+export async function fetchIdentityCenterMe(accessToken: string): Promise<OAuthUser> {
+  const base = (API_CONFIG.BASE_URL || '/api/v1').replace(/\/$/, '')
+  const url = `${base}/auth/me`
+  const { data } = await axios.get<{ code: number; message: string; data: OAuthUser }>(url, {
+    headers: {
+      ...API_CONFIG.HEADERS,
+      Authorization: `Bearer ${accessToken}`,
+    },
+    timeout: API_CONFIG.TIMEOUT,
+  })
+  if (data.code !== 200 || !data.data?.id) {
+    throw new Error(data.message || 'auth/me failed')
+  }
+  return data.data
+}
