@@ -1035,6 +1035,7 @@ def publish(
         else:
             asset_id = uuid.uuid4().hex
             existing_asset = None
+    old_public_version_at_entry = (getattr(existing_asset, "public_latest_version", None) or "").strip()
     _validate_existing_asset_visibility(existing_asset, asset_visibility)
     existing_version = version_repo.get_version(asset_id=asset_id, version=version)
     is_skill_like_publish = is_skill_like_plugin_type(plugin_type)
@@ -1427,7 +1428,82 @@ def publish(
             message=r.get("error", "插件 changelog.log 上传失败"),
         )
 
+    try:
+        _enqueue_index_change_after_publish(
+            storage,
+            asset,
+            plugin_type,
+            asset_type,
+            zip_key,
+            asset_id,
+            old_public_version=old_public_version_at_entry,
+            immediately_public=initial_version_publish_result == PUBLISH_RESULT_SUCCESS,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("index enqueue after publish failed (asset=%s): %s", asset_id, exc)
+
     return _make_publish_result(asset, version_row, zip_key)
+
+
+def _asset_is_moderated(plugin_type: str | None) -> bool:
+    """moderated 类型判定(局部包装,避免函数内延迟 import 遮蔽模块级同名)。"""
+    from plugins_market.core.moderation import is_moderated_market_asset_type as _is_mod
+
+    return _is_mod(plugin_type)
+
+
+def _enqueue_index_change_after_publish(
+    storage: S3StorageClient,
+    asset: MarketAssetDB,
+    plugin_type: str | None,
+    asset_type: str,
+    zip_key: str,
+    asset_id: str,
+    *,
+    old_public_version: str = "",
+    immediately_public: bool,
+) -> None:
+    """发布成功后入队索引增量(事件源接线,MR-2)。
+
+    仅 moderated 且「发布即公开」(免审直发,如系统管理员)的资产入队:
+    待审核版本不入队——索引侧公开可见口径以 public_latest_version 为准
+    (_fetch_valid_item_records 有审核态过滤),待审内容不得经增量通道
+    提前进入公开检索;普通发布者的版本由审核 approve 挂点补入。
+    入队失败仅记 WARNING:增量是优化路径,漏网的由小时级全量兜底。
+    """
+    from plugins_market.retrieval.daily_rebuild import _storage_uri_scheme
+    from plugins_market.retrieval.index_flush import enqueue_index_changes
+    from plugins_market.retrieval.search import plugin_type_to_group
+
+    if not immediately_public or not _asset_is_moderated(plugin_type or ""):
+        return
+    if not settings.retrieval_index_flush_enabled:
+        return  # flush 总开关关闭:无消费者,入队只会无限堆积
+    from plugins_market.core.redis_client import get_shared_redis_client
+
+    client = get_shared_redis_client()
+    if client is None:
+        return
+    bucket_name = getattr(getattr(storage, "config", None), "bucket_name", "") or ""
+    if not bucket_name:
+        return
+    group = plugin_type_to_group(plugin_type or "", asset_type=asset_type)
+    scheme = _storage_uri_scheme(storage)
+    item_uri = f"{scheme}://{bucket_name}/{zip_key.lstrip('/')}"
+    removed: tuple[str, ...] = ()
+    if old_public_version:
+        old_uri = _public_index_item_uri_for_asset(
+            bucket_name, asset, version=old_public_version, scheme=scheme
+        )
+        if old_uri and old_uri != item_uri:
+            removed = (old_uri,)
+    enqueue_index_changes(client, group, added_paths=(item_uri,), removed_paths=removed)
+    logger.debug(
+        "index change enqueued after publish: group=%s asset=%s removed_old=%s",
+        group,
+        asset_id,
+        bool(removed),
+    )
 
 
 def _rows_pin_order_first(
@@ -3166,6 +3242,7 @@ def moderate_skill_asset_service(
             error_class="validation",
         )
     db.add(vrow)
+    old_public_version = (getattr(asset, "public_latest_version", None) or "").strip()
     _apply_skill_asset_aggregate_from_versions(db, asset_id)
     if act == "approve":
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -3216,7 +3293,106 @@ def moderate_skill_asset_service(
                 notify_publisher_skill_manual_review_rejected(db, publisher_id=publisher_id_for_notify)
         except Exception as exc:  # noqa: BLE001
             logger.warning("notify publisher review finished failed: %s", exc)
+
+    # 审核态变化联动索引增量(MR-2):approve 后新版本对外可见(add 新 + remove
+    # 被取代的旧公开 item);reject 只驳回 pending 版本,不改公开口径,不入队。
+    # 入队失败仅记 WARNING,小时级全量兜底。
+    try:
+        _enqueue_index_change_after_moderation(
+            storage, asset, act, old_public_version=old_public_version
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("index enqueue after moderation failed (asset=%s): %s", asset_id, exc)
+
     return _skill_moderation_result_from_version(asset_id=asset.asset_id, version_row=vrow)
+
+
+def _enqueue_index_change_after_moderation(
+    storage: S3StorageClient,
+    asset: MarketAssetDB,
+    act: str,
+    *,
+    old_public_version: str = "",
+) -> None:
+    """审核动作后的索引增量入队(事件源接线,MR-2)。
+
+    - approve:入队 add 新公开版本 item,同时 remove 被其取代的旧公开版本
+      item(索引每资产只保留一条当前公开版本,避免检索重复出现)。
+    - reject:审核对象是 pending 版本,从不改变 public_latest_version,
+      公开索引无需变化,跳过(首个版本被驳回时该资产本就不在索引里)。
+    """
+    if act != "approve":
+        return
+    from plugins_market.retrieval.index_flush import enqueue_index_changes
+    from plugins_market.retrieval.search import plugin_type_to_group
+
+    plugin_type = (asset.plugin_type or "").strip()
+    if not _asset_is_moderated(plugin_type):
+        return
+    if not settings.retrieval_index_flush_enabled:
+        return  # flush 总开关关闭:无消费者,入队只会无限堆积
+    from plugins_market.retrieval.daily_rebuild import _storage_uri_scheme
+
+    from plugins_market.core.redis_client import get_shared_redis_client
+
+    client = get_shared_redis_client()
+    if client is None:
+        return
+    bucket_name = getattr(getattr(storage, "config", None), "bucket_name", "") or ""
+    if not bucket_name:
+        return
+    group = plugin_type_to_group(plugin_type, asset_type=(asset.asset_type or "").strip().lower())
+    scheme = _storage_uri_scheme(storage)
+    item_uri = _public_index_item_uri_for_asset(bucket_name, asset, scheme=scheme)
+    if not item_uri:
+        return
+    removed: tuple[str, ...] = ()
+    old_uri = _public_index_item_uri_for_asset(
+        bucket_name, asset, version=old_public_version, scheme=scheme
+    )
+    if old_uri and old_uri != item_uri:
+        removed = (old_uri,)
+    enqueue_index_changes(client, group, added_paths=(item_uri,), removed_paths=removed)
+    logger.debug(
+        "index change enqueued after moderation: group=%s asset=%s removed_old=%s",
+        group,
+        asset.asset_id,
+        bool(removed),
+    )
+
+
+def _public_index_item_uri_for_asset(
+    bucket_name: str, asset: MarketAssetDB, *, version: str = "", scheme: str = "obs"
+) -> str | None:
+    """按索引侧口径拼资产公开版本的 item URI(与 _fetch_valid_item_records 一致)。
+
+    version 为空时取当前公开版本;指定时按该版本拼(用于 remove 被取代的
+    旧公开 item)。scheme 由 _storage_uri_scheme 派生(OBS=obs/MinIO=s3)。
+    """
+    agent_group = None
+    try:
+        from plugins_market.retrieval.groups import agent_retrieval_group
+
+        spec = agent_retrieval_group((asset.asset_type or "").strip().lower())
+        if spec is not None:
+            agent_group = spec
+    except Exception:  # noqa: BLE001
+        return None
+
+    _skill_like = is_skill_like_plugin_type(asset.plugin_type)
+    root = agent_group.storage_root if agent_group is not None else ("skills" if _skill_like else "plugins")
+    if version:
+        eff = version.strip()
+    elif agent_group is not None:
+        eff = (asset.public_latest_version or "").strip()
+    elif _skill_like:
+        eff = ((asset.public_latest_version or asset.latest_version) or "").strip()
+    else:
+        eff = (asset.latest_version or "").strip()
+    if not eff:
+        return None
+    safe_name = (asset.name or "").strip().replace(" ", "-")
+    return f"{scheme}://{bucket_name}/{root}/{asset.publisher_id}/{asset.asset_id}/{eff}/{safe_name}_{eff}.zip"
 
 
 def _audit_created_at_ms(created_at) -> int:

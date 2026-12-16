@@ -397,6 +397,7 @@ async def lifespan(app: FastAPI):
             _skill_tag_build_config,
             run_skill_tag=False,
             max_index_versions=settings.retrieval_index_max_versions,
+            max_index_age_seconds=settings.retrieval_index_max_age_seconds,
             skip_lock=skip_lock,
             agent_prefixes=agent_prefixes,
         )
@@ -507,6 +508,7 @@ async def lifespan(app: FastAPI):
             index_manager=index_manager,
             uri_scheme=uri_scheme,
             max_index_versions=settings.retrieval_index_max_versions,
+            max_index_age_seconds=settings.retrieval_index_max_age_seconds,
             # 与全量轨同源的构建配置(缺 embedding config 时增量产物无向量索引)
             build_config=_index_build_config,
         )
