@@ -106,13 +106,13 @@ export default function SkillReviewDetailPage() {
   const { assetId: assetIdParam, version: versionParam } = useParams<{ assetId: string; version: string }>()
   const assetId = assetIdParam ? decodeURIComponent(assetIdParam) : ''
   const version = versionParam ? decodeURIComponent(versionParam) : ''
-  const { user, isAuthenticated } = useGitCodeAuth()
+  const { user, isAuthenticated, bootstrapping } = useGitCodeAuth()
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated || bootstrapping) return
     setPostLoginRedirect(`/profile/plugins/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}/review`)
     navigate('/login', { replace: true })
-  }, [isAuthenticated, navigate, assetId, version])
+  }, [isAuthenticated, bootstrapping, navigate, assetId, version])
 
   const { data: detail, isLoading, error } = useQuery(
     ['skill-review-detail', assetId, version],
