@@ -14,23 +14,33 @@ _ZIP_BYTES = b"PK\x03\x04private-skill-payload"
 _IMMUTABLE_MESSAGE = "发布新版本时不能修改 Skill 可见性，请沿用现有设置"
 
 
-def _response(status: int, body: dict | str | bytes, content_type: str = "application/json") -> requests.Response:
-    resp = requests.Response()
-    resp.status_code = status
-    if isinstance(body, dict):
-        raw = json.dumps(body).encode("utf-8")
-    elif isinstance(body, str):
-        raw = body.encode("utf-8")
-    else:
-        raw = body
-    resp._content = raw
-    resp.headers["Content-Type"] = content_type
-    resp.url = "http://market.example/api/v1/plugins"
-    resp.encoding = "utf-8"
-    return resp
+class _FakeResponse:
+    """Minimal market response: status, headers, text and json()."""
+
+    def __init__(self, status: int, body: dict | str | bytes, content_type: str = "application/json") -> None:
+        self.status_code = status
+        self.ok = 200 <= status < 400
+        if isinstance(body, dict):
+            raw = json.dumps(body).encode("utf-8")
+            self._parsed: dict | None = body
+        else:
+            raw = body.encode("utf-8") if isinstance(body, str) else body
+            self._parsed = None
+        self.text = raw.decode("utf-8")
+        self.headers = requests.structures.CaseInsensitiveDict({"Content-Type": content_type})
+
+    def json(self) -> dict:
+        """Return the parsed body, or raise ValueError when the body is not JSON."""
+        if self._parsed is None:
+            raise ValueError("response body is not JSON")
+        return self._parsed
 
 
-def _ok() -> requests.Response:
+def _response(status: int, body: dict | str | bytes, content_type: str = "application/json") -> _FakeResponse:
+    return _FakeResponse(status, body, content_type)
+
+
+def _ok() -> _FakeResponse:
     return _response(
         200,
         {
@@ -48,11 +58,11 @@ def _ok() -> requests.Response:
     )
 
 
-def _conflict(detail: dict | str) -> requests.Response:
+def _conflict(detail: dict | str) -> _FakeResponse:
     return _response(409, {"detail": detail})
 
 
-def _immutable(current_visibility: str | None = "private", *, include_data: bool = True) -> requests.Response:
+def _immutable(current_visibility: str | None = "private", *, include_data: bool = True) -> _FakeResponse:
     detail: dict = {
         "code": 409,
         "error": "visibility_immutable",
@@ -79,7 +89,7 @@ class PublishPrivateNewVersionTest(unittest.TestCase):
             force=False,
         )
 
-    def _run(self, responses: list[requests.Response]):
+    def _run(self, responses: list[_FakeResponse]):
         captured: list[dict] = []
 
         def fake_post(url, data=None, files=None, headers=None, timeout=None, allow_redirects=None):
