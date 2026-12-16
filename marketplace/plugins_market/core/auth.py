@@ -50,10 +50,15 @@ def _http_exception(
     return HTTPException(status_code=status_code, detail=payload)
 
 
-def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: Optional[str]) -> bool:
+def _is_market_moderation_admin(
+    *,
+    is_system_admin: bool,
+    acting_user_name: Optional[str],
+    oauth_provider: Optional[str] = None,
+) -> bool:
     if is_system_admin:
         return True
-    return is_market_moderation_username(acting_user_name)
+    return is_market_moderation_username(acting_user_name, provider=oauth_provider)
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +393,7 @@ async def require_auth(
         is_market_moderation_admin=_is_market_moderation_admin(
             is_system_admin=False,
             acting_user_name=identity.login,
+            oauth_provider=identity.provider,
         ),
         ip_address=client_ip,
         user_agent=ua,
@@ -426,9 +432,15 @@ async def resolve_viewer_context(
             uid = str(record.get("user_id") or "").strip()
             if uid:
                 login = str(record.get("login") or "").strip() or uid
+                rec_prov = str(record.get("provider") or "").strip() or None
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=rec_prov,
+                )
             return anonymous
         if settings.legacy_oauth_bearer_enabled:
             try:
@@ -436,7 +448,12 @@ async def resolve_viewer_context(
                 uid, login = await get_oauth_user_id_and_login(token, prov)
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=prov,
+                )
             except HTTPException:
                 # legacy Bearer 被拒（开关关闭/无效）：回退 Cookie 分支（R4）。
                 pass
@@ -449,9 +466,15 @@ async def resolve_viewer_context(
             uid = str(record.get("user_id") or "").strip()
             if uid:
                 login = str(record.get("login") or "").strip() or uid
+                rec_prov = str(record.get("provider") or "").strip() or None
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=rec_prov,
+                )
     return anonymous
 
 
