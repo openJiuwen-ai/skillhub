@@ -30,7 +30,7 @@
 | POST | `/plugins` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`plugin_id`、`plugin_version`、`version_desc`、`force`、`visibility`、`asset_name`、`display_name`、`description`、`tags` | Bearer **或** System Token（二选一） | 登录用户 / 系统 |
 | GET | `/plugins/publish-template` | Query：`kind`（`plugin` \| `skill` \| `swarmskill`） | Bearer **或** System Token | 登录用户 / 系统 |
 | DELETE | `/plugins/{asset_id}/versions/{version}` | 路径：`asset_id`、`version`（`all`=删全部） | Bearer **或** System Token | 发布者 / 系统 |
-| POST | `/plugins/batch-delete` | Body：`asset_ids`✱（1~100）、`reason` | 仅 System Token | 系统 |
+| POST | `/plugins/batch-delete` | Body：`asset_ids`✱（≤`MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS`，默认 100）、`reason` | 仅 System Token | 系统 |
 | POST | `/plugins/skill-import` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`force`、`fail_fast`（仅保持原 Skill 集合包语义） | 仅 System Token | 系统 |
 | POST | `/plugins/asset-import` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`force`、`fail_fast`（支持七类 Agent 资产混合集合包） | 仅 System Token | 系统 |
 | **Git 源** | | | | |
@@ -547,7 +547,7 @@ curl -X DELETE "https://agentichub.openjiuwen.com/api/v1/plugins/{asset_id}/vers
 
 | Body | 说明 |
 |------|------|
-| `asset_ids` | 待删除资产 ID 列表，服务端去重保序，单次 1~100 个 |
+| `asset_ids` | 待删除资产 ID 列表，服务端去重保序；单次数量上限可配（`MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS`，默认 100） |
 | `reason` | 可选，删除原因（仅写入审计日志，不影响执行） |
 
 **响应 `data.summary`：** `total` / `ok` / `failed`

@@ -513,14 +513,24 @@ class AdminBatchDeleteRequest(BaseModel):
     asset_ids: List[str] = Field(
         ...,
         min_length=1,
-        max_length=100,
-        description="待删除资产 ID 列表（服务端去重保序，单次上限 100）",
+        description="待删除资产 ID 列表（服务端去重保序；单次数量上限可配，"
+        "默认 100，见 settings.admin_batch_delete_max_assets）",
     )
     reason: Optional[str] = Field(
         None,
         max_length=500,
         description="批量删除原因（仅写入审计日志，不影响执行）",
     )
+
+    @field_validator("asset_ids")
+    @classmethod
+    def _check_batch_limit(cls, value: List[str]) -> List[str]:
+        from plugins_market.core.config import settings
+
+        limit = settings.admin_batch_delete_max_assets
+        if len(value) > limit:
+            raise ValueError(f"asset_ids 数量超过上限 {limit}")
+        return value
 
 
 class AdminBatchDeleteItemResult(BaseModel):

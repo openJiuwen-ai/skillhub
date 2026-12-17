@@ -1276,7 +1276,7 @@ paths:
                   maxItems: 100
                   items:
                     type: string
-                  description: 待删除资产 ID 列表，服务端去重保序
+                  description: 待删除资产 ID 列表，服务端去重保序；数量上限可配（MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS，默认 100）
                 reason:
                   type: string
                   maxLength: 500
@@ -1348,7 +1348,7 @@ paths:
         '403':
           description: 非系统管理员
         '422':
-          description: 请求体校验失败（asset_ids 为空或超过 100 个）
+          description: 请求体校验失败（asset_ids 为空或超过配置上限，默认 100）
   /api/v1/plugins/{asset_id}/versions/{version}:
     get:
       summary: 获取某个版本的市场资产详情

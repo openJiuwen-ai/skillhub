@@ -420,9 +420,12 @@ def test_route_validates_request(monkeypatch: pytest.MonkeyPatch) -> None:
     # 空列表
     resp = client.post("/api/v1/plugins/batch-delete", json={"asset_ids": []})
     assert resp.status_code == 422
-    # 超过 100 个
+    # 超过配置的上限（monkeypatch 到 2，传 3 个）
+    from plugins_market.core.config import settings
+
+    monkeypatch.setattr(settings, "admin_batch_delete_max_assets", 2)
     resp = client.post(
-        "/api/v1/plugins/batch-delete", json={"asset_ids": [f"a{i}" for i in range(101)]}
+        "/api/v1/plugins/batch-delete", json={"asset_ids": ["a1", "a2", "a3"]}
     )
     assert resp.status_code == 422
 
