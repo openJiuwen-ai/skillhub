@@ -212,10 +212,35 @@ def list_index_dirs(storage, group_prefix: str) -> List[str]:
     return sorted(dirs, reverse=True)
 
 
-def _gc_old_indexes(storage, group_prefix: str, max_versions: int = _MAX_INDEX_VERSIONS) -> None:
-    """Delete oldest index dirs on OBS beyond max_versions."""
+def _gc_old_indexes(
+    storage,
+    group_prefix: str,
+    max_versions: int = _MAX_INDEX_VERSIONS,
+    *,
+    max_age_seconds: int | None = None,
+) -> None:
+    """Delete old index dirs on OBS only when beyond BOTH constraints.
+
+    双约束交集语义(删除 = 超出数量上限 AND 超过 max_age;保留 = 最新
+    max_versions 个 OR 未超龄):有效保留窗口 = max(数量覆盖时长, 时间窗),
+    高频发版节奏下时间约束把窗口托底到 max_age_seconds,低频节奏下数量
+    约束保持原有窗口——回退窗口不随发版节奏缩短。
+    """
     dirs = list_index_dirs(storage, group_prefix)
-    for old_dir in dirs[max_versions:]:
+    keep: set = set(dirs[:max_versions])
+    if max_age_seconds and max_age_seconds > 0:
+        cutoff = datetime.now(_CN_TZ).timestamp() - max_age_seconds
+        for old_dir in dirs:
+            name = old_dir.rsplit("/", 1)[-1]
+            try:
+                created = datetime.strptime(name[:14], "%Y%m%d%H%M%S").replace(tzinfo=_CN_TZ)
+            except ValueError:
+                continue  # 非时间戳命名的目录(历史格式):无法判定龄期,仅按数量约束
+            if created.timestamp() >= cutoff:
+                keep.add(old_dir)
+    for old_dir in dirs:
+        if old_dir in keep:
+            continue
         result = storage.delete_prefix(old_dir + "/")
         if result.get("success"):
             logger.info("GC old OBS index: %s", old_dir)
@@ -781,13 +806,19 @@ def publish_new_index_version(
     index_manager=None,
     redis_client=None,
     max_index_versions: int = _MAX_INDEX_VERSIONS,
+    max_index_age_seconds: int | None = None,
 ) -> None:
     """发布新索引版本:GC 旧版本、本副本 RCU 热加载、广播其他副本 reload。
 
     全量重建(rebuild_one_group)与事件增量 flush(index_flush)共用,
     保证两条轨道产出的版本以完全一致的方式生效。
     """
-    _gc_old_indexes(storage, group_prefix, max_versions=max_index_versions)
+    _gc_old_indexes(
+        storage,
+        group_prefix,
+        max_versions=max_index_versions,
+        max_age_seconds=max_index_age_seconds,
+    )
 
     if index_manager is not None:
         index_manager.load(group, new_path_str)
@@ -810,6 +841,7 @@ def rebuild_one_group(
     skill_tag_build_config=None,
     runtime_config=None,
     max_index_versions: int = _MAX_INDEX_VERSIONS,
+    max_index_age_seconds: int | None = None,
     run_skill_tag: bool = True,
     uri_scheme: str = "obs",
 ) -> Optional[str]:
@@ -932,6 +964,7 @@ def rebuild_one_group(
         index_manager=index_manager,
         redis_client=redis_client,
         max_index_versions=max_index_versions,
+        max_index_age_seconds=max_index_age_seconds,
     )
 
     return new_path_str
@@ -954,6 +987,7 @@ def rebuild_all(
     skill_tag_build_config=None,
     runtime_config=None,
     max_index_versions: int = _MAX_INDEX_VERSIONS,
+    max_index_age_seconds: int | None = None,
     skip_lock: bool = False,
     run_skill_tag: bool = True,
     agent_prefixes: Dict[str, str] | None = None,
@@ -998,6 +1032,7 @@ def rebuild_all(
                     skill_tag_build_config,
                     runtime_config,
                     max_index_versions,
+                    max_index_age_seconds,
                     run_skill_tag=run_skill_tag,
                     uri_scheme=uri_scheme,
                 )
