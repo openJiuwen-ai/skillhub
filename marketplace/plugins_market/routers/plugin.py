@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from fastapi import (
     APIRouter,
@@ -1566,25 +1566,19 @@ async def download_skill_redirect(
 
 
 def _download_redirect_response(
-    result: PluginDownloadData, *, storage: S3StorageClient | None = None,
+    result: PluginDownloadData, *, no_store: bool = False,
 ) -> RedirectResponse:
     filename = f"{result.name}_{result.version}.zip"
-    url = result.download_url
     headers = {
         "Content-Disposition": f'attachment; filename="{filename}"',
         "X-Skill-Name": result.name,
         "X-Skill-Version": result.version,
         "X-Checksum-Sha256": result.checksum_sha256,
     }
-    if storage is not None:
+    if no_store:
         headers["Cache-Control"] = "no-store"
-        object_key = storage.resolve_object_key(url)
-        if object_key:
-            url = storage.presigned_get_url(
-                unquote(object_key), expires_in=300, download_filename=filename,
-            )
     return RedirectResponse(
-        url=url,
+        url=result.download_url,
         status_code=status.HTTP_302_FOUND,
         headers=headers,
     )
@@ -1600,12 +1594,12 @@ def _do_download_skill_redirect(
     asset_repo = MarketAssetRepository(deps.db)
     asset = asset_repo.get_by_asset_id(artifact_id)
     if asset is None:
-        asset = (
+        candidates = (
             asset_repo.filter_by(name=artifact_id)
             .filter(MarketAssetDB.status != "OFFLINE")
             .order_by(MarketAssetDB.install_count.desc(), MarketAssetDB.create_time.desc())
-            .first()
         )
+        asset = next((item for item in candidates if deps.viewer.can_download_skill_asset(item, deps.db)), None)
     result = _prepare_artifact_download(
         request=request,
         artifact_id=asset.asset_id if asset is not None else artifact_id,
@@ -1616,7 +1610,7 @@ def _do_download_skill_redirect(
         viewer=deps.viewer,
         direct_link=True,
     )
-    return _download_redirect_response(result, storage=deps.storage)
+    return _download_redirect_response(result, no_store=True)
 
 
 @skill_router.get(
