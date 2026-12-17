@@ -72,6 +72,7 @@ from plugins_market.core.operation_log import (
 )
 from plugins_market.core.rate_limit import client_ip_from_scope
 from plugins_market.core.s3_storage_client import S3StorageClient, get_storage_client
+from plugins_market.models.market_assets import MarketAssetDB
 from plugins_market.repositories.git_source_repository import GitSourceRepository
 from plugins_market.validation.constants import (
     MAX_FILE_SIZE,
@@ -140,6 +141,7 @@ from plugins_market.core.publish_result import (
 
 plugin_router = APIRouter(prefix="/plugins", tags=["plugins"])
 artifact_router = APIRouter(prefix="/artifacts", tags=["plugins"])
+skill_router = APIRouter(prefix="/skills", tags=["skills"])
 logger = get_logger(__name__)
 
 
@@ -1424,8 +1426,12 @@ def _prepare_artifact_download(
     db: Session,
     storage: S3StorageClient,
     viewer: ViewerContext,
+    direct_link: bool = False,
 ) -> PluginDownloadData:
     fetch_user_id: Optional[str] = get_user_id_from_context()
+    operation = "skill download redirect" if direct_link else "artifact download"
+    operation_type = "download_skill_redirect" if direct_link else "download_artifact"
+    audit_action = "直链下载" if direct_link else "下载"
 
     # 计量去重闸门：同一来源（登录按 user_id，匿名按 IP+UA）同一天同一资产只计一次量，
     # 防脚本/API 刷量虚增 install_count 与火爆值；重复下载照常服务，只是不重复计数。
@@ -1446,7 +1452,7 @@ def _prepare_artifact_download(
     gate_key = f"dlcnt:{artifact_id}:{source_fp}:{utc_today}"
     counted_today = cache_set_nx(gate_key, 86400 * 8)
 
-    with operation_context(operation_type="download_artifact"):
+    with operation_context(operation_type=operation_type):
         bind_operation_actor(actor_id=fetch_user_id, actor_type="viewer")
         bind_operation_resource(resource_type="artifact", resource_id=artifact_id, resource_version=version)
         try:
@@ -1466,7 +1472,7 @@ def _prepare_artifact_download(
             if counted_today:
                 cache_delete(gate_key)
             _raise_with_operation_failure_log(
-                "artifact download",
+                operation,
                 exc,
                 asset_id=artifact_id,
                 version=version,
@@ -1479,7 +1485,7 @@ def _prepare_artifact_download(
             resource_version=result.version,
         )
         _log_operation_completed(
-            "artifact download",
+            operation,
             result="success",
             asset_id=artifact_id,
             version=result.version,
@@ -1501,7 +1507,7 @@ def _prepare_artifact_download(
             resource_id=result.asset_id,
             resource_version=result.version,
             result=Result.SUCCESS,
-            detail=f"下载 {result.name} v{result.version}",
+            detail=f"{audit_action} {result.name} v{result.version}",
             ip_address=request.client.host if request.client else None,
             user_agent=request.headers.get("user-agent"),
             extra={
@@ -1512,6 +1518,7 @@ def _prepare_artifact_download(
                 "file_size": int(result.file_size),
                 "checksum_sha256": result.checksum_sha256,
                 "is_cli_download": bool(is_cli_download),
+                **({"download_mode": "302_redirect"} if direct_link else {}),
             },
         )
     except Exception as exc:  # noqa: BLE001
@@ -1555,17 +1562,101 @@ async def download_skill_redirect(
         storage=storage,
         viewer=viewer,
     )
+    return _download_redirect_response(result)
+
+
+def _download_redirect_response(
+    result: PluginDownloadData, *, no_store: bool = False,
+) -> RedirectResponse:
     filename = f"{result.name}_{result.version}.zip"
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Skill-Name": result.name,
+        "X-Skill-Version": result.version,
+        "X-Checksum-Sha256": result.checksum_sha256,
+    }
+    if no_store:
+        headers["Cache-Control"] = "no-store"
     return RedirectResponse(
         url=result.download_url,
         status_code=status.HTTP_302_FOUND,
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "X-Skill-Name": result.name,
-            "X-Skill-Version": result.version,
-            "X-Checksum-Sha256": result.checksum_sha256,
-        },
+        headers=headers,
     )
+
+
+def _do_download_skill_redirect(
+    request: Request,
+    artifact_id: str,
+    version: str | None,
+    is_cli_download: bool,
+    deps: _ServiceDeps,
+) -> RedirectResponse:
+    asset_repo = MarketAssetRepository(deps.db)
+    asset = asset_repo.get_by_asset_id(artifact_id)
+    if asset is None:
+        candidates = (
+            asset_repo.filter_by(name=artifact_id)
+            .filter(MarketAssetDB.status != "OFFLINE")
+            .order_by(MarketAssetDB.install_count.desc(), MarketAssetDB.create_time.desc())
+        )
+        asset = next((item for item in candidates if deps.viewer.can_download_skill_asset(item, deps.db)), None)
+    result = _prepare_artifact_download(
+        request=request,
+        artifact_id=asset.asset_id if asset is not None else artifact_id,
+        version=(version or "").strip() or None,
+        is_cli_download=is_cli_download,
+        db=deps.db,
+        storage=deps.storage,
+        viewer=deps.viewer,
+        direct_link=True,
+    )
+    return _download_redirect_response(result, no_store=True)
+
+
+@skill_router.get(
+    "/{id}/versions/{version}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="技能包指定版本直链下载",
+)
+@skill_router.get(
+    "/{id}/{version}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="技能包指定版本直链下载（简写路径）",
+)
+@artifact_router.get(
+    "/{id}/versions/{version}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="资产包指定版本直链下载",
+)
+@artifact_router.get(
+    "/{id}/{version}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="资产包指定版本直链下载（简写路径）",
+)
+def download_skill_version_redirect(
+    request: Request,
+    artifact_id: str = Path(..., alias="id", description="资产 ID 或资产名称"),
+    version: str = Path(..., description="版本号（如 1.0.0）"),
+    is_cli_download: bool = Query(False, description="CLI 下载使用原始 ZIP，默认下载 raw.zip"),
+    deps: _ServiceDeps = Depends(_get_service_deps),
+) -> RedirectResponse:
+    """按资产 ID 或名称下载指定版本，通过 302 跳转到 S3 预签名链接。"""
+    return _do_download_skill_redirect(request, artifact_id, version, is_cli_download, deps)
+
+
+@skill_router.get(
+    "/{id}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="技能包直链下载",
+)
+@artifact_router.get(
+    "/{id}/download", response_class=RedirectResponse,
+    status_code=status.HTTP_302_FOUND, summary="资产包直链下载",
+)
+def download_skill_direct_link(
+    request: Request,
+    artifact_id: str = Path(..., alias="id", description="资产 ID 或资产名称"),
+    version: str | None = Query(None, description="版本号，默认使用最新可下载版本"),
+    is_cli_download: bool = Query(False, description="CLI 下载使用原始 ZIP，默认下载 raw.zip"),
+    deps: _ServiceDeps = Depends(_get_service_deps),
+) -> RedirectResponse:
+    """按资产 ID 或名称下载指定版本或最新可下载版本，通过 302 跳转到 S3 预签名链接。"""
+    return _do_download_skill_redirect(request, artifact_id, version, is_cli_download, deps)
 
 
 @plugin_router.get(
@@ -1739,3 +1830,4 @@ def delete_plugin_version(
 router = APIRouter()
 router.include_router(plugin_router)
 router.include_router(artifact_router)
+router.include_router(skill_router)

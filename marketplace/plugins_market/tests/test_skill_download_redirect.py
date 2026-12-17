@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from plugins_market.clawhub_compat import router as clawhub_router
 from plugins_market.core.viewer_context import ANONYMOUS_VIEWER, ViewerContext
 from plugins_market.core.http_error_logging import register_exception_handlers
 from plugins_market.models.base import Base
@@ -22,10 +23,10 @@ ASSET_ID = "skill-public-then-pending"
 DOWNLOAD_PATH = f"/api/v1/plugins/{ASSET_ID}/download"
 
 
-def _skill_with_pending_new_version():
+def _skill_with_pending_new_version(asset_id=ASSET_ID, publisher="owner"):
     asset = MarketAssetDB(
-        asset_id=ASSET_ID, asset_type="plugin", name="demo-skill", display_name="demo-skill",
-        publisher_id="owner", publisher_name="owner", status="PUBLISHED", plugin_type="skill",
+        asset_id=asset_id, asset_type="plugin", name="demo-skill", display_name="demo-skill",
+        publisher_id=publisher, publisher_name=publisher, status="PUBLISHED", plugin_type="skill",
         latest_version="2.0.0", public_latest_version="1.0.0", moderation_status="APPROVED",
         publish_result="pending_moderation", visibility="public", install_count=0, create_time=1, update_time=2,
     )
@@ -35,7 +36,7 @@ def _skill_with_pending_new_version():
         ("2.0.0", "PENDING", "pending_moderation"),
     ):
         version_row = MarketAssetVersionDB(
-            version_id=f"{ASSET_ID}-{version}", asset_id=ASSET_ID, version=version,
+            version_id=f"{asset_id}-{version}", asset_id=asset_id, version=version,
             create_time=1, moderation_status=moderation, publish_result=result, status="ACTIVE",
         )
         versions.append(version_row)
@@ -65,6 +66,7 @@ def endpoint(monkeypatch):
     app = FastAPI()
     register_exception_handlers(app, logger=plugin.logger)
     app.include_router(plugin.router, prefix="/api/v1")
+    app.include_router(clawhub_router, prefix="/api/v1")
 
     def override_db():
         return db
@@ -90,6 +92,7 @@ def test_redirect_uses_existing_signed_url(endpoint, cli):
     response = client.get(DOWNLOAD_PATH, params={"is_cli_download": str(cli).lower()})
     assert response.status_code == 302, response.text
     assert response.headers["location"] == storage.presigned_get_url.return_value
+    assert "cache-control" not in response.headers
     assert response.headers["x-skill-version"] == "1.0.0"
     assert response.headers["x-skill-name"] == "demo-skill"
     assert response.headers["x-checksum-sha256"] == "abcd"
@@ -102,24 +105,75 @@ def test_redirect_uses_existing_signed_url(endpoint, cli):
     assert audit.call_args.kwargs["resource_id"] == ASSET_ID
 
 
-@pytest.mark.parametrize("identifier,version,expected", [
-    ("missing", None, 404),
-    ("demo-skill", None, 404),
-    (ASSET_ID, "9.0.0", 404),
-    (ASSET_ID, "2.0.0", 404),
-    (ASSET_ID, "invalid", 400),
+@pytest.mark.parametrize("prefix", ["skills", "artifacts"])
+@pytest.mark.parametrize("path,cli", [
+    (f"{ASSET_ID}/download", False),
+    ("demo-skill/1.0.0/download", True),
+    ("demo-skill/versions/1.0.0/download", False),
 ])
-def test_failed_download_releases_only_its_gate(endpoint, identifier, version, expected):
+def test_direct_download_redirect(endpoint, prefix, path, cli):
     client, storage, gate, release, audit = endpoint
-    params = {"version": version} if version else {}
-    response = client.get(f"/api/v1/plugins/{identifier}/download", params=params)
+    storage.resolve_object_key.return_value = "package.zip"
+
+    response = client.get(f"/api/v1/{prefix}/{path}", params={"is_cli_download": cli})
+    assert response.status_code == 302, response.text
+    assert response.headers["location"] == storage.presigned_get_url.return_value
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-skill-version"] == "1.0.0"
+    key = storage.head_object.call_args.args[0]
+    assert key.endswith("demo-skill_1.0.0.zip" if cli else "raw.zip")
+    storage.presigned_get_url.assert_called_once_with(key, download_filename="demo-skill_1.0.0.zip")
+    storage.resolve_object_key.assert_not_called()
+    assert gate.call_args.args[0].startswith(f"dlcnt:{ASSET_ID}:")
+    release.assert_not_called()
+    assert audit.call_args.kwargs["extra"]["download_mode"] == "302_redirect"
+
+
+@pytest.mark.parametrize("attributes,expected_id", [
+    ({"name": ASSET_ID}, ASSET_ID),
+    ({"visibility": "private"}, ASSET_ID),
+    ({"public_latest_version": None, "moderation_status": "PENDING"}, ASSET_ID),
+    ({"status": "OFFLINE"}, ASSET_ID),
+    ({"create_time": 0}, "other-skill"),
+    ({"install_count": 0, "create_time": 2}, "other-skill"),
+], ids=["id-first", "private", "pending", "offline", "more-installs", "newer"])
+def test_direct_download_asset_selection(endpoint, attributes, expected_id):
+    client, storage, gate, release, audit = endpoint
+    db = client.app.dependency_overrides[plugin.get_db]()
+    other, *versions = _skill_with_pending_new_version("other-skill", "other-owner")
+    other.install_count = 100
+    for field, value in attributes.items():
+        setattr(other, field, value)
+    db.add_all([other, *versions])
+    db.commit()
+
+    response = client.get(f"/api/v1/skills/{other.name}/download")
+    assert response.status_code == 302, response.text
+    assert audit.call_args.kwargs["resource_id"] == expected_id
+    assert gate.call_args.args[0].startswith(f"dlcnt:{expected_id}:")
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("plugins/missing/download", 404),
+    ("plugins/demo-skill/download", 404),
+    (f"plugins/{ASSET_ID}/download?version=9.0.0", 404),
+    (f"plugins/{ASSET_ID}/download?version=2.0.0", 404),
+    (f"plugins/{ASSET_ID}/download?version=invalid", 400),
+    ("skills/missing/download", 404),
+    ("skills/demo-skill/2.0.0/download", 404),
+    ("artifacts/demo-skill/versions/9.0.0/download", 404),
+])
+def test_failed_download_releases_only_its_gate(endpoint, path, expected):
+    client, storage, gate, release, audit = endpoint
+    response = client.get(f"/api/v1/{path}")
     assert response.status_code == expected, response.text
     release.assert_called_once_with(gate.call_args.args[0])
     storage.presigned_get_url.assert_not_called()
     audit.assert_not_called()
 
 
-def test_redirect_and_metadata_share_daily_download_count(endpoint):
+@pytest.mark.parametrize("path", [DOWNLOAD_PATH, "/api/v1/artifacts/demo-skill/download"])
+def test_redirect_and_metadata_share_daily_download_count(endpoint, path):
     client, storage, gate, release, audit = endpoint
     gate.side_effect = [True, False, False]
     params = {"version": "1.0.0"}
@@ -130,10 +184,10 @@ def test_redirect_and_metadata_share_daily_download_count(endpoint):
     assert data["version"] == "1.0.0"
     assert data["download_url"] == storage.presigned_get_url.return_value
 
-    response = client.get(DOWNLOAD_PATH, params=params)
+    response = client.get(path, params=params)
     assert response.status_code == 302, response.text
     assert response.headers["location"] == data["download_url"]
-    response = client.get(DOWNLOAD_PATH, params={"version": "2.0.0"})
+    response = client.get(path, params={"version": "2.0.0"})
     assert response.status_code == 404, response.text
     release.assert_not_called()
     assert gate.call_args_list == [gate.call_args_list[0]] * 3
@@ -142,13 +196,14 @@ def test_redirect_and_metadata_share_daily_download_count(endpoint):
     assert db.get(MarketAssetDB, ASSET_ID).install_count == 1
 
 
-def test_redirect_respects_private_skill_visibility(endpoint):
+@pytest.mark.parametrize("path", [DOWNLOAD_PATH, "/api/v1/skills/demo-skill/download"])
+def test_redirect_respects_private_skill_visibility(endpoint, path):
     client, storage, gate, release, audit = endpoint
     db = client.app.dependency_overrides[plugin.get_db]()
     asset = db.get(MarketAssetDB, ASSET_ID)
     asset.visibility = "private"
     db.commit()
-    response = client.get(DOWNLOAD_PATH)
+    response = client.get(path)
     assert response.status_code == 404
     storage.presigned_get_url.assert_not_called()
 
@@ -156,6 +211,6 @@ def test_redirect_respects_private_skill_visibility(endpoint):
         return ViewerContext(user_id="owner", user_login="owner", is_system_admin=False)
 
     client.app.dependency_overrides[plugin.resolve_viewer_context] = owner_viewer
-    response = client.get(DOWNLOAD_PATH, params={"version": "2.0.0"})
+    response = client.get(path, params={"version": "2.0.0"})
     assert response.status_code == 302, response.text
     assert response.headers["x-skill-version"] == "2.0.0"

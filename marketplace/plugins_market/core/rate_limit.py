@@ -246,6 +246,7 @@ _DEFAULT_RULES: list[RateLimitRule] = [
     RateLimitRule("*", "/api/health", "exempt"),
     RateLimitRule("*", "/api/v1/playground*", "exempt"),
     RateLimitRule("*", "/api/v1/search*", "exempt"),
+    RateLimitRule("GET", "/api/v1/skills/*/download", "public_read"),
     # ClawHub 兼容层自有按 IP 限流（_enforce_clawhub_rate_limit）。
     # 仅豁免 /api/v1/skills 与 /api/v1/skills/* 子树，避免 /api/v1/skills* 吞掉
     # 未来同名前缀的企业 HTTP 接口（如 /api/v1/skills-admin）。

@@ -84,6 +84,9 @@ class RateLimitPolicyMatchTests(unittest.TestCase):
         self.assertEqual(policy.match("GET", "/api/v1/plugins/skill-1").name, "public_read")
         self.assertEqual(policy.match("GET", "/api/v1/plugins/skill-1/versions/1.0.0").name, "public_read")
         self.assertEqual(policy.match("GET", "/api/v1/artifacts/xyz").name, "public_read")
+        for suffix in ("download", "1.0.0/download", "versions/1.0.0/download"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(policy.match("GET", f"/api/v1/skills/foo/{suffix}").name, "public_read")
         self.assertEqual(policy.match("GET", "/api/v1/site/config").name, "public_read")
         self.assertEqual(policy.match("GET", "/api/v1/groups/discover").name, "public_read")
         self.assertEqual(policy.match("GET", "/api/v1/audit/logs").name, "public_read")
