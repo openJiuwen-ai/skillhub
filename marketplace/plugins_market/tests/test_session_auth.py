@@ -520,3 +520,99 @@ def test_viewer_context_falls_back_to_valid_cookie_for_expired_bearer(monkeypatc
     )
     assert res.status_code == 200
     assert res.json()["user_id"] == "u-1"
+
+
+class _OutageStore:
+    """Redis 运行中断连的故障注入：所有读写一律抛连接异常。"""
+
+    def get(self, key: str):
+        raise ConnectionError("redis unreachable (simulated outage)")
+
+    def set_ex(self, key: str, value: str, ttl_seconds: int):
+        raise ConnectionError("redis unreachable (simulated outage)")
+
+    def delete(self, key: str):
+        raise ConnectionError("redis unreachable (simulated outage)")
+
+    def get_del(self, key: str):
+        raise ConnectionError("redis unreachable (simulated outage)")
+
+
+def _inject_outage(monkeypatch):
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: _OutageStore())
+    monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: _OutageStore())
+
+
+def test_get_session_degrades_to_none_on_store_outage(monkeypatch):
+    """存储读故障时按未登录返回 None，而不是把 ConnectionError 穿透成 500。"""
+    token, _csrf = _create(monkeypatch)
+    _inject_outage(monkeypatch)
+    assert session_store.get_session(token) is None
+
+
+class _WriteOutageStore:
+    """读正常（走内存 store）、写故障：单独验证续期分支的容错。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def get(self, key: str):
+        return self._inner.get(key)
+
+    def set_ex(self, key: str, value: str, ttl_seconds: int):
+        raise ConnectionError("redis unreachable (simulated write outage)")
+
+    def delete(self, key: str):
+        raise ConnectionError("redis unreachable (simulated write outage)")
+
+    def get_del(self, key: str):
+        raise ConnectionError("redis unreachable (simulated write outage)")
+
+
+def test_get_session_renew_failure_keeps_serving(monkeypatch):
+    """续期写失败不阻断请求：本次仍返回会话记录，下个请求再续。"""
+    store = _MemoryOAuthStore()
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    token, _csrf = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+    )
+    monkeypatch.setattr(
+        session_store, "get_oauth_str_store", lambda: _WriteOutageStore(store)
+    )
+    # 把 last_seen 回拨到续期节流窗口之外，强制 get_session 走 set_ex 续期分支。
+    key = session_store.session_key(token)
+    record = json.loads(store.get(key))
+    record["last_seen"] -= session_store.RENEW_THROTTLE_SECONDS * 2
+    store.set_ex(key, json.dumps(record, ensure_ascii=False), 3600)
+
+    record = session_store.get_session(token)
+    assert record is not None
+    assert record["user_id"] == "u-1"
+
+
+def test_delete_session_swallows_store_outage(monkeypatch):
+    """登出/过期清理在存储故障下不抛异常（get_session 过期分支同样走这里）。"""
+    token, _csrf = _create(monkeypatch)
+    _inject_outage(monkeypatch)
+    session_store.delete_session(token)
+
+
+def test_viewer_context_degrades_to_anonymous_on_store_outage(monkeypatch):
+    """线上故障复现：带会话 Cookie 的请求在 Redis 断连时降级为匿名，而非 500。
+
+    匿名可达的公开端点（浏览/下载）继续 200；需登录态的端点返回 401 走
+    既有「跳登录页」逻辑，站点整体不雪崩。
+    """
+    token, _csrf = _create(monkeypatch)
+    app = FastAPI()
+
+    @app.get("/viewer")
+    async def viewer(ctx=Depends(resolve_viewer_context)):
+        return {"user_id": ctx.user_id}
+
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+    _inject_outage(monkeypatch)
+    res = client.get("/viewer")
+    assert res.status_code == 200
+    assert res.json()["user_id"] is None

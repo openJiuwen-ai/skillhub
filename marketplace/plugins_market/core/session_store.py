@@ -187,7 +187,13 @@ def _load_record(token: str) -> Optional[dict[str, Any]]:
         return None
     store = get_oauth_str_store()
     key = session_key(token)
-    raw = store.get(key)
+    try:
+        raw = store.get(key)
+    except Exception as e:
+        # Redis 运行中断连等存储故障：会话不可校验时按「未登录」降级而非 500，
+        # 匿名可达的浏览/下载路径继续服务；写路径（登录建会话）仍显式失败。
+        logger.warning("session store read failed, degrade to anonymous key=%s: %s", key, e)
+        return None
     if not raw:
         return None
     try:
@@ -229,9 +235,13 @@ def get_session(token: str, *, touch: bool = True) -> Optional[dict[str, Any]]:
         if remaining <= 0:
             delete_session(token)
             return None
-        get_oauth_str_store().set_ex(
-            session_key(token), json.dumps(record, ensure_ascii=False), remaining
-        )
+        try:
+            get_oauth_str_store().set_ex(
+                session_key(token), json.dumps(record, ensure_ascii=False), remaining
+            )
+        except Exception as e:
+            # 续期写失败不阻断本次请求：已读到的会话仍有效，下个请求再续。
+            logger.warning("session renew failed, keep serving key=%s: %s", session_key(token), e)
 
     public = dict(record)
     public["provider_token"] = _decrypt_provider_token(record.get("provider_token"))
@@ -241,4 +251,8 @@ def get_session(token: str, *, touch: bool = True) -> Optional[dict[str, Any]]:
 def delete_session(token: str) -> None:
     if not token:
         return
-    get_oauth_str_store().delete(session_key(token))
+    try:
+        get_oauth_str_store().delete(session_key(token))
+    except Exception as e:
+        # 登出与过期清理（get_session 的过期分支）失败不应把请求打成 500。
+        logger.warning("session delete failed key=%s: %s", session_key(token), e)
