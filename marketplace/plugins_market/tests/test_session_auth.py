@@ -641,13 +641,16 @@ class _FlapStore:
             return self._inner.get(key)
         raise ConnectionError("redis unreachable (simulated partial outage)")
 
-    def set_ex(self, key: str, value: str, ttl_seconds: int):
+    @staticmethod
+    def set_ex(key: str, value: str, ttl_seconds: int):
         raise ConnectionError("redis unreachable (simulated partial outage)")
 
-    def delete(self, key: str):
+    @staticmethod
+    def delete(key: str):
         raise ConnectionError("redis unreachable (simulated partial outage)")
 
-    def get_del(self, key: str):
+    @staticmethod
+    def get_del(key: str):
         raise ConnectionError("redis unreachable (simulated partial outage)")
 
 
@@ -659,16 +662,18 @@ def test_find_session_by_provider_token_preserves_index_on_partial_outage(monkey
         user_id="u-1", login="alice", name="Alice", provider="agentos",
         provider_token="third-party-token",
     )
-    index_key = session_store._provider_token_index_key("third-party-token")
-    assert store.get(index_key) is not None
+    # 索引正常工作：同第三方 token 幂等复用同一会话。
+    assert session_store.find_session_by_provider_token("third-party-token") == token
 
     monkeypatch.setattr(
         session_store, "get_oauth_str_store", lambda: _FlapStore(store)
     )
     with pytest.raises(session_store.SessionStoreUnavailableError):
         session_store.find_session_by_provider_token("third-party-token")
-    # 索引仍在：会话本身并未失效，不能因读故障把它抹掉。
-    assert store.get(index_key) is not None
+
+    # 恢复后仍能经索引复用同一会话：读故障没有把索引误删成「会话不存在」。
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    assert session_store.find_session_by_provider_token("third-party-token") == token
 
 
 def test_require_auth_returns_401_on_store_outage(monkeypatch):
