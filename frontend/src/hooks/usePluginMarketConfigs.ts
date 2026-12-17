@@ -68,6 +68,8 @@ export interface UsePluginMarketConfigsReturn {
   pageSize: number
   loading: boolean
   fetching: boolean
+  /** keepPreviousData 过渡态：当前展示的是上一个查询条件的数据、新条件仍在加载 */
+  isPreviousData: boolean
   error: string | null
   refreshMarketPlugins: () => Promise<unknown>
 }
@@ -168,6 +170,7 @@ export function usePluginMarketConfigs(params: UsePluginMarketConfigsParams): Us
     pageSize: listPayload?.page_size ?? params.pageSize,
     loading: query.isLoading,
     fetching: query.isFetching,
+    isPreviousData: query.isPreviousData,
     error: query.error instanceof Error ? query.error.message : null,
     refreshMarketPlugins: query.refetch,
   }

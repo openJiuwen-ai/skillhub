@@ -344,6 +344,12 @@ class PluginDownloadData(BaseModel):
     checksum_sha256: str
     # 资产真实类型（skill / swarmskill / plugin），供下载审计准确记录 resource_type
     plugin_type: Optional[str] = None
+    # 本次下载是否计入计量（同源同资产当日去重闸门；False=重复下载照常服务但不计数）。
+    # 前端据此做乐观计数，避免与服务端口径不一致造成卡片计数虚增。
+    counted: bool = True
+    # 计量后的实际下载量（counted=False 时为当前库内值）：前端用
+    # max(缓存值, install_count) 就地校准缓存基数，避免并发列表刷新重复累加。
+    install_count: int
 
 
 PLUGIN_ORDER_BY_OPTIONS = (

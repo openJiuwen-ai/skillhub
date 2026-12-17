@@ -46,7 +46,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
-import { useQuery, useQueryClient } from 'react-query'
+import { useQuery, useQueryClient, type Query } from 'react-query'
 import { pluginCardTooltipProps, pluginDetailHeaderTooltipProps } from '@/components/Common/pluginCardTooltip'
 import { TAG_NEUTRAL, buildTagColorMap, TAG_MAX_VISIBLE, type TagColor } from '@/utils/tagColors'
 import { PluginMarkdown } from '@/components/Common/PluginMarkdown'
@@ -66,6 +66,7 @@ import {
   getPluginVersionDetail,
   togglePluginInteract,
   type AssetInteractionState,
+  type MarketplacePluginListResponse,
 } from '@/api/plugin'
 import { usePluginListQuery } from '@/api'
 import { getSiteConfig } from '@/api/playground'
@@ -134,6 +135,26 @@ async function triggerPluginFileDownload(url: string, filename: string): Promise
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
+}
+
+// 市场列表查询识别：key 形如 ['plugins', request 对象, ...]，用于把
+// category-totals / tag-options 等同前缀异形缓存排除在写入与取消之外。
+function isMarketListQuery(query: Query): boolean {
+  return (
+    Array.isArray(query.queryKey) &&
+    query.queryKey[0] === 'plugins' &&
+    typeof query.queryKey[1] === 'object' &&
+    query.queryKey[1] !== null
+  )
+}
+
+// 下载量排序的市场列表（usePluginMarketConfigs 默认 order_by=install_count）：
+// 下载计数变化后这类查询需要静默纠序，其他排序（热门等）不受影响。
+function isInstallCountOrdered(query: Query): boolean {
+  return (
+    isMarketListQuery(query) &&
+    (query.queryKey[1] as { order_by?: string }).order_by === 'install_count'
+  )
 }
 
 const PLUGIN_INTRO_DISPLAY_MAX = 120
@@ -794,6 +815,9 @@ export default function PluginMarketPage() {
   const [detailDialogOpen, setDetailDialogOpen] = useState(false)
   const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null)
   const downloadLockRef = useRef(false)
+  // 用户主动触发的列表刷新（刷新按钮/搜索）：此类 refetch 显示遮罩与按钮加载态，
+  // 下载后的静默纠序刷新不显示。
+  const [manualRefreshing, setManualRefreshing] = useState(false)
   const [detailDownloadVersion, setDetailDownloadVersion] = useState('')
   const [detailChangelog, setDetailChangelog] = useState<string | null>(null)
   const [detailChangelogLoading, setDetailChangelogLoading] = useState(false)
@@ -870,7 +894,7 @@ export default function PluginMarketPage() {
   const featuredListTopK = siteConfigQuery.data?.rec_list_top_k
   const hotListTopK = siteConfigQuery.data?.hot_list_top_k
 
-  const { marketPlugins, total, page, loading, fetching, error, refreshMarketPlugins } = usePluginMarketConfigs({
+  const { marketPlugins, total, page, loading, fetching, isPreviousData, error, refreshMarketPlugins } = usePluginMarketConfigs({
     page: currentPage,
     pageSize,
     searchKeyword,
@@ -896,6 +920,10 @@ export default function PluginMarketPage() {
   })
 
   // 侧栏分类计数：一次拉全部 tab 类型，切类型走本地缓存不再发请求
+  // 用户主动驱动的列表加载：切条件（keepPreviousData 过渡）或手动刷新。
+  // 下载后的静默纠序刷新（invalidateQueries 触发）不属于此类。
+  const userDrivenFetching = fetching && (manualRefreshing || isPreviousData)
+
   const categoryTotalsQuery = useQuery(['plugins', 'category-totals'], () => getPluginCategoryTotals(), {
     staleTime: 60_000,
   })
@@ -1089,7 +1117,12 @@ export default function PluginMarketPage() {
   }
 
   const handleRefresh = async () => {
-    await refreshMarketPlugins()
+    setManualRefreshing(true)
+    try {
+      await refreshMarketPlugins()
+    } finally {
+      setManualRefreshing(false)
+    }
   }
 
   const { openPublish } = usePublishDrawer()
@@ -1176,12 +1209,69 @@ export default function PluginMarketPage() {
         const safeName = baseName.replace(/\s+/g, '-')
         const versionSeg = marketSkillVersionFilenameSegment(meta.version, plugin)
         const filename = `${safeName}_${versionSeg}.zip`
-        await triggerPluginFileDownload(meta.download_url, filename)
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            void refreshMarketPlugins()
+        // 收到预签名响应即校准缓存（此时后端已完成计量），无需等待文件传输完成。
+        // 匹配集合 = 「市场列表 && 缓存含该资产 && 计数确实落后于权威值 && （未失效
+        // 或正在后台重取的活动查询）」，
+        // 取消/写入/恢复统一使用同一集合：
+        // - 热门、最新等其他排序的在途旧请求也一并取消，避免旧响应落地覆盖权威
+        //   计数；被取消的活动刷新随后 invalidate 静默恢复，不丢用户数据；
+        // - isInvalidated 的非活动历史查询不写入——setQueriesData 即使原样返回
+        //   也会清除失效标记（v3 行为），重复下载不得抵消上一轮设置的排序失效，
+        //   由下次访问直接取后端权威计数与排序；但正在后台重取的活动查询即使
+        //   已失效也要校准，否则连续下载第二个资产时其落后计数会被过滤丢失，
+        //   下方 invalidate 会重新标记其失效并恢复重取；
+        // - 计数相等/领先（同日重复下载、缓存已校准）时匹配为空，不取消任何在途
+        //   请求（手动刷新不受干扰），也不清除失效标记。
+        if (typeof meta.install_count === 'number') {
+          const matchedQueries = queryClient.getQueryCache().findAll({
+            queryKey: ['plugins'],
+            predicate: query => {
+              if (!isMarketListQuery(query)) return false
+              // 仅跳过已失效的非活动历史查询；正在后台重取的活动查询仍需校准。
+              if (query.state.isInvalidated && !query.isActive()) return false
+              const item = (query.state.data as MarketplacePluginListResponse | undefined)?.data?.items?.find(
+                i => i.asset_id === plugin.assetId,
+              )
+              return !!item && item.install_count < (meta.install_count as number)
+            },
           })
-        })
+          if (matchedQueries.length > 0) {
+            await queryClient.cancelQueries({
+              queryKey: ['plugins'],
+              predicate: query => matchedQueries.includes(query),
+            })
+            queryClient.setQueriesData<MarketplacePluginListResponse | undefined>(
+              { predicate: query => matchedQueries.includes(query) },
+              old => {
+                if (!old?.data || !Array.isArray(old.data.items)) return old
+                return {
+                  ...old,
+                  data: {
+                    ...old.data,
+                    items: old.data.items.map(item =>
+                      item.asset_id === plugin.assetId
+                        ? { ...item, install_count: Math.max(item.install_count, meta.install_count as number) }
+                        : item,
+                    ),
+                  },
+                }
+              },
+            )
+            // 恢复被取消的活动刷新（invalidate 对活动查询静默重取，不触发遮罩/
+            // 按钮加载态），同时把 install_count 排序的历史列表标记失效完成纠序；
+            // 已失效的非活动历史查询在匹配时已排除，原有失效标记原样保留；匹配
+            // 中被 setQueriesData 清掉失效标记的失效活动查询会在此重新标记。
+            queryClient.invalidateQueries({
+              predicate: query => matchedQueries.includes(query) || isInstallCountOrdered(query),
+            })
+          }
+        } else {
+          // 兼容旧后端（响应无 install_count）：无权威计数可校准，回退为静默失效
+          // 全部市场列表——v3 对活动查询立即静默重取、历史分页仅标记失效不请求，
+          // 确保热门/最新/推荐等其他排序也能更新下载量，不取消/写任何缓存。
+          void queryClient.invalidateQueries({ queryKey: ['plugins'], predicate: isMarketListQuery })
+        }
+        await triggerPluginFileDownload(meta.download_url, filename)
       } catch {
         window.alert(t('plugins.actions.downloadFailed'))
       } finally {
@@ -1189,7 +1279,7 @@ export default function PluginMarketPage() {
         setDownloadingAssetId(null)
       }
     },
-    [refreshMarketPlugins, t],
+    [queryClient, t],
   )
 
   const locale = i18n.language?.startsWith('zh') ? 'zh-CN' : 'en-US'
@@ -1812,10 +1902,10 @@ export default function PluginMarketPage() {
                 <button
                   type="button"
                   onClick={handleSearch}
-                  disabled={fetching || searchDisabled}
+                  disabled={userDrivenFetching || searchDisabled}
                   className="absolute right-3 top-1/2 inline-flex h-[30px] w-[30px] -translate-y-1/2 items-center justify-center rounded-full text-[#8A98AC] transition-colors hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-70 sm:h-8 sm:w-8"
                 >
-                  {fetching && searchKeyword ? <RefreshCw className="h-[14px] w-[14px] animate-spin" /> : <Search className="h-[14px] w-[14px]" />}
+                  {userDrivenFetching && searchKeyword ? <RefreshCw className="h-[14px] w-[14px] animate-spin" /> : <Search className="h-[14px] w-[14px]" />}
                 </button>
               </div>
             </div>
@@ -1894,12 +1984,12 @@ export default function PluginMarketPage() {
                 <button
                   type="button"
                   onClick={handleRefresh}
-                  disabled={loading || fetching}
+                  disabled={loading || userDrivenFetching}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#EEF0F4] bg-white text-slate-400 transition-colors hover:border-[#DCE3EE] hover:text-slate-600 disabled:opacity-60"
                   title={t('plugins.actions.refresh')}
                   aria-label={t('plugins.actions.refresh')}
                 >
-                  <RefreshCw className={`h-[14px] w-[14px] ${loading || fetching ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-[14px] w-[14px] ${loading || userDrivenFetching ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             </div>
@@ -1913,17 +2003,17 @@ export default function PluginMarketPage() {
                     <button
                       type="button"
                       onClick={handleRefresh}
-                      disabled={loading || fetching}
+                      disabled={loading || userDrivenFetching}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#EEF0F4] bg-white text-slate-400 transition-colors hover:border-[#DCE3EE] hover:text-slate-600 disabled:opacity-60"
                       title={t('plugins.actions.refresh')}
                       aria-label={t('plugins.actions.refresh')}
                     >
-                      <RefreshCw className={`h-[14px] w-[14px] ${loading || fetching ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`h-[14px] w-[14px] ${loading || userDrivenFetching ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
                 </div>
                 <div className="relative rounded-[16px] border border-transparent bg-white/10 p-0 shadow-none backdrop-blur-[1px]">
-                  {fetching && marketPlugins.length > 0 ? (
+                  {fetching && marketPlugins.length > 0 && userDrivenFetching ? (
                     viewMode === 'grid' ? <RefetchGridOverlay /> : <RefetchListOverlay />
                   ) : null}
 

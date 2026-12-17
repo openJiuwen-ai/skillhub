@@ -3703,6 +3703,9 @@ def get_download_info(
                 error_class="internal",
             ) from e
 
+    # 显式刷新取计量后的权威下载量（原子 UPDATE 用 synchronize_session=False，
+    # 会话内对象不会自动携带新值，且需兼容 expire_on_commit=False 的会话配置）。
+    db.refresh(asset)
     return PluginDownloadData(
         download_url=download_url,
         asset_id=asset.asset_id,
@@ -3713,6 +3716,8 @@ def get_download_info(
         checksum_sha256=checksum_sha256,
         asset_type=asset.asset_type or "plugin",
         plugin_type=asset.plugin_type,
+        counted=counted,
+        install_count=int(asset.install_count or 0),
     )
 
 
