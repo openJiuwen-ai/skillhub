@@ -94,39 +94,36 @@ function isCanceledRequest(err: unknown): boolean {
 }
 
 async function triggerPluginFileDownload(url: string, filename: string): Promise<void> {
+  // 下载触发器：只保留两种对 CSP 与 OBS CORS 均鲁棒的路径。
+  //
+  // 背景（测试环境主页面下载全灭的根因）：OBS 桶未配置 CORS（preflight 403），
+  // fetch-blob 主路径从未可用；隐藏 iframe 降级路径曾长期兜底，但 !351 给前端
+  // nginx 加了 CSP `default-src 'self'`（无 frame-src）后 iframe 加载跨域 OBS 被
+  // 静默拦截，且 iframe 失败不抛异常、函数已 return，末段锚点兜底永远不可达。
+  // 详情页用 `<a target=_blank>` 导航（CSP/CORS 均不约束导航）从未受影响。
+  //
+  // 现顺序：
+  // 1) fetch-blob：OBS 配好 CORS（AllowedOrigin + GET）后可用，跨域响应头
+  //    `Content-Disposition` 仍由服务端签名 URL 自带，可自定义文件名；
+  // 2) 锚点新标签导航：与详情页同款，对未配 CORS 的桶立即生效。
   try {
     const res = await fetch(url, { mode: 'cors', credentials: 'omit' })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const blob = await res.blob()
-    const objUrl = URL.createObjectURL(blob)
-    try {
-      const a = document.createElement('a')
-      a.href = objUrl
-      a.download = filename
-      a.rel = 'noopener'
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-    } finally {
-      URL.revokeObjectURL(objUrl)
-    }
-    return
-  } catch {
-  }
-
-  try {
-    const iframe = document.createElement('iframe')
-    iframe.setAttribute('aria-hidden', 'true')
-    iframe.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;border:0'
-    iframe.src = url
-    document.body.appendChild(iframe)
-    window.setTimeout(() => {
+    if (res.ok) {
+      const blob = await res.blob()
+      const objUrl = URL.createObjectURL(blob)
       try {
-        iframe.remove()
-      } catch {
+        const a = document.createElement('a')
+        a.href = objUrl
+        a.download = filename
+        a.rel = 'noopener'
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+      } finally {
+        URL.revokeObjectURL(objUrl)
       }
-    }, 120_000)
-    return
+      return
+    }
   } catch {
   }
 
