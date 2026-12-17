@@ -504,6 +504,53 @@ class SkillModerationResult(BaseModel):
     version: Optional[str] = Field(None, description="本次操作针对的版本号")
 
 
+# ----- POST /api/v1/plugins/batch-delete (system admin only) -----
+
+
+class AdminBatchDeleteRequest(BaseModel):
+    """POST /plugins/batch-delete 请求体（仅系统管理员）。"""
+
+    asset_ids: List[str] = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        description="待删除资产 ID 列表（服务端去重保序，单次上限 100）",
+    )
+    reason: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="批量删除原因（仅写入审计日志，不影响执行）",
+    )
+
+
+class AdminBatchDeleteItemResult(BaseModel):
+    """批量删除单条结果：status=deleted / error（含人读错误信息）。"""
+
+    asset_id: str
+    status: Literal["deleted", "error"]
+    # 删除前抓拍的名称（资产删除后列表 JOIN 不到，与 PluginVersionDeleteData 同用途）
+    name: Optional[str] = None
+    plugin_type: Optional[str] = None
+    # agent 系资产保留原始 asset_type（审计与前端提示用）
+    asset_type: Optional[str] = None
+    error: Optional[str] = Field(None, description="status=error 时的错误码")
+    message: Optional[str] = Field(None, description="status=error 时的人读信息")
+    status_code: Optional[int] = Field(None, description="status=error 时的 HTTP 状态码")
+
+
+class AdminBatchDeleteSummary(BaseModel):
+    total: int = Field(0, ge=0, description="去重后的请求数")
+    ok: int = Field(0, ge=0)
+    failed: int = Field(0, ge=0)
+
+
+class AdminBatchDeleteData(BaseModel):
+    """POST /plugins/batch-delete 响应 data：部分失败不报 HTTP 错，逐条结果自描述。"""
+
+    summary: AdminBatchDeleteSummary
+    results: List[AdminBatchDeleteItemResult]
+
+
 class SkillModerationAuditListItem(BaseModel):
     """审核员个人审核历史列表项（来自 audit_logs，event_type=SKILL_MODERATION）。"""
 

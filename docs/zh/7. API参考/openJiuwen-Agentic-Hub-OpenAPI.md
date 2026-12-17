@@ -1249,6 +1249,106 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /api/v1/plugins/batch-delete:
+    post:
+      summary: 管理员批量删除资产（整资产含全部版本）
+      description: |
+        鉴权：仅 X-System-Token（系统管理员）。
+        逐条执行与 DELETE /plugins/{asset_id}/versions/all 相同的删除逻辑（级联清理版本、审核记录、组授权与对象存储文件）；
+        单条失败不影响其余条目、不回滚已删资产，部分失败属正常结果，由响应逐条自描述，失败条目重试幂等（已删除的报 plugin_not_found）。
+        审计：每条成功删除单独留痕 + 一条批量汇总（DELETE，批次结果 SUCCESS / PARTIAL_FAILED / FAILED）。
+      operationId: adminBatchDeleteAssets
+      tags:
+        - Skill 管理
+      security:
+        - systemTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_ids]
+              properties:
+                asset_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: string
+                  description: 待删除资产 ID 列表，服务端去重保序
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: 删除原因（仅写入审计日志）
+      responses:
+        '200':
+          description: ok（部分失败也返回 200，由 data.summary / data.results 自描述）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data]
+                properties:
+                  code:
+                    type: integer
+                    example: 200
+                  message:
+                    type: string
+                    example: ok
+                  data:
+                    type: object
+                    required: [summary, results]
+                    properties:
+                      summary:
+                        type: object
+                        required: [total, ok, failed]
+                        properties:
+                          total:
+                            type: integer
+                            description: 去重后的请求数
+                          ok:
+                            type: integer
+                          failed:
+                            type: integer
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          required: [asset_id, status]
+                          properties:
+                            asset_id:
+                              type: string
+                            status:
+                              type: string
+                              enum: [deleted, error]
+                            name:
+                              type: string
+                              nullable: true
+                              description: 删除前抓拍的资产展示名称
+                            plugin_type:
+                              type: string
+                              nullable: true
+                            asset_type:
+                              type: string
+                              nullable: true
+                              description: agent 系资产保留原始 asset_type
+                            error:
+                              type: string
+                              nullable: true
+                              description: status=error 时的错误码（如 plugin_not_found）
+                            message:
+                              type: string
+                              nullable: true
+                            status_code:
+                              type: integer
+                              nullable: true
+        '401':
+          description: 未授权 / token 无效
+        '403':
+          description: 非系统管理员
+        '422':
+          description: 请求体校验失败（asset_ids 为空或超过 100 个）
   /api/v1/plugins/{asset_id}/versions/{version}:
     get:
       summary: 获取某个版本的市场资产详情

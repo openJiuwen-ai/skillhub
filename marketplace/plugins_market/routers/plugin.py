@@ -87,6 +87,8 @@ from plugins_market.validation.constants import (
 from plugins_market.imports.skill_import_service import skill_import_from_bundle
 from plugins_market.schemas.common import ResponseModel
 from plugins_market.schemas.plugin import (
+    AdminBatchDeleteData,
+    AdminBatchDeleteRequest,
     AssetVersionDeleteData,
     AssetImportResponse,
     CategoryTotalsData,
@@ -114,6 +116,7 @@ from plugins_market.schemas.plugin import (
 from plugins_market.repositories import MarketAssetRepository
 from plugins_market.services import (
     PublishError,
+    admin_batch_delete_assets_service,
     delete_plugin_version_service,
     get_plugin_version_detail_service,
     get_version_file_list_service,
@@ -1748,6 +1751,126 @@ def moderate_skill(
             version=data.version,
             publish_result=data.publish_result,
         )
+        return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
+
+
+@plugin_router.post(
+    "/batch-delete",
+    response_model=ResponseModel[AdminBatchDeleteData],
+)
+def admin_batch_delete_assets(
+    body: AdminBatchDeleteRequest,
+    auth: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+    storage: Any = Depends(get_storage_client),
+):
+    """系统管理员批量删除资产（整资产含全部版本）。
+
+    单条失败不回滚已删、不报 HTTP 错，逐条结果自描述（部分失败属正常
+    结果，与批量导入同口径）；每条成功删除单独留痕 + 一条批量汇总审计。
+    """
+    total_requested = len(body.asset_ids)
+    with operation_context(operation_type="admin_batch_delete_assets"):
+        bind_operation_actor(
+            actor_id=auth.acting_user_id,
+            actor_name=auth.acting_user_name,
+            actor_type="user",
+        )
+        _log_operation_started("admin batch delete assets", total=total_requested)
+        try:
+            data = admin_batch_delete_assets_service(
+                auth=auth,
+                db=db,
+                storage=storage,
+                asset_ids=body.asset_ids,
+            )
+        except (PublishError, HTTPException) as exc:
+            _raise_with_operation_failure_log(
+                "admin batch delete assets", exc, total=total_requested
+            )
+
+        op_result = (
+            "success"
+            if data.summary.failed == 0
+            else "partial_failure"
+            if data.summary.ok > 0
+            else "failure"
+        )
+        _log_operation_completed(
+            "admin batch delete assets",
+            result=op_result,
+            total=data.summary.total,
+            ok_count=data.summary.ok,
+            failed_count=data.summary.failed,
+        )
+
+        # 批量汇总审计（部分失败=PARTIAL_FAILED，与批量导入/git 同步口径对齐）
+        audit_result = resolve_batch_audit_result(
+            ok_count=data.summary.ok, failed_count=data.summary.failed
+        )
+        summary_detail = (
+            f"批量删除资产完成，成功 {data.summary.ok} 个，"
+            f"失败 {data.summary.failed} 个，共 {data.summary.total} 个"
+        )
+        if body.reason:
+            summary_detail = f"{summary_detail}；原因：{body.reason}"
+        audit_log(
+            event_type=EventType.SKILL_MANAGE,
+            action=Action.DELETE,
+            result=audit_result,
+            operator_id=auth.acting_user_id,
+            operator_name=auth.acting_user_name,
+            resource_type=ResourceType.SKILL,
+            detail=summary_detail,
+            ip_address=auth.ip_address,
+            user_agent=auth.user_agent,
+            extra={
+                "batch": True,
+                "total": data.summary.total,
+                "ok_count": data.summary.ok,
+                "failed_count": data.summary.failed,
+                **({"reason": body.reason} if body.reason else {}),
+            },
+        )
+        # 每条成功删除单独留痕（resource_type 口径与单删一致）
+        for item in data.results:
+            if item.status != "deleted":
+                continue
+            is_skill_like = is_skill_like_plugin_type(item.plugin_type)
+            agent_asset_type = item.asset_type
+            resource_type = (
+                ResourceType.SKILL
+                if is_skill_like
+                else _asset_audit_resource_type(agent_asset_type)
+                if agent_asset_type
+                else ResourceType.PLUGIN
+            )
+            item_detail = f"批量删除{resource_type} {item.asset_id} 全部版本"
+            if body.reason:
+                item_detail = f"{item_detail}；原因：{body.reason}"
+            audit_log(
+                event_type=(
+                    EventType.SKILL_MANAGE if is_skill_like else EventType.PLUGIN_MANAGE
+                ),
+                action=Action.DELETE,
+                operator_id=auth.acting_user_id,
+                operator_name=auth.acting_user_name,
+                resource_type=resource_type,
+                resource_id=item.asset_id,
+                resource_version="all",
+                detail=item_detail,
+                ip_address=auth.ip_address,
+                user_agent=auth.user_agent,
+                extra={
+                    "batch": True,
+                    "skill_name": item.name or None,
+                    **(
+                        {"asset_type": agent_asset_type, "plugin_type": item.plugin_type}
+                        if agent_asset_type
+                        else {}
+                    ),
+                },
+            )
         return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
 
 

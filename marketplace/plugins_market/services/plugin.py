@@ -18,7 +18,7 @@ import tempfile
 import uuid
 import zipfile
 from urllib.parse import urlparse
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -72,6 +72,9 @@ from plugins_market.repositories import (
 )
 from plugins_market.repositories.market_assets_repository import parse_tag_filter
 from plugins_market.schemas.plugin import (
+    AdminBatchDeleteData,
+    AdminBatchDeleteItemResult,
+    AdminBatchDeleteSummary,
     AgentPackageProfile,
     AssetVersionDeleteData,
     PluginDownloadData,
@@ -2419,6 +2422,10 @@ def delete_plugin_version_service(
         saved_skill_name = asset.name
         saved_skill_display_name = asset.display_name
         prefixes: list[str] = []
+        # 索引移除目标须在删除前计算：commit 后 ORM 行过期，且公开 item URI
+        # 依赖 public_latest_version 等列（与 _fetch_valid_item_records 同口径）。
+        index_group, index_uri = _index_removal_target_for_asset(storage, asset)
+        asset_row_deleted = False
 
         if version.strip().lower() == "all":
             logger.info("Delete all versions for asset_id=%s", asset_id)
@@ -2434,6 +2441,7 @@ def delete_plugin_version_service(
             version_repo.delete_all_versions(asset_id)
             grant_repo.delete_by_asset(asset_id)
             asset_repo.delete_asset(asset_id)
+            asset_row_deleted = True
             logger.info("Delete all versions done: asset deleted, asset_id=%s", asset_id)
         else:
             version = _normalize_version(version)
@@ -2454,6 +2462,7 @@ def delete_plugin_version_service(
             if version_repo.count_versions(asset_id) == 0:
                 grant_repo.delete_by_asset(asset_id)
                 asset_repo.delete_asset(asset_id)
+                asset_row_deleted = True
                 logger.info("Delete single version done: no versions left, asset deleted, asset_id=%s", asset_id)
             else:
                 remaining = version_repo.list_versions(asset_id)
@@ -2494,6 +2503,10 @@ def delete_plugin_version_service(
             logger.info("Delete storage prefix success: asset_id=%s prefix=%s", asset_id, p)
 
         db.commit()
+        if asset_row_deleted:
+            # 资产整行删除后入队索引增量移除（事件源接线）；失败不阻塞，
+            # 漏网的由小时级全量重建兜底（与 publish/approve 挂点同口径）。
+            _enqueue_index_change_after_delete(index_group, index_uri, asset_id=asset_id)
         logger.info("Delete plugin version success: asset_id=%s version=%s", asset_id, version)
         result_fields = {
             "asset_id": asset_id,
@@ -2513,6 +2526,104 @@ def delete_plugin_version_service(
                 asset_type=resolved_asset_type,
             )
         return PluginVersionDeleteData(**result_fields)
+
+
+def admin_batch_delete_assets_service(
+    *,
+    auth: AuthContext,
+    db: Session,
+    storage: S3StorageClient,
+    asset_ids: Sequence[str],
+) -> AdminBatchDeleteData:
+    """系统管理员批量删除资产（整资产含全部版本）。
+
+    逐条复用 delete_plugin_version_service(version="all")——级联清理、
+    事务、索引增量移除与单删完全一致。单条失败不中断、不回滚已删
+    （对齐 git 源级联删除的容错语义）：批量是逐条任务的集合，部分
+    失败属于正常结果，由响应逐条自描述，重试幂等（已删的报 not found）。
+    """
+    if not auth.is_admin:
+        logger.warning(
+            "Batch delete assets forbidden: acting_user_id=%s", auth.acting_user_id
+        )
+        raise _http_exception(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in asset_ids:
+        asset_id = (raw or "").strip()
+        if asset_id and asset_id not in seen:
+            seen.add(asset_id)
+            ordered_ids.append(asset_id)
+
+    results: list[AdminBatchDeleteItemResult] = []
+    ok_count = 0
+    for asset_id in ordered_ids:
+        try:
+            data = delete_plugin_version_service(
+                asset_id=asset_id,
+                version="all",
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+        except (PublishError, HTTPException) as exc:
+            payload = exc.detail if isinstance(exc.detail, dict) else {}
+            results.append(
+                AdminBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    status="error",
+                    error=str(payload.get("error") or "batch_delete_failed"),
+                    message=str(payload.get("message") or f"删除资产失败：{asset_id}"),
+                    status_code=int(
+                        getattr(exc, "status_code", None) or getattr(exc, "code", 0) or 500
+                    ),
+                )
+            )
+            logger.warning(
+                "Batch delete asset failed: asset_id=%s status=%s error=%s",
+                asset_id,
+                getattr(exc, "status_code", None),
+                payload.get("error"),
+            )
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            results.append(
+                AdminBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    status="error",
+                    error="internal_error",
+                    message=f"删除资产失败：{asset_id}",
+                    status_code=500,
+                )
+            )
+            logger.exception("Batch delete asset unexpected error: asset_id=%s", asset_id)
+        else:
+            ok_count += 1
+            results.append(
+                AdminBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    status="deleted",
+                    name=data.skill_display_name or data.skill_name,
+                    plugin_type=data.plugin_type,
+                    asset_type=data.asset_type
+                    if isinstance(data, AssetVersionDeleteData)
+                    else None,
+                )
+            )
+
+    total = len(ordered_ids)
+    failed_count = total - ok_count
+    logger.info(
+        "Batch delete assets done: total=%s ok=%s failed=%s",
+        total,
+        ok_count,
+        failed_count,
+    )
+    return AdminBatchDeleteData(
+        summary=AdminBatchDeleteSummary(total=total, ok=ok_count, failed=failed_count),
+        results=results,
+    )
 
 
 def _build_artifact_key(
@@ -3359,6 +3470,57 @@ def _enqueue_index_change_after_moderation(
         asset.asset_id,
         bool(removed),
     )
+
+
+def _index_removal_target_for_asset(
+    storage: S3StorageClient, asset: MarketAssetDB
+) -> tuple[str, str | None]:
+    """删除前计算资产在检索索引中的移除目标 (group, 公开 item URI)。
+
+    口径与 _fetch_valid_item_records 一致：覆盖 skill-like / agent-* / 普通
+    plugin 全部分组；URI 为 None（无公开/最新版本）即资产不在公开索引，
+    删除时无需入队。须在删除 asset 行之前调用（之后 ORM 行过期）。
+    """
+    from plugins_market.retrieval.daily_rebuild import _storage_uri_scheme
+    from plugins_market.retrieval.search import plugin_type_to_group
+
+    bucket_name = getattr(getattr(storage, "config", None), "bucket_name", "") or ""
+    if not bucket_name:
+        return "", None
+    plugin_type = (asset.plugin_type or "").strip()
+    asset_type = (asset.asset_type or "").strip().lower()
+    group = plugin_type_to_group(plugin_type, asset_type=asset_type)
+    scheme = _storage_uri_scheme(storage)
+    item_uri = _public_index_item_uri_for_asset(bucket_name, asset, scheme=scheme)
+    return group, item_uri
+
+
+def _enqueue_index_change_after_delete(
+    group: str, item_uri: str | None, *, asset_id: str
+) -> None:
+    """资产整行删除后的索引增量入队（事件源接线，removed 通道）。
+
+    与 publish/approve 挂点同款防护：group/URI 缺失（资产不在公开索引）、
+    flush 总开关关闭（无消费者，入队只会堆积）、Redis 不可用均直接跳过；
+    入队失败仅记 WARNING 不阻塞删除——增量是优化路径，漏网的由小时级
+    全量重建兜底。
+    """
+    if not group or not item_uri:
+        return
+    if not settings.retrieval_index_flush_enabled:
+        return
+    from plugins_market.core.redis_client import get_shared_redis_client
+    from plugins_market.retrieval.index_flush import enqueue_index_changes
+
+    client = get_shared_redis_client()
+    if client is None:
+        return
+    try:
+        enqueue_index_changes(client, group, added_paths=(), removed_paths=(item_uri,))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("index enqueue after delete failed (asset=%s): %s", asset_id, exc)
+        return
+    logger.debug("index change enqueued after delete: group=%s asset=%s", group, asset_id)
 
 
 def _public_index_item_uri_for_asset(
