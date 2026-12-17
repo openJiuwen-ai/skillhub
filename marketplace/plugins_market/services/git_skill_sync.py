@@ -463,17 +463,22 @@ def _resolve_skills_root(clone_root: Path, skills_subpath: str | None) -> Path:
 
 
 def _git_clone_at_ref(*, repo_url: str, ref: str, dest: Path, timeout: int = 300) -> str:
+    repo_url = assert_public_git_clone_url(repo_url)
     host = (urlparse(repo_url).hostname or "").strip()
     if host:
         assert_resolved_git_host_allowed(host)
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ALLOW_PROTOCOL": "http:https",
+    }
     proc_kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "env": env}
     try:
         dest.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init"], cwd=str(dest), check=True, timeout=60, **proc_kw)
         subprocess.run(["git", "remote", "add", "origin", repo_url], cwd=str(dest), check=True, timeout=60, **proc_kw)
         fetch = subprocess.run(
-            ["git", "fetch", "--depth", "1", "origin", "--", ref],
+            ["git", "-c", "http.followRedirects=false", "fetch", "--depth", "1", "origin", "--", ref],
             cwd=str(dest),
             timeout=timeout,
             **proc_kw,
