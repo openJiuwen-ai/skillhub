@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from common.redis_client import create_redis_client as _create_redis_client
@@ -56,3 +57,44 @@ def create_redis_client(*, decode_responses: bool = True, **overrides):
     kwargs = redis_connection_kwargs(decode_responses=decode_responses)
     kwargs.update(overrides)
     return _create_redis_client(key_prefix=settings.redis_key_prefix, **kwargs)
+
+
+_shared_client: Any = None
+_shared_attempted = False
+_shared_lock = threading.Lock()
+
+
+def get_shared_redis_client():
+    """懒加载共享客户端（decode_responses=True），供业务层入队/缓存等轻量读写。
+
+    加锁防并发初始化竞态（多线程 FastAPI 同步路由并发首调）；
+    首次失败后不再重试（_shared_attempted 置位，失败连接显式关闭防泄漏），
+    返回 None 由调用方走降级路径——与 main.py 启动期连接互不影响；
+    连接参数同 create_redis_client。
+    """
+    global _shared_client, _shared_attempted
+    if _shared_client is not None:
+        return _shared_client
+    with _shared_lock:
+        if _shared_client is not None:  # 双检:等锁期间他人已初始化
+            return _shared_client
+        if _shared_attempted:
+            return None
+        _shared_attempted = True
+        if not (settings.redis_host or "").strip():
+            return None
+        client = None
+        try:
+            client = create_redis_client(decode_responses=True)
+            client.ping()
+            _shared_client = client
+        except Exception as exc:  # noqa: BLE001
+            from plugins_market.core.logging import get_logger
+
+            get_logger(__name__).warning("shared redis client init failed: %s", exc)
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return _shared_client

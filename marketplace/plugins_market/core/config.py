@@ -392,6 +392,17 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_RETRIEVAL_INDEX_MAX_VERSIONS", "RETRIEVAL_INDEX_MAX_VERSIONS"),
     )
 
+    # 检索模块：索引版本最长保留时长（秒）。与版本数双约束取交集删除（删除 = 同时超出
+    # 版本数上限且超过该时长）：高频发版节奏下时间约束把回退窗口托底到该时长，低频节奏
+    # 下版本数约束保持原有窗口——有效保留窗口 = max(版本数覆盖时长, 该时长)。
+    # 0 = 关闭时间约束，仅按版本数回收。
+    retrieval_index_max_age_seconds: int = Field(
+        default=7 * 24 * 3600,
+        validation_alias=AliasChoices(
+            "MARKET_RETRIEVAL_INDEX_MAX_AGE_SECONDS", "RETRIEVAL_INDEX_MAX_AGE_SECONDS"
+        ),
+    )
+
     # 检索模块：事件增量 flush 总开关。队列无人写入时 flush 空转跳过，行为零变化；
     # 置 false 可一键回退到「仅全量重建」形态。
     retrieval_index_flush_enabled: bool = Field(

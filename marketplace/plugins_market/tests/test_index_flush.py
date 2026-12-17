@@ -390,8 +390,8 @@ def test_publish_new_index_version_gc_load_and_broadcast(
 ) -> None:
     gc_calls: List[Dict[str, Any]] = []
 
-    def fake_gc(storage, prefix, max_versions=168):
-        gc_calls.append({"prefix": prefix, "max": max_versions})
+    def fake_gc(storage, prefix, max_versions=168, max_age_seconds=None):
+        gc_calls.append({"prefix": prefix, "max": max_versions, "age": max_age_seconds})
 
     monkeypatch.setattr(daily_rebuild, "_gc_old_indexes", fake_gc)
     index_manager = _FakeIndexManager()
@@ -404,8 +404,9 @@ def test_publish_new_index_version_gc_load_and_broadcast(
         index_manager=index_manager,
         redis_client=redis_client,
         max_index_versions=24,
+        max_index_age_seconds=3600,
     )
-    assert gc_calls == [{"prefix": "skills-index", "max": 24}]
+    assert gc_calls == [{"prefix": "skills-index", "max": 24, "age": 3600}]
     assert index_manager.load_calls == [("skill", "obs://bucket-test/skills-index/v9")]
     assert redis_client.xadd_calls == [
         ("index:reload", {"group": "skill", "index_path": "obs://bucket-test/skills-index/v9"})

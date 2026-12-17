@@ -108,6 +108,8 @@ class IndexFlushOptions:
     index_manager: Any = None
     uri_scheme: str = "obs"
     max_index_versions: int = 168
+    # 与全量侧 GC 同源的时间+数量双约束;None 时仅按数量回收(同旧语义)
+    max_index_age_seconds: int | None = None
     # 与全量侧 main.py _index_build_config 同源,缺省时增量产物无向量索引
     build_config: Any = None
     builder: Any = None  # IndexBuilder 注入口(测试替身);None 则延迟导入
@@ -269,6 +271,7 @@ def _apply_changes(
             index_manager=options.index_manager,
             redis_client=options.redis_client,
             max_index_versions=options.max_index_versions,
+            max_index_age_seconds=options.max_index_age_seconds,
         )
     return latest
 
