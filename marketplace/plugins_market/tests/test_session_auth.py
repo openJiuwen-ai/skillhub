@@ -525,16 +525,20 @@ def test_viewer_context_falls_back_to_valid_cookie_for_expired_bearer(monkeypatc
 class _OutageStore:
     """Redis 运行中断连的故障注入：所有读写一律抛连接异常。"""
 
-    def get(self, key: str):
+    @staticmethod
+    def get(key: str):
         raise ConnectionError("redis unreachable (simulated outage)")
 
-    def set_ex(self, key: str, value: str, ttl_seconds: int):
+    @staticmethod
+    def set_ex(key: str, value: str, ttl_seconds: int):
         raise ConnectionError("redis unreachable (simulated outage)")
 
-    def delete(self, key: str):
+    @staticmethod
+    def delete(key: str):
         raise ConnectionError("redis unreachable (simulated outage)")
 
-    def get_del(self, key: str):
+    @staticmethod
+    def get_del(key: str):
         raise ConnectionError("redis unreachable (simulated outage)")
 
 
@@ -559,18 +563,23 @@ class _WriteOutageStore:
     def get(self, key: str):
         return self._inner.get(key)
 
-    def set_ex(self, key: str, value: str, ttl_seconds: int):
+    @staticmethod
+    def set_ex(key: str, value: str, ttl_seconds: int):
         raise ConnectionError("redis unreachable (simulated write outage)")
 
-    def delete(self, key: str):
+    @staticmethod
+    def delete(key: str):
         raise ConnectionError("redis unreachable (simulated write outage)")
 
+    @staticmethod
     def get_del(self, key: str):
         raise ConnectionError("redis unreachable (simulated write outage)")
 
 
 def test_get_session_renew_failure_keeps_serving(monkeypatch):
     """续期写失败不阻断请求：本次仍返回会话记录，下个请求再续。"""
+    monkeypatch.setattr(settings, "session_ttl_seconds", 86400)
+    monkeypatch.setattr(settings, "session_idle_seconds", 7200)
     store = _MemoryOAuthStore()
     monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
     token, _csrf = session_store.create_session(
@@ -582,19 +591,22 @@ def test_get_session_renew_failure_keeps_serving(monkeypatch):
     # 把 last_seen 回拨到续期节流窗口之外，强制 get_session 走 set_ex 续期分支。
     key = session_store.session_key(token)
     record = json.loads(store.get(key))
-    record["last_seen"] -= session_store.RENEW_THROTTLE_SECONDS * 2
+    stale_seen = record["last_seen"] - session_store.RENEW_THROTTLE_SECONDS * 2
+    record["last_seen"] = stale_seen
     store.set_ex(key, json.dumps(record, ensure_ascii=False), 3600)
 
     record = session_store.get_session(token)
     assert record is not None
     assert record["user_id"] == "u-1"
+    # 续期分支确实执行：last_seen 已在写失败前推进到当前时间。
+    assert record["last_seen"] > stale_seen
 
 
-def test_delete_session_swallows_store_outage(monkeypatch):
-    """登出/过期清理在存储故障下不抛异常（get_session 过期分支同样走这里）。"""
+def test_delete_session_reports_failure_on_store_outage(monkeypatch):
+    """删除在存储故障下不抛异常但返回 False，登出路径据此显式失败。"""
     token, _csrf = _create(monkeypatch)
     _inject_outage(monkeypatch)
-    session_store.delete_session(token)
+    assert session_store.delete_session(token) is False
 
 
 def test_viewer_context_degrades_to_anonymous_on_store_outage(monkeypatch):
@@ -616,3 +628,85 @@ def test_viewer_context_degrades_to_anonymous_on_store_outage(monkeypatch):
     res = client.get("/viewer")
     assert res.status_code == 200
     assert res.json()["user_id"] is None
+
+
+class _FlapStore:
+    """半故障注入：索引 key 读正常，其余读写（会话记录等）抛连接异常。"""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def get(self, key: str):
+        if key.startswith(session_store.PROVIDER_TOKEN_INDEX_PREFIX):
+            return self._inner.get(key)
+        raise ConnectionError("redis unreachable (simulated partial outage)")
+
+    def set_ex(self, key: str, value: str, ttl_seconds: int):
+        raise ConnectionError("redis unreachable (simulated partial outage)")
+
+    def delete(self, key: str):
+        raise ConnectionError("redis unreachable (simulated partial outage)")
+
+    def get_del(self, key: str):
+        raise ConnectionError("redis unreachable (simulated partial outage)")
+
+
+def test_find_session_by_provider_token_preserves_index_on_partial_outage(monkeypatch):
+    """索引可读但会话读故障时不误删幂等索引，且显式抛存储不可用。"""
+    store = _MemoryOAuthStore()
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    token, _csrf = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+        provider_token="third-party-token",
+    )
+    index_key = session_store._provider_token_index_key("third-party-token")
+    assert store.get(index_key) is not None
+
+    monkeypatch.setattr(
+        session_store, "get_oauth_str_store", lambda: _FlapStore(store)
+    )
+    with pytest.raises(session_store.SessionStoreUnavailableError):
+        session_store.find_session_by_provider_token("third-party-token")
+    # 索引仍在：会话本身并未失效，不能因读故障把它抹掉。
+    assert store.get(index_key) is not None
+
+
+def test_require_auth_returns_401_on_store_outage(monkeypatch):
+    """强制鉴权在存储故障下降级为 401（跳登录），而非 500 雪崩。"""
+    token, _csrf = _create(monkeypatch)
+    app = _auth_app()
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+    _inject_outage(monkeypatch)
+    res = client.get("/protected")
+    assert res.status_code == 401
+
+
+def test_logout_fails_loudly_on_store_outage(monkeypatch):
+    """撤销未落地时登出返回 503 且不清 Cookie，存储恢复后会话仍可重试登出。"""
+    store = _MemoryOAuthStore()
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: store)
+    token, _csrf = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+        provider_token="third-party-token",
+    )
+    app = _auth_router_app()
+    client = TestClient(app)
+    client.cookies.set(settings.session_cookie_name, token)
+
+    _inject_outage(monkeypatch)
+    res = client.post("/api/v1/auth/logout")
+    assert res.status_code == 503
+    # 未下发清 Cookie 指令：浏览器保留会话，存储恢复后可重试登出。
+    set_cookie = res.headers.get("set-cookie") or ""
+    assert settings.session_cookie_name not in set_cookie
+
+    # 存储恢复：会话记录仍在（撤销未落地就不能假装登出成功）。
+    monkeypatch.setattr(session_store, "get_oauth_str_store", lambda: store)
+    monkeypatch.setattr(oauth_routes, "get_oauth_str_store", lambda: store)
+    assert session_store.get_session(token) is not None
+    # 恢复后重试登出：撤销落地，返回 200。
+    res2 = client.post("/api/v1/auth/logout")
+    assert res2.status_code == 200
+    assert session_store.get_session(token) is None
