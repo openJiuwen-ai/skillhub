@@ -50,6 +50,7 @@ from plugins_market.core.session_store import (
     is_provider_token_revoked,
     is_session_token,
     revoke_provider_token,
+    session_key,
 )
 from plugins_market.core.operation_log import (
     bind_operation_actor,
@@ -1100,12 +1101,34 @@ async def oauth_logout(
     bearer_token = bearer if bearer and is_session_token(bearer) else None
     # 登出不校验 CSRF：它只降低权限，且必须保证任何情况下都能清掉服务端会话。
     tokens = [t for t in (cookie_token, bearer_token) if t]
+    # 撤销必须落地才算登出成功：读会话（strict，区分「存储故障」与「会话不存在」）、
+    # 吊销第三方 token、删幂等索引、删会话记录，任一步存储故障都不能对外报成功，
+    # 也不清浏览器 Cookie——让用户在存储恢复后重试，避免「假登出」留下仍可鉴权的
+    # 服务端会话与未吊销的第三方 token。
+    revoked = True
     for token in dict.fromkeys(tokens):
-        record = get_session(token, touch=False)
-        if record:
-            revoke_provider_token(record)
-            delete_provider_token_index(record.get("provider_token"))
-        delete_session(token)
+        try:
+            record = get_session(token, touch=False, strict=True)
+            if record:
+                revoke_provider_token(record)
+                delete_provider_token_index(record.get("provider_token"))
+        except Exception as exc:
+            logger.warning(
+                "oauth logout revoke incomplete key=%s: %s", session_key(token), exc
+            )
+            revoked = False
+            continue
+        if not delete_session(token):
+            revoked = False
+    if not revoked:
+        raise BusinessError(
+            code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            error="logout_revocation_incomplete",
+            message="存储暂不可用，登出未完成，请稍后重试",
+            error_code="SKILLHUB_LOGOUT_REVOCATION_INCOMPLETE",
+            error_class="upstream",
+        )
     _clear_session_cookies(response, request)
     logger.info(
         "oauthlogout",

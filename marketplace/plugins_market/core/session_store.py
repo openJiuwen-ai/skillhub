@@ -30,10 +30,35 @@ from plugins_market.core.session_crypto import (
 
 logger = get_logger(__name__)
 
+
+class SessionStoreUnavailableError(Exception):
+    """会话存储暂不可用（Redis 断连等运行时故障）。
+
+    供需要区分「读故障」与「会话不存在」的调用方使用（索引维护 / 登出撤销）：
+    这些路径在存储故障时必须显式失败，不能把故障误判成会话已失效。
+    """
+
+
+# 存储故障告警节流：故障期间每个请求都打告警会造成日志风暴，
+# 60 秒一条足以定位故障窗口（沿用 oauth_session_store 的告警降频先例）。
+_STORE_OUTAGE_WARN_INTERVAL_SECONDS = 60.0
+_last_store_outage_warn_monotonic = 0.0
+
+
+def _warn_store_outage(operation: str, key: str, exc: Exception) -> None:
+    global _last_store_outage_warn_monotonic
+    now = time.monotonic()
+    if now - _last_store_outage_warn_monotonic >= _STORE_OUTAGE_WARN_INTERVAL_SECONDS:
+        _last_store_outage_warn_monotonic = now
+        logger.warning("session store outage (%s key=%s): %s", operation, key, exc)
+    else:
+        logger.debug("session store outage suppressed (%s key=%s): %s", operation, key, exc)
+
 SESSION_KEY_PREFIX = "skillhub_session:"
 # 会话 token 带固定前缀，便于在 Authorization 头中与「第三方原始 Bearer」区分。
 SESSION_TOKEN_PREFIX = "skhub_sess_"
-# 第三方 token -> 会话 token 的幂等索引（值为加密后的会话 token，避免 Redis 泄露直接可用）。
+# 第三方 token -> 会话 token 的幂等索引（值为加密后的会话 token，避免 Redis 泄露
+# 直接可用）。
 PROVIDER_TOKEN_INDEX_PREFIX = "skillhub_provider_token_session:"
 # 登出后吊销的第三方 token（值为 "1"），TTL 覆盖厂商 token 剩余有效期。
 REVOKED_PROVIDER_TOKEN_PREFIX = "skillhub_revoked_provider_token:"
@@ -103,7 +128,7 @@ def find_session_by_provider_token(token: str) -> Optional[str]:
         logger.exception("session: decrypt provider token index failed")
         store.delete(index_key)
         return None
-    if not session_token or get_session(session_token, touch=True) is None:
+    if not session_token or get_session(session_token, touch=True, strict=True) is None:
         store.delete(index_key)
         return None
     return session_token
@@ -182,28 +207,44 @@ def create_session(
     return token, csrf
 
 
-def _load_record(token: str) -> Optional[dict[str, Any]]:
+def _load_record(token: str, *, strict: bool = False) -> Optional[dict[str, Any]]:
     if not token:
         return None
     store = get_oauth_str_store()
     key = session_key(token)
-    raw = store.get(key)
+    try:
+        raw = store.get(key)
+    except Exception as e:
+        # Redis 运行中断连等存储故障：会话不可校验时按「未登录」降级而非 500，
+        # 匿名可达的浏览/下载路径继续服务；写路径（登录建会话）仍显式失败。
+        # strict 调用方（索引维护/登出撤销）保持显式失败：把「读故障」误判成
+        # 「会话不存在」会误删幂等索引或造成登出假成功。
+        if strict:
+            raise SessionStoreUnavailableError("session store unavailable") from e
+        _warn_store_outage("read", key, e)
+        return None
     if not raw:
         return None
     try:
         record = json.loads(raw)
     except (TypeError, ValueError):
-        store.delete(key)
+        delete_session(token)
         return None
     if not isinstance(record, dict):
-        store.delete(key)
+        delete_session(token)
         return None
     return record
 
 
-def get_session(token: str, *, touch: bool = True) -> Optional[dict[str, Any]]:
-    """读取并校验会话：绝对 TTL / 空闲超时，返回解密后的记录或 None。"""
-    record = _load_record(token)
+def get_session(
+    token: str, *, touch: bool = True, strict: bool = False
+) -> Optional[dict[str, Any]]:
+    """读取并校验会话：绝对 TTL / 空闲超时，返回解密后的记录或 None。
+
+    strict=True 时存储读故障抛 ``SessionStoreUnavailableError`` 而非返回 None，
+    供不能把读故障当「会话不存在」的调用方（索引维护/登出撤销）使用。
+    """
+    record = _load_record(token, strict=strict)
     if not record:
         return None
 
@@ -229,16 +270,30 @@ def get_session(token: str, *, touch: bool = True) -> Optional[dict[str, Any]]:
         if remaining <= 0:
             delete_session(token)
             return None
-        get_oauth_str_store().set_ex(
-            session_key(token), json.dumps(record, ensure_ascii=False), remaining
-        )
+        try:
+            get_oauth_str_store().set_ex(
+                session_key(token), json.dumps(record, ensure_ascii=False), remaining
+            )
+        except Exception as e:
+            # 续期写失败不阻断本次请求：已读到的会话仍有效，下个请求再续。
+            _warn_store_outage("renew", session_key(token), e)
 
     public = dict(record)
     public["provider_token"] = _decrypt_provider_token(record.get("provider_token"))
     return public
 
 
-def delete_session(token: str) -> None:
+def delete_session(token: str) -> bool:
+    """删除会话记录；返回删除是否确认落地（key 不存在的幂等删除同样返回 True）。
+
+    存储故障时返回 False：登出撤销路径据此显式失败（撤销未落地不能对外报成功），
+    过期清理等内部调用按 best-effort 忽略返回值。
+    """
     if not token:
-        return
-    get_oauth_str_store().delete(session_key(token))
+        return True
+    try:
+        get_oauth_str_store().delete(session_key(token))
+        return True
+    except Exception as e:
+        _warn_store_outage("delete", session_key(token), e)
+        return False
