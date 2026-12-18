@@ -46,7 +46,12 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder.max_output_tokens_cache = max_output_override
         else:
-            builder.max_output_tokens_cache = min(int(max_out), 4096)
+            # 上限取 model_limits() 的判定结果（按模型名分档 32k/64k），
+            # 仅以 32768 兜底钳制：批量分类映射 JSON（每技能约 20-30 token）
+            # 轻松超过旧钳制值 4096——此前 min(max_out, 4096) 把输出钉死在
+            # 4096，大批量（数百技能）响应必被 finish_reason=length 截断，
+            # JSON 解析整体丢弃、分类零产出且待分类队列逐轮累积。
+            builder.max_output_tokens_cache = min(int(max_out), 32768)
         return builder.max_output_tokens_cache
 
     def merged_extra_body(self) -> dict:
@@ -207,6 +212,21 @@ class TreeLLMRuntime:
             finish_reason = response.choices[0].finish_reason
             if finish_reason == "length":
                 builder.thread_local.truncated = True
+                # 截断重试（减批）：截断的 JSON 解析必然整体丢弃，直接按正常
+                # 返回等于静默丢弃整批分类。减半批量重试一次（有 retry_left 时），
+                # 批量已到下限（50）或无重试额度时保持原行为（警告 + 返回原文），
+                # 由上层解析/校验按空映射失败告警。
+                if (
+                    retry_left > 0
+                    and builder.batch_size_cache is not None
+                    and int(builder.batch_size_cache) > 50
+                ):
+                    builder.batch_size_cache = max(50, int(builder.batch_size_cache) // 2)
+                    console.print(
+                        f"[yellow]Output truncated at {max_tokens} tokens; "
+                        f"retrying with reduced batch size {builder.batch_size_cache}[/yellow]"
+                    )
+                    return self.call_llm(prompt, is_retry=True, retry_left=retry_left - 1)
                 console.print(Panel(
                     "[bold red]OUTPUT TRUNCATED![/bold red]\n"
                     f"The LLM response was cut off at {max_tokens} tokens (finish_reason='length').\n"
