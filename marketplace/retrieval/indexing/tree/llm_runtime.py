@@ -46,12 +46,13 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder.max_output_tokens_cache = max_output_override
         else:
-            # 上限取 model_limits() 的判定结果（按模型名分档 32k/64k），
-            # 仅以 32768 兜底钳制：批量分类映射 JSON（每技能约 20-30 token）
-            # 轻松超过旧钳制值 4096——此前 min(max_out, 4096) 把输出钉死在
-            # 4096，大批量（数百技能）响应必被 finish_reason=length 截断，
-            # JSON 解析整体丢弃、分类零产出且待分类队列逐轮累积。
-            builder.max_output_tokens_cache = min(int(max_out), 32768)
+            # 上限取 model_limits() 的判定结果（按模型名分档 32k/64k），钳制上界
+            # 取最高分档 65536，仅用于防未知模型越权申请超大输出窗口：
+            # 批量分类映射 JSON（每技能约 20-30 token）轻松超过旧钳制值 4096——
+            # 此前 min(max_out, 4096) 把输出钉死在 4096，大批量（数百技能）
+            # 响应必被 finish_reason=length 截断，JSON 解析整体丢弃、分类零
+            # 产出且待分类队列逐轮累积。
+            builder.max_output_tokens_cache = min(int(max_out), 65536)
         return builder.max_output_tokens_cache
 
     def merged_extra_body(self) -> dict:
@@ -212,21 +213,21 @@ class TreeLLMRuntime:
             finish_reason = response.choices[0].finish_reason
             if finish_reason == "length":
                 builder.thread_local.truncated = True
-                # 截断重试（减批）：截断的 JSON 解析必然整体丢弃，直接按正常
-                # 返回等于静默丢弃整批分类。减半批量重试一次（有 retry_left 时），
-                # 批量已到下限（50）或无重试额度时保持原行为（警告 + 返回原文），
-                # 由上层解析/校验按空映射失败告警。
-                if (
-                    retry_left > 0
-                    and builder.batch_size_cache is not None
-                    and int(builder.batch_size_cache) > 50
-                ):
-                    builder.batch_size_cache = max(50, int(builder.batch_size_cache) // 2)
-                    console.print(
-                        f"[yellow]Output truncated at {max_tokens} tokens; "
-                        f"retrying with reduced batch size {builder.batch_size_cache}[/yellow]"
-                    )
-                    return self.call_llm(prompt, is_retry=True, retry_left=retry_left - 1)
+                # 截断收缩（锁内一次性、不重发请求）：截断的 JSON 解析必然整体丢弃，
+                # 直接按正常返回等于静默丢弃整批分类。这里只在 counter_lock 内把
+                # batch_size_cache 减半，供**下一轮**调用方按新批量重新分区重建
+                # prompt——不在本函数内重试：prompt 由调用方在入口按当前批量构造，
+                # 原样重发必然再次截断（temperature=0 逐字节相同的请求）。
+                # 锁内收缩同时保证多分区并发截断时对同一轮幂等（看门值变化）。
+                with builder.counter_lock:
+                    cur = int(builder.batch_size_cache or 0)
+                    if cur > 50:
+                        builder.batch_size_cache = max(50, cur // 2)
+                        console.print(
+                            f"[yellow]Output truncated at {max_tokens} tokens; "
+                            f"shrinking batch size to {builder.batch_size_cache} "
+                            f"for the next round[/yellow]"
+                        )
                 console.print(Panel(
                     "[bold red]OUTPUT TRUNCATED![/bold red]\n"
                     f"The LLM response was cut off at {max_tokens} tokens (finish_reason='length').\n"

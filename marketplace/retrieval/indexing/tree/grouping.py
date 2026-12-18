@@ -161,20 +161,45 @@ class TreeGroupingEngine:
         builder = self._builder
         assignments: dict[str, str] = {}
         executor = builder.executor
-        if executor is None:
-            for batch in partitions:
-                try:
-                    assignments.update(self.classify_skills_single(batch, groups))
-                except Exception as exc:
-                    console.print(f"[red]Classification batch failed: {exc}[/red]")
-            return assignments
-
-        jobs = self._submit_assignment_jobs(executor, partitions, groups)
-        for future in as_completed(jobs):
-            try:
-                assignments.update(future.result())
-            except Exception as exc:
-                console.print(f"[red]Classification batch failed: {exc}[/red]")
+        # 截断批次重跑：llm_runtime 在截断时已把 batch_size_cache 减半（锁内、
+        # 对同轮并发幂等），但 prompt 在本层入口按旧批量构造、原样重发必然
+        # 再次截断——截断信号（thread_local.truncated）由 call_llm_json 透传
+        # 为空结果。这里把空结果批次按**新批量**重新切分后再跑一轮，直到批量
+        # 收缩到下限或全部成功；轮次上限防止极端场景下无限重跑。
+        max_rounds = 4
+        for _round in range(max_rounds):
+            pending: list[list[dict]] = []
+            if executor is None:
+                for batch in partitions:
+                    try:
+                        assignments.update(self.classify_skills_single(batch, groups))
+                    except Exception as exc:
+                        console.print(f"[red]Classification batch failed: {exc}[/red]")
+            else:
+                jobs = self._submit_assignment_jobs(executor, partitions, groups)
+                for future in as_completed(jobs):
+                    try:
+                        assignments.update(future.result())
+                    except Exception as exc:
+                        console.print(f"[red]Classification batch failed: {exc}[/red]")
+            if _round == max_rounds - 1:
+                break
+            # 收集仍无归属的技能（截断批次返回空映射）按新批量重切。
+            assigned_ids = set(assignments.keys())
+            leftovers = [s for s in skills if str(s.get("id", "")).strip() not in assigned_ids]
+            new_batch = int(builder.auto_batch_size())
+            if not leftovers or (partitions and new_batch >= batch_size):
+                break
+            if new_batch < batch_size:
+                console.print(
+                    f"[yellow]{len(leftovers)} skills truncated; "
+                    f"re-running with batch size {new_batch}[/yellow]"
+                )
+                batch_size = new_batch
+                pending = self._partition_skills(leftovers, new_batch)
+            if not pending:
+                break
+            partitions = pending
         return assignments
 
     @staticmethod
