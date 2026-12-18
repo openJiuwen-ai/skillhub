@@ -196,6 +196,25 @@ def test_redirect_and_metadata_share_daily_download_count(endpoint, path):
     assert db.get(MarketAssetDB, ASSET_ID).install_count == 1
 
 
+def test_metadata_counted_mirror_daily_gate(endpoint):
+    """metadata 响应透传当日去重闸门结果：首下 counted=True，同日重复下载 counted=False。"""
+    client, storage, gate, release, audit = endpoint
+    gate.side_effect = [True, False]
+    params = {"version": "1.0.0"}
+    first = client.get(f"/api/v1/artifacts/{ASSET_ID}", params=params)
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["counted"] is True
+    assert first.json()["data"]["install_count"] == 1
+
+    second = client.get(f"/api/v1/artifacts/{ASSET_ID}", params=params)
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["counted"] is False
+    assert second.json()["data"]["install_count"] == 1
+    release.assert_not_called()
+    db = client.app.dependency_overrides[plugin.get_db]()
+    assert db.get(MarketAssetDB, ASSET_ID).install_count == 1
+
+
 @pytest.mark.parametrize("path", [DOWNLOAD_PATH, "/api/v1/skills/demo-skill/download"])
 def test_redirect_respects_private_skill_visibility(endpoint, path):
     client, storage, gate, release, audit = endpoint

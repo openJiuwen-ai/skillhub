@@ -216,6 +216,10 @@ export interface PluginDownloadData {
   version: string
   file_size: number
   checksum_sha256: string
+  /** 本次下载是否计入计量（后端当日来源去重闸门）；缺省按计入处理，兼容旧后端 */
+  counted?: boolean
+  /** 计量后的实际下载量（counted=false 时为当前库内值）；旧后端可能无此字段 */
+  install_count?: number
 }
 
 export interface PluginDownloadResponse {
