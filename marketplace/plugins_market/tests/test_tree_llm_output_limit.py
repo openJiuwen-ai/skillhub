@@ -176,7 +176,6 @@ def test_truncation_keeps_warning_when_batch_at_floor() -> None:
 
 def test_batched_classify_reruns_truncated_leftovers_with_smaller_batch() -> None:
     """截断批次（空结果）由调用方按收缩后的批量重新切分重跑。"""
-    import retrieval  # noqa: F401
     from indexing.tree.grouping import TreeGroupingEngine
 
     skills = [{"id": f"s{i:03d}"} for i in range(12)]
@@ -200,8 +199,7 @@ def test_batched_classify_reruns_truncated_leftovers_with_smaller_batch() -> Non
         return {str(s.get("id")): "g1" for s in batch}
 
     builder = _Builder()
-    grouping = TreeGroupingEngine.__new__(TreeGroupingEngine)
-    grouping._builder = builder
+    grouping = TreeGroupingEngine(builder)
     grouping.classify_skills_single = _fake_single  # type: ignore[method-assign]
 
     result = grouping.classify_skills(skills, {})
