@@ -1087,13 +1087,14 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     zip_name = f"{name}-{version}.zip" if version else f"{name}.zip"
     zip_path = out / zip_name
     prefix = f"{name}-{version}" if version else name
+    excluded = _pack_exclusions(root, out, zip_path, name)
 
     if runtime_type in SKILL_LIKE_RUNTIME_TYPES:
-        _pack_plugin_skill(root, name, prefix, zip_path)
+        _pack_plugin_skill(root, name, prefix, zip_path, excluded)
     elif runtime_type in APP_RUNTIME_TYPES:
-        _pack_plugin_app(root, name, prefix, zip_path)
+        _pack_plugin_app(root, name, prefix, zip_path, excluded)
     else:
-        _pack_plugin_directory(root, prefix, zip_path)
+        _pack_plugin_directory(root, prefix, zip_path, excluded)
 
     digest = sha256_file_hex(zip_path)
     sha256_path = zip_path.with_suffix(zip_path.suffix + ".sha256")
@@ -1101,7 +1102,43 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     return zip_path
 
 
-def _pack_plugin_skill(root: Path, name: str, prefix: str, zip_path: Path) -> None:
+def _pack_exclusions(root: Path, out: Path, zip_path: Path, name: str) -> frozenset[Path]:
+    """Paths that must stay out of the archive while packing.
+
+    Always skip the zip being written and its checksum. A custom output
+    directory inside the asset root is skipped as a whole so stale zips and
+    checksums from earlier runs do not get packed again. When the output
+    directory is the asset root itself (-o .), this run's zip/checksum and
+    earlier build artifacts from the same asset (name-*.zip and the matching
+    .zip.sha256) are skipped; other source files, including material zips
+    that do not follow that naming pattern, are kept.
+    """
+    excluded = {
+        zip_path.resolve(),
+        zip_path.with_suffix(zip_path.suffix + ".sha256").resolve(),
+    }
+    try:
+        out.relative_to(root)
+    except ValueError:
+        return frozenset(excluded)
+    if out != root:
+        excluded.add(out)
+        return frozenset(excluded)
+    for pattern in (f"{name}-*.zip", f"{name}-*.zip.sha256"):
+        for stale in root.glob(pattern):
+            if stale.is_file():
+                excluded.add(stale.resolve())
+    return frozenset(excluded)
+
+
+def _is_excluded_path(path: Path, excluded: frozenset[Path]) -> bool:
+    resolved = path.resolve()
+    return any(resolved == item or item in resolved.parents for item in excluded)
+
+
+def _pack_plugin_skill(
+    root: Path, name: str, prefix: str, zip_path: Path, excluded: frozenset[Path] = frozenset()
+) -> None:
     """Pack skill/swarmskill: skill tree under ``<name>/`` only (no plugin.yaml / icon.png in the zip)."""
     ws = _find_skill_workspace(root)
     if ws is not None and ws[1] == name:
@@ -1121,12 +1158,14 @@ def _pack_plugin_skill(root: Path, name: str, prefix: str, zip_path: Path) -> No
         if readme.is_file():
             zf.write(readme, f"{prefix}/README.md".replace("\\", "/"))
         arc_prefix = f"{prefix}/{name}".replace("\\", "/")
-        n_files = plugin_zip_write_directory_tree(zf, skill_dir, arcname_prefix=arc_prefix)
+        n_files = plugin_zip_write_directory_tree(zf, skill_dir, arcname_prefix=arc_prefix, exclude=excluded)
         if n_files == 0:
             raise ValueError(f"no files packed under skill directory: {skill_dir}")
 
 
-def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None:
+def _pack_plugin_app(
+    root: Path, name: str, prefix: str, zip_path: Path, excluded: frozenset[Path] = frozenset()
+) -> None:
     """Pack a wrapped app: outer plugin.yaml/icon.png + inner application directory.
 
     Generated start/stop scripts, logs, local secrets and the default user data
@@ -1149,7 +1188,7 @@ def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None
             rel = path.relative_to(base).as_posix()
             if not rel.startswith(inner_prefix) and rel not in {"plugin.yaml", "icon.png"}:
                 continue
-            if path in (zip_path, zip_path.with_suffix(".zip.sha256")):
+            if _is_excluded_path(path, excluded):
                 continue
             parts = rel.split("/")
             if any(p in ignored_dirs or p.endswith(".egg-info") for p in parts):
@@ -1173,15 +1212,20 @@ def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None
         raise ValueError(f"no application files packed under {base / name}")
 
 
-def _pack_plugin_directory(root: Path, prefix: str, zip_path: Path) -> None:
+def _pack_plugin_directory(
+    root: Path, prefix: str, zip_path: Path, excluded: frozenset[Path] = frozenset()
+) -> None:
     """Pack a wrapped Agent asset. The market outer layer is plugin.yaml, optional icon.png, and one inner directory."""
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        plugin_zip_write_directory_tree(
+        n_files = plugin_zip_write_directory_tree(
             zf,
             root,
             arcname_prefix=prefix,
             skip_relative=frozenset({"README.md"}),
+            exclude=excluded,
         )
+        if n_files == 0:
+            raise ValueError(f"no files packed under {root}")
 
 
 def plugin_zip_write_directory_tree(
@@ -1190,6 +1234,7 @@ def plugin_zip_write_directory_tree(
     *,
     arcname_prefix: str = "",
     skip_relative: frozenset[str] = frozenset(),
+    exclude: frozenset[Path] = frozenset(),
 ) -> int:
     """Append files under ``root`` to ``zf``; return number of files written."""
     base = root.resolve()
@@ -1203,6 +1248,8 @@ def plugin_zip_write_directory_tree(
         try:
             path.resolve().relative_to(base)
         except ValueError:
+            continue
+        if _is_excluded_path(path, exclude):
             continue
         rel = path.relative_to(base)
         parts = rel.parts

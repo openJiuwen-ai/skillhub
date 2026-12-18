@@ -27,6 +27,7 @@ from cli_core.market import (
     skill_import,
 )
 from cli_core.plugin import (
+    _pack_plugin_directory,
     plugin_describe_local,
     plugin_init,
     plugin_install,
@@ -46,7 +47,6 @@ from cli_core.schemas import (
     SkillImportResponse,
     SkillImportSummary,
 )
-
 from openjiuwen_agentichub.main import main
 from openjiuwen_agentichub.parsers import build_parser
 
@@ -265,6 +265,75 @@ class PluginCommandsTest(unittest.TestCase):
                 names = zf.namelist()
             prefix = "skip-mcp-0.0.1"
             self.assertFalse(any(n.replace("\\", "/").startswith(f"{prefix}/out/") for n in names))
+
+    def test_pack_excludes_custom_output_directory_inside_root(self) -> None:
+        """-o 指向资产根目录内的自定义目录时，本次及历史生成产物都不应被打进包里。"""
+        for plugin_type in ("skill", "swarmskill", "agent-plugin", "app"):
+            with self.subTest(plugin_type=plugin_type), tempfile.TemporaryDirectory() as tmp:
+                name = f"pack-dir-{plugin_type}"
+                plugin_root = plugin_init(name, Path(tmp), plugin_type=plugin_type)
+                out_dir = plugin_root / "build-artifacts"
+                if plugin_type == "app":
+                    # app 打包只收 name/ 内部目录；输出目录放内部目录里才能真正走到 exclude 分支
+                    out_dir = plugin_root / name / "build-artifacts"
+                out_dir.mkdir(parents=True)
+                (out_dir / "old.zip").write_bytes(b"previous build")
+                (out_dir / "old.zip.sha256").write_text("previous checksum", encoding="utf-8")
+
+                plugin_pack(plugin_root, out_dir)
+                zip_path = plugin_pack(plugin_root, out_dir)
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    names = [n.replace("\\", "/") for n in zf.namelist()]
+
+                self.assertFalse(any("/build-artifacts/" in n for n in names), msg=names)
+                if plugin_type in ("agent-plugin", "app"):
+                    self.assertTrue(any(n.endswith("plugin.yaml") for n in names), msg=names)
+                else:
+                    self.assertTrue(any(n.endswith("/SKILL.md") for n in names), msg=names)
+                if plugin_type == "app":
+                    self.assertTrue(any(n.endswith("/index.html") for n in names), msg=names)
+
+    def test_pack_to_source_root_excludes_only_generated_artifacts(self) -> None:
+        """-o . 输出到源目录自身时，排除本次产物和旧版本构建产物，保留其他源文件（含素材 zip）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("pack-root", Path(tmp), plugin_type="skill")
+            extras = plugin_root / "extras"
+            extras.mkdir()
+            (extras / "sample.zip").write_bytes(b"legit source zip")
+            (plugin_root / "pack-root-0.1.0.zip").write_bytes(b"older build artifact")
+            (plugin_root / "pack-root-0.1.0.zip.sha256").write_text("older checksum", encoding="utf-8")
+
+            zip_path = plugin_pack(plugin_root, plugin_root)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = [n.replace("\\", "/") for n in zf.namelist()]
+
+            self.assertIn("pack-root/pack-root/extras/sample.zip", names)
+            self.assertFalse(
+                any(
+                    n.endswith(
+                        (
+                            "pack-root.zip",
+                            "pack-root.zip.sha256",
+                            "pack-root-0.1.0.zip",
+                            "pack-root-0.1.0.zip.sha256",
+                        )
+                    )
+                    for n in names
+                ),
+                msg=names,
+            )
+            self.assertTrue(zip_path.with_suffix(".zip.sha256").is_file())
+
+    def test_pack_wrapped_directory_rejects_empty_payload(self) -> None:
+        """包装型 Agent 排除后没有任何可打包文件时应报错，不产出空包。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "wrapped"
+            root.mkdir()
+            (root / "README.md").write_text("README is skipped by the wrapped packer", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "no files packed"):
+                _pack_plugin_directory(root, "wrapped-0.0.1", Path(tmp) / "wrapped.zip")
+
 
     def test_init_swarmskill_validate_pack_install_no_pip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
