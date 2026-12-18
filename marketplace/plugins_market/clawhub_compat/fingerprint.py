@@ -58,11 +58,23 @@ TEXT_FILE_EXTENSION_SET: frozenset[str] = frozenset(
 
 
 def sanitize_zip_path(raw: str) -> str | None:
-    """Match clawhub `sanitizeZipPath` / `sanitizeRelPath` behavior."""
-    normalized = raw.replace("\\", "/").lstrip("./").lstrip("/")
+    """Match clawhub ``sanitizeRelPath``: drop one ``./`` or ``/`` prefix, then check segments.
+
+    ``str.lstrip("./")`` also deletes dots that belong to the name (``.env``, ``.github``),
+    and a substring ``..`` check drops legitimate names such as ``v1..2.md``.
+    """
+    normalized = raw.replace("\\", "/")
+    # One leading "./" plus any slashes glued to it (JS /^\.\/+/), not every leading dot.
+    if normalized.startswith("./"):
+        index = 1
+        while index < len(normalized) and normalized[index] == "/":
+            index += 1
+        normalized = normalized[index:]
+    normalized = normalized.lstrip("/")
     if not normalized or normalized.endswith("/"):
         return None
-    if ".." in normalized:
+    segments = normalized.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
         return None
     return normalized
 
