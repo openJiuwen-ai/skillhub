@@ -145,6 +145,116 @@ export OPENJIUWEN_MARKET_URL=https://your-hub.example.com
 
 ---
 
+## 场景六：把本地 MCP 连接器发布到 Hub（以实时语音识别为例）
+
+### 目标
+
+已有可用的流式能力（本例为实时语音识别），把它封装成 stdio MCP 连接器，打进 zip 上传 Hub，安装后由智能体直接调用，调用方不必关心签名、分帧与断线重连。
+
+### 前置条件
+
+- 已登录 openJiuwen Agentic Hub，发布类型准备选「连接器」
+- 已拿到上游服务的调用凭据（形如 APPID + SecretId + SecretKey）
+- 本机 `python3` 能跑通 MCP 服务；`package_type` 必须是 `mcp`，只有 `mcp.json` 的旧包发不上去
+
+### 推荐目录结构
+
+```text
+my-connector/
+├── manifest.json          # 必需，根级
+├── mcp.json               # stdio MCP 的启动方式
+├── token-schema.json      # 凭据表单，字段与 mcp.json 的 ${VAR} 对应
+├── bootstrap.py           # 启动入口，先把 src 加进 sys.path
+├── icon.png               # PNG，建议 512×512
+├── SKILL.md
+├── README.md
+├── src/<pkg>/
+│   ├── server.py          # MCP 服务与工具定义
+│   ├── client.py          # 上游协议：签名、分帧、定句
+│   └── sign.py
+├── examples/
+└── tests/
+```
+
+### 关键字段
+
+`manifest.json` 最小可用形态：
+
+```json
+{
+  "version": "1.0.0",
+  "package_type": "mcp",
+  "id": "my-connector",
+  "name": "我的连接器",
+  "description": "一句话说明连接器做什么",
+  "integration": { "type": "stdio-mcp", "file": "mcp.json" },
+  "credentials": { "type": "token", "file": "token-schema.json" },
+  "icon": "icon.png"
+}
+```
+
+`mcp.json` 声明启动命令，`env` 用 `${VAR}` 占位，安装时由 `token-schema.json` 收集的值注入：
+
+```json
+{
+  "mcpServers": {
+    "my-connector": {
+      "command": "python3",
+      "args": ["-u", "bootstrap.py"],
+      "env": {
+        "MY_APP_ID": "${MY_APP_ID}",
+        "MY_SECRET_KEY": "${MY_SECRET_KEY}"
+      }
+    }
+  }
+}
+```
+
+| 文件 | 约束 |
+|------|------|
+| `manifest.json` | `package_type` 为 `mcp`；`version` 与表单填的版本号、包内版本三处一致 |
+| `mcp.json` | `stdio-mcp` 必须有 `command`；远程 MCP 写 `url`，两类字段不要混填 |
+| `token-schema.json` | `fields[].key` 必须覆盖 `mcp.json` 里出现的每个 `${VAR}` |
+| `icon.png` | 必须是真的 PNG，`manifest.icon` 指向它；`icon.svg` 不认 |
+| `bootstrap.py` | 固定用它做入口：先把 `src` 加入 `sys.path` 再启动服务，避免宿主环境报 `ModuleNotFoundError` |
+
+### 操作步骤
+
+1. 按上表把五个文件写到包根级。
+2. 本地起服务自测：`python3 bootstrap.py`，用任意 MCP 客户端列工具，确认工具全部列出。
+3. 用示例音频跑一次端到端：开启会话 → 推送音频块 → 结束会话取回文本，文本非空。
+4. 打包：进入包目录后 `zip -qr my-connector-1.0.0.zip . -x "*.pyc" -x "__pycache__/*"`。
+5. 发布表单选「连接器」，填版本号、上传 PNG 图标、上传 zip，提交。
+6. 审核通过后安装，按 `token-schema.json` 填凭据保存，再发一次调用验证。
+
+### 自测清单（上传前逐条过）
+
+- [ ] `unzip -l` 看根级直接是 `manifest.json`、`mcp.json`、`bootstrap.py`，没有多套一层目录
+- [ ] `manifest.json` 的 `version`、表单版本号、zip 文件名三处一致
+- [ ] `mcp.json` 里每个 `${VAR}` 在 `token-schema.json` 都有对应 `key`
+- [ ] 图标是 PNG 且本地能正常打开
+- [ ] 服务日志只写 stderr；stdout 留给 JSON-RPC 消息，混进日志会让装机后调用无响应
+- [ ] 上游在最后一帧后不返回 close frame 直接断开时，按正常收尾处理，不要重连
+
+### 验收标准
+
+- 个人中心显示「审核中」→「发布成功」，市场「连接器」页签可搜到
+- 安装后凭据可保存，调用返回非空结果
+- 故意漏填一项凭据或填错一个字符，调用给出明确报错，不静默成功
+
+### 常见失败
+
+| 现象 | 原因 | 处理 |
+|------|------|------|
+| 提示「无法识别布局包」 | zip 根级没有 `manifest.json`，或打包时多套了一层目录 | `cd` 进包目录再 `zip .`，按自测清单第 1 条复核 |
+| 发布时提示版本不一致 | `manifest.json` 的 `version` 与表单版本号不同 | 改包内版本重新打包，或改表单版本号 |
+| 安装后调用无响应 | 服务把日志写进了 stdout，污染 JSON-RPC | 日志统一走 stderr，或降低日志级别 |
+| 安装后报 `ModuleNotFoundError` | 入口直接 `python -m pkg.server`，`src` 不在 `sys.path` | 用 `bootstrap.py` 先插入 `src` 再启动 |
+| 凭据保存后仍提示未授权 | `${VAR}` 与 `token-schema.json` 的 `key` 拼写不一致 | 逐个对名字母，注意大小写 |
+| 长句只在最后返回一次 | 上游断句参数被显式覆盖，阈值失效 | 先按厂商默认值跑通，再逐项改参数 |
+
+---
+
 ## 常见问题（FAQ）
 
 ### 登录与账号
