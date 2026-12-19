@@ -930,7 +930,15 @@ def plugin_init(plugin_name: str, base_path: Path, force: bool = False, plugin_t
     raise ValueError(f"plugin type must be one of: {supported}")
 
 
-def plugin_validate(plugin_path: Path) -> ValidationResult:
+def _validate_market_outer_entries(root: Path, name: str, errors: list[str]) -> None:
+    allowed_outer = PACK_IGNORE_DIR_NAMES | {name, "plugin.yaml", "icon.png", "README.md", ".DS_Store"}
+    for entry in sorted(root.iterdir()):
+        if entry.name in allowed_outer or entry.name.endswith(PACK_IGNORE_SUFFIXES) or entry.is_symlink():
+            continue
+        errors.append(f"unexpected market outer entry: {entry.name}; move payload files into {name}/")
+
+
+def plugin_validate(plugin_path: Path, *, check_market_layout: bool = True) -> ValidationResult:
     """Validate a skill, swarmskill, or wrapped Agent asset directory."""
     errors: list[str] = []
     warnings: list[str] = []
@@ -965,6 +973,8 @@ def plugin_validate(plugin_path: Path) -> ValidationResult:
         if not plugin_yaml_path.exists():
             errors.append("missing required entry: plugin.yaml")
         _validate_agent_asset_directory(root, plugin_data, runtime_type, errors)
+        if check_market_layout and plugin_data is not None and isinstance(plugin_data.get("name"), str):
+            _validate_market_outer_entries(root, plugin_data["name"], errors)
     elif runtime_type in APP_RUNTIME_TYPES:
         if not plugin_yaml_path.exists():
             errors.append("missing required entry: plugin.yaml")
@@ -1544,7 +1554,8 @@ def plugin_install(
             _safe_extractall(zf, extract_root)
         plugin_root = _find_plugin_root_in_extracted(extract_root)
 
-        result = plugin_validate(plugin_root)
+        # Existing archives can contain outer files allowed by older CLI versions.
+        result = plugin_validate(plugin_root, check_market_layout=False)
         for w in result.warnings:
             logger.warning("%s", w)
         if result.errors:
