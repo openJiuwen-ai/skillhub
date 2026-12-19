@@ -645,13 +645,44 @@ def plugin_install_download(
     )
 
 
+def _reusable_private_visibility(resp: Response) -> str | None:
+    """Return ``private`` when a 409 body is visibility_immutable for a private skill.
+
+    Unusable bodies return None: bad JSON, a string ``detail``, missing or non-dict
+    ``data``, or a ``current_visibility`` that is not the string ``private``.
+    """
+    try:
+        body = resp.json()
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    if not isinstance(detail, dict) or detail.get("error") != "visibility_immutable":
+        return None
+    data = detail.get("data")
+    if not isinstance(data, dict):
+        return None
+    current = data.get("current_visibility")
+    if not isinstance(current, str):
+        return None
+    normalized = current.strip().lower()
+    if normalized not in {"public", "private"} or normalized == "public":
+        return None
+    return normalized
+
+
 def plugin_upload(
     market_url: str,
     user_token: str | None,
     system_token: str | None,
     req: PublishRequest,
 ) -> PluginPublishResult:
-    """Publish: multipart zip upload; exactly one of Bearer or X-System-Token; no retries."""
+    """Publish: multipart zip upload; exactly one of Bearer or X-System-Token.
+
+    The first request omits visibility. One retry sends the asset's current
+    visibility when a new version of a private skill returns 409 visibility_immutable.
+    """
     base = market_url.rstrip("/")
     url = f"{base}/api/v1/plugins"
     has_user = bool(user_token and user_token.strip())
@@ -673,20 +704,28 @@ def plugin_upload(
     if req.plugin_version is not None:
         data["plugin_version"] = str(req.plugin_version)
 
+    def _post(form: dict[str, str]) -> Response:
+        with open(req.zip_path, "rb") as f:
+            files = {"file": (req.zip_path.name, f, "application/zip")}
+            try:
+                return requests.post(
+                    url,
+                    data=form,
+                    files=files,
+                    headers=headers,
+                    timeout=MARKET_HTTP_LONG_TRANSFER_TIMEOUT_SEC,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as e:
+                raise PublishError(0, _market_request_error_message(base, e)) from e
+
     logger.info("TIP: Uploading plugin package; large bundles may take longer.")
-    with open(req.zip_path, "rb") as f:
-        files = {"file": (req.zip_path.name, f, "application/zip")}
-        try:
-            resp = requests.post(
-                url,
-                data=data,
-                files=files,
-                headers=headers,
-                timeout=MARKET_HTTP_LONG_TRANSFER_TIMEOUT_SEC,
-                allow_redirects=False,
-            )
-        except requests.RequestException as e:
-            raise PublishError(0, _market_request_error_message(base, e)) from e
+    resp = _post(data)
+    if resp.status_code == 409:
+        reuse = _reusable_private_visibility(resp)
+        if reuse is not None:
+            logger.info("Retrying publish with existing visibility=%s", reuse)
+            resp = _post({**data, "visibility": reuse})
 
     if not resp.ok:
         detail = _market_format_http_error(resp)
