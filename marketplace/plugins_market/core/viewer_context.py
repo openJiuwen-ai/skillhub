@@ -32,9 +32,17 @@ class ViewerContext:
     """GitCode login（与发布者展示名一致）；系统管理员 token 时为 system_admin_user。"""
     is_system_admin: bool
     """X-System-Token 校验通过。"""
+    roles: tuple[str, ...] | None = None
+    """identity_center JWT 的 roles claim。None=非 JWT 身份（按用户名名单/系统管理员）；
+    非 None（含空 tuple）=JWT 身份，审核权限仅按 roles 判定。"""
 
     @property
     def is_market_moderation_admin(self) -> bool:
+        if self.roles is not None:
+            # identity_center JWT 身份：审核权限只读 roles（admin/reviewer），
+            # 空 roles 即非审核员，不回落到用户名名单（避免 IdP 展示名命中名单越权）。
+            lowered = {role.strip().lower() for role in self.roles if role.strip()}
+            return bool(lowered & {"admin", "reviewer"})
         return self.is_system_admin or is_market_moderation_username(self.user_login)
 
     @property

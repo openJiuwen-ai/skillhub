@@ -101,7 +101,7 @@ export default function GroupsPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const queryClient = useQueryClient()
-  const { isAuthenticated, user } = useGitCodeAuth()
+  const { isAuthenticated, bootstrapping, user } = useGitCodeAuth()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [search, setSearch] = useState('')
@@ -116,10 +116,10 @@ export default function GroupsPage() {
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated || bootstrapping) return
     setPostLoginRedirect(`/groups${location.search || ''}`)
     navigate('/login', { replace: true })
-  }, [isAuthenticated, location.search, navigate])
+  }, [isAuthenticated, bootstrapping, location.search, navigate])
 
   // `/` 聚焦搜索框（GitHub 风格），输入框聚焦时不触发
   useEffect(() => {
