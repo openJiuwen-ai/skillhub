@@ -304,8 +304,10 @@ def test_batch_delete_continues_after_unexpected_error(
 def test_batch_delete_rolls_back_pending_changes_on_http_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HTTPException 分支回滚脏会话：失败条目残留的 pending 变更不得随
-    后续条目的 commit 一并提交（逐条事务隔离，检视意见修复回归）。"""
+    """HTTPException 分支回滚脏会话，保证逐条事务隔离（检视意见修复回归）。
+
+    失败条目残留的 pending 变更不得随后续条目的 commit 一并提交。
+    """
     db = _db()
     _index_patches(monkeypatch, enabled=False)
     aid1 = _seed_skill(db, asset_id="skill-1")
