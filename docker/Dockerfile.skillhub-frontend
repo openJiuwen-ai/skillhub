@@ -5,8 +5,10 @@
 # Stage 1: 构建 Vite 前端（envDir 为 frontend 上级目录，需在 /app 写入 .env）
 # 默认：根路径（无 /hub）。FRONTEND_BASE_PATH 置空 → Vite base=/；VITE_API_BASE_URL=/api/v1
 # 带 /hub 示例：--build-arg FRONTEND_BASE_PATH=hub --build-arg VITE_API_BASE_URL=/hub/api/v1
+# 基础镜像 node:22-alpine：Node.js 20 已于 2026-04 结束维护，Node 22 安全维护至 2027-04（#246）；
+# 与 docker/openshift/dockerfiles/Dockerfile.frontend 的 Node 22 构建保持同一版本线。
 # -----------------------------------------------------------------------------
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 ARG FRONTEND_BASE_PATH=
 ARG VITE_API_BASE_URL=/api/v1
