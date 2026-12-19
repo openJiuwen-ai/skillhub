@@ -119,9 +119,27 @@ class TreeGroupingEngine:
     def classify_skills(self, skills: list[dict], groups: dict, verbose: bool = False) -> dict:
         ordered = self.sorted_skills(skills)
         batch_size = self._builder.auto_batch_size()
+        result: dict[str, str] = {}
         if len(ordered) <= batch_size:
-            return self.classify_skills_single(ordered, groups, verbose=verbose)
-        return self.batched_classify_skills(ordered, groups, batch_size=batch_size, verbose=verbose)
+            result = self.classify_skills_single(ordered, groups, verbose=verbose)
+        else:
+            result = self.batched_classify_skills(ordered, groups, batch_size=batch_size, verbose=verbose)
+        # 单包路径的截断减批：n <= batch_size 时一整包直发，截断后整包返回空——
+        # builder.batch_size_cache 已在截断时被减半（锁内），但单包路径没有重切
+        # 机会；builder 每轮 job 重建，减半的 cache 活不过下一轮。这里检测
+        # 「全空 + 批量已收缩 + 规模超新批量」的组合，按新批量分批重跑一次，
+        # 让 539 这类「一整包截断」的现场也能被救回。
+        if not result and ordered:
+            new_batch = int(self._builder.auto_batch_size() or 0)
+            if 0 < new_batch < batch_size and len(ordered) > new_batch:
+                console.print(
+                    f"[yellow]{len(ordered)} skills returned empty (likely truncated); "
+                    f"re-classifying with batch size {new_batch}[/yellow]"
+                )
+                result = self.batched_classify_skills(
+                    ordered, groups, batch_size=new_batch, verbose=verbose
+                )
+        return result
 
     def classify_skills_single(
         self,

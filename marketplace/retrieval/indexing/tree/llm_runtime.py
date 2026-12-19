@@ -46,13 +46,13 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder.max_output_tokens_cache = max_output_override
         else:
-            # 上限取 model_limits() 的判定结果（按模型名分档 32k/64k），钳制上界
-            # 取最高分档 65536，仅用于防未知模型越权申请超大输出窗口：
-            # 批量分类映射 JSON（每技能约 20-30 token）轻松超过旧钳制值 4096——
-            # 此前 min(max_out, 4096) 把输出钉死在 4096，大批量（数百技能）
-            # 响应必被 finish_reason=length 截断，JSON 解析整体丢弃、分类零
-            # 产出且待分类队列逐轮累积。
-            builder.max_output_tokens_cache = min(int(max_out), 65536)
+            # 直接采用 model_limits() 的判定结果（按模型名分档 32k/64k，未知
+            # 模型回退 builder 默认档）：此前 min(max_out, 4096) 把输出钉死在
+            # 4096，数百技能的批量映射 JSON（每条约 20-30 token）必被
+            # finish_reason=length 截断，JSON 解析整体丢弃、分类零产出且
+            # 待分类队列逐轮累积——测试环境 539 个技能即为该故障现场。
+            # 不再附加额外钳制：model_limits 各档位已是合理上界。
+            builder.max_output_tokens_cache = int(max_out)
         return builder.max_output_tokens_cache
 
     def merged_extra_body(self) -> dict:
@@ -213,16 +213,23 @@ class TreeLLMRuntime:
             finish_reason = response.choices[0].finish_reason
             if finish_reason == "length":
                 builder.thread_local.truncated = True
-                # 截断收缩（锁内一次性、不重发请求）：截断的 JSON 解析必然整体丢弃，
-                # 直接按正常返回等于静默丢弃整批分类。这里只在 counter_lock 内把
-                # batch_size_cache 减半，供**下一轮**调用方按新批量重新分区重建
-                # prompt——不在本函数内重试：prompt 由调用方在入口按当前批量构造，
-                # 原样重发必然再次截断（temperature=0 逐字节相同的请求）。
-                # 锁内收缩同时保证多分区并发截断时对同一轮幂等（看门值变化）。
+                # 截断收缩（锁内、同轮幂等、不重发请求）：截断的 JSON 解析必然
+                # 整体丢弃，直接按正常返回等于静默丢弃整批分类。这里只在
+                # counter_lock 内把 batch_size_cache 减半，供**下一轮**调用方按
+                # 新批量重新分区重建 prompt——不在本函数内重试：prompt 由调用方
+                # 在入口按当前批量构造，原样重发必然再次截断（temperature=0
+                # 逐字节相同的请求）。
+                # 同轮幂等：以「上次收缩后的值」为看门值，同轮多分区并发截断时
+                # 只有第一次会真正减半（后续分区的截断请求发出时批量还是旧值，
+                # 但 shrink 看到cache 已是折半结果就跳过），避免 N 分区串行折 N
+                # 次把下一轮批量打到下限。
                 with builder.counter_lock:
                     cur = int(builder.batch_size_cache or 0)
-                    if cur > 50:
+                    shrunk = getattr(builder, "_truncation_shrunk_rounds", 0)
+                    already = int(shrunk) >= cur > 0
+                    if cur > 50 and not already:
                         builder.batch_size_cache = max(50, cur // 2)
+                        builder._truncation_shrunk_rounds = int(builder.batch_size_cache)
                         console.print(
                             f"[yellow]Output truncated at {max_tokens} tokens; "
                             f"shrinking batch size to {builder.batch_size_cache} "
@@ -254,9 +261,10 @@ class TreeLLMRuntime:
             )
             if is_context_exceeded:
                 console.print(f"[red]Context window exceeded: {e}[/red]")
-                if builder.batch_size_cache and builder.batch_size_cache > 50:
-                    builder.batch_size_cache = max(50, builder.batch_size_cache // 2)
-                    console.print(f"[yellow]Reduced batch size to {builder.batch_size_cache}[/yellow]")
+                with builder.counter_lock:
+                    if builder.batch_size_cache and builder.batch_size_cache > 50:
+                        builder.batch_size_cache = max(50, builder.batch_size_cache // 2)
+                        console.print(f"[yellow]Reduced batch size to {builder.batch_size_cache}[/yellow]")
                 with builder.counter_lock:
                     builder.consecutive_failures += 1
                     if builder.consecutive_failures >= builder.MAX_CONSECUTIVE_FAILURES:
