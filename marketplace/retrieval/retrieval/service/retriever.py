@@ -38,6 +38,11 @@ class Retriever:
         before_llm_call_hook: Callable[[], None] | None = None,
     ) -> None:
         self._loaded_index = loaded_index
+        self._bm25_finder = (
+            BM25Finder.from_index(index=loaded_index.bm25_index)
+            if loaded_index.bm25_index is not None
+            else BM25Finder.from_choices(choices=loaded_index.choices)
+        )
         self._config = config or RetrieverConfig()
         self._llm = llm
         self._llm_model = str(llm_model or "").strip()
@@ -185,12 +190,7 @@ class Retriever:
         top_k: int,
         runtime_config: RetrieverConfig,
     ) -> RetrieverSearchResult:
-        finder = (
-            BM25Finder.from_index(index=self._loaded_index.bm25_index, config=runtime_config.bm25)
-            if self._loaded_index.bm25_index is not None
-            else BM25Finder.from_choices(choices=self._loaded_index.choices, config=runtime_config.bm25)
-        )
-        result = finder.retrieve_top_k(query=query, top_k=top_k)
+        result = self._bm25_finder.retrieve_top_k(query=query, top_k=top_k, config=runtime_config.bm25)
         candidate_records = [
             {
                 "rank": hit.rank,
