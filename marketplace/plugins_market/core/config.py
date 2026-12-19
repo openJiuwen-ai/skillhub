@@ -892,6 +892,17 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MARKET_CLAWHUB_PLUGIN_TYPE", "CLAWHUB_PLUGIN_TYPE"),
     )
 
+    # 管理员批量删除资产（POST /plugins/batch-delete）单次请求数量上限。
+    # 上限存在的意义：删除串行执行且含逐版本对象存储清理，过大批次会长时间
+    # 占用 DB 事务与请求线程；再大的清理量应拆多次调用或走异步任务。
+    admin_batch_delete_max_assets: int = Field(
+        default=100,
+        ge=1,
+        validation_alias=AliasChoices(
+            "MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS", "ADMIN_BATCH_DELETE_MAX_ASSETS"
+        ),
+    )
+
     # Recommender（个性化推荐：Milvus + Redis 历史 / 下载量兜底）。默认关闭，本地部署按需开启。
     recommender_enabled: bool = Field(
         default=False,

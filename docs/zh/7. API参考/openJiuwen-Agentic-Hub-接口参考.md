@@ -30,6 +30,7 @@
 | POST | `/plugins` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`plugin_id`、`plugin_version`、`version_desc`、`force`、`visibility`、`asset_name`、`display_name`、`description`、`tags` | Bearer **或** System Token（二选一） | 登录用户 / 系统 |
 | GET | `/plugins/publish-template` | Query：`kind`（`plugin` \| `skill` \| `swarmskill`） | Bearer **或** System Token | 登录用户 / 系统 |
 | DELETE | `/plugins/{asset_id}/versions/{version}` | 路径：`asset_id`、`version`（`all`=删全部） | Bearer **或** System Token | 发布者 / 系统 |
+| POST | `/plugins/batch-delete` | Body：`asset_ids`✱（≤`MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS`，默认 100）、`reason` | 仅 System Token | 系统 |
 | POST | `/plugins/skill-import` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`force`、`fail_fast`（仅保持原 Skill 集合包语义） | 仅 System Token | 系统 |
 | POST | `/plugins/asset-import` | Header：`X-Checksum-SHA256`✱；Form：`file`✱、`force`、`fail_fast`（支持七类 Agent 资产混合集合包） | 仅 System Token | 系统 |
 | **Git 源** | | | | |
@@ -534,6 +535,32 @@ curl -X POST "https://agentichub.openjiuwen.com/api/v1/plugins" \
 ```bash
 curl -X DELETE "https://agentichub.openjiuwen.com/api/v1/plugins/{asset_id}/versions/1.0.0" \
   -H "Authorization: Bearer YOUR_TOKEN"
+```
+
+---
+
+### `POST /plugins/batch-delete`
+
+管理员批量删除资产（整资产含全部版本）。**仅 X-System-Token** 可调用。
+
+逐条执行与 `DELETE /plugins/{asset_id}/versions/all` 完全相同的删除逻辑（级联清理版本、审核记录、组授权与对象存储文件）；单条失败不影响其余条目，也不回滚已删除的资产——部分失败属正常结果，由响应逐条自描述；对失败条目重试幂等（已删除的报 `plugin_not_found`）。
+
+| Body | 说明 |
+|------|------|
+| `asset_ids` | 待删除资产 ID 列表，服务端去重保序；单次数量上限可配（`MARKET_ADMIN_BATCH_DELETE_MAX_ASSETS`，默认 100） |
+| `reason` | 可选，删除原因（仅写入审计日志，不影响执行） |
+
+**响应 `data.summary`：** `total` / `ok` / `failed`
+
+**响应 `data.results[]`：** 每条含 `asset_id`、`status`（`deleted` / `error`）、`name`、`plugin_type`、`asset_type`；`status=error` 时额外附 `error`、`message`、`status_code`
+
+审计：每条成功删除单独留痕，整批另写一条汇总（`DELETE`，批次结果 `SUCCESS` / `PARTIAL_FAILED` / `FAILED`）。
+
+```bash
+curl -X POST "https://agentichub.openjiuwen.com/api/v1/plugins/batch-delete" \
+  -H "X-System-Token: YOUR_SYSTEM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"asset_ids":["asset-1","asset-2"],"reason":"违规内容清理"}'
 ```
 
 ---

@@ -47,6 +47,9 @@ _ENDPOINT_AUDIT_MAP: dict[str, Tuple[str, str, str]] = {
     ),
     "moderate_skill": (EventType.SKILL_MODERATION, Action.MODERATE, ResourceType.SKILL),
     "delete_plugin_version": (EventType.SKILL_MANAGE, Action.DELETE, ResourceType.SKILL),
+    "admin_batch_delete_assets": (
+        EventType.SKILL_MANAGE, Action.DELETE, ResourceType.SKILL,
+    ),
 }
 
 
@@ -63,6 +66,8 @@ _FALLBACK_ROUTE_MAP: list[tuple[str, re.Pattern[str], str, str, str]] = [
     ("POST", re.compile(r"/api/v1/plugins/[^/]+/moderation/?"),
      EventType.SKILL_MODERATION, Action.MODERATE, ResourceType.SKILL),
     ("DELETE", re.compile(r"/api/v1/plugins/[^/]+/versions/[^/]+/?"),
+     EventType.SKILL_MANAGE, Action.DELETE, ResourceType.SKILL),
+    ("POST", re.compile(r"/api/v1/plugins/batch-delete/?"),
      EventType.SKILL_MANAGE, Action.DELETE, ResourceType.SKILL),
     ("POST", re.compile(r"/api/v1/plugins/?"),
      EventType.SKILL_MANAGE, Action.PUBLISH, ResourceType.SKILL),
