@@ -2,6 +2,7 @@
 
 from .plugin import (
     PublishError,
+    admin_batch_delete_assets_service,
     delete_plugin_version_service,
     get_plugin_version_detail_service,
     get_version_file_list_service,
@@ -20,6 +21,7 @@ __all__ = [
     "get_plugin_version_detail_service",
     "get_version_file_list_service",
     "delete_plugin_version_service",
+    "admin_batch_delete_assets_service",
     "list_my_skill_moderation_audits_service",
     "moderate_skill_asset_service",
 ]

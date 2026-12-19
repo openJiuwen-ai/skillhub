@@ -504,6 +504,66 @@ class SkillModerationResult(BaseModel):
     version: Optional[str] = Field(None, description="本次操作针对的版本号")
 
 
+# ----- POST /api/v1/plugins/batch-delete (system admin only) -----
+
+
+class AdminBatchDeleteRequest(BaseModel):
+    """POST /plugins/batch-delete 请求体（仅系统管理员）。"""
+
+    asset_ids: List[str] = Field(
+        ...,
+        min_length=1,
+        description="待删除资产 ID 列表（服务端去重保序；单次数量上限可配，"
+        "默认 100，见 settings.admin_batch_delete_max_assets）",
+    )
+    reason: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="批量删除原因（仅写入审计日志，不影响执行）",
+    )
+
+    @field_validator("asset_ids")
+    @classmethod
+    def _check_batch_limit(cls, value: List[str]) -> List[str]:
+        # strip 后为空的项直接判非法：否则 ["", "  "] 能过 min_length 校验，
+        # 服务端去重后得到空批次，返回 200/total=0 而非 422。
+        for raw in value:
+            if not (raw or "").strip():
+                raise ValueError("asset_ids 内含空 ID")
+        limit = settings.admin_batch_delete_max_assets
+        if len(value) > limit:
+            raise ValueError(f"asset_ids 数量超过上限 {limit}")
+        return value
+
+
+class AdminBatchDeleteItemResult(BaseModel):
+    """批量删除单条结果：status=deleted / error（含人读错误信息）。"""
+
+    asset_id: str
+    status: Literal["deleted", "error"]
+    # 删除前抓拍的名称（资产删除后列表 JOIN 不到，与 PluginVersionDeleteData 同用途）
+    name: Optional[str] = None
+    plugin_type: Optional[str] = None
+    # agent 系资产保留原始 asset_type（审计与前端提示用）
+    asset_type: Optional[str] = None
+    error: Optional[str] = Field(None, description="status=error 时的错误码")
+    message: Optional[str] = Field(None, description="status=error 时的人读信息")
+    status_code: Optional[int] = Field(None, description="status=error 时的 HTTP 状态码")
+
+
+class AdminBatchDeleteSummary(BaseModel):
+    total: int = Field(0, ge=0, description="去重后的请求数")
+    ok: int = Field(0, ge=0)
+    failed: int = Field(0, ge=0)
+
+
+class AdminBatchDeleteData(BaseModel):
+    """POST /plugins/batch-delete 响应 data：部分失败不报 HTTP 错，逐条结果自描述。"""
+
+    summary: AdminBatchDeleteSummary
+    results: List[AdminBatchDeleteItemResult]
+
+
 class SkillModerationAuditListItem(BaseModel):
     """审核员个人审核历史列表项（来自 audit_logs，event_type=SKILL_MODERATION）。"""
 
