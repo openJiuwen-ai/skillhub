@@ -117,11 +117,29 @@ class TreeGroupingEngine:
         return result
 
     def classify_skills(self, skills: list[dict], groups: dict, verbose: bool = False) -> dict:
+        builder = self._builder
         ordered = self.sorted_skills(skills)
-        batch_size = self._builder.auto_batch_size()
+        batch_size = builder.auto_batch_size()
+        # 新一轮分类开始：复位同轮幂等看门值，允许本轮再次收缩。
+        builder.truncation_shrunk_batch_size = 0
+        result: dict[str, str] = {}
         if len(ordered) <= batch_size:
-            return self.classify_skills_single(ordered, groups, verbose=verbose)
-        return self.batched_classify_skills(ordered, groups, batch_size=batch_size, verbose=verbose)
+            result = self.classify_skills_single(ordered, groups, verbose=verbose)
+        else:
+            result = self.batched_classify_skills(ordered, groups, batch_size=batch_size, verbose=verbose)
+        # 单包截断重切：n <= batch_size 一整包直发，截断后整包空返回且批量已被
+        # 截断收缩；按新批量分批重跑一次。
+        if not result and ordered:
+            new_batch = int(builder.auto_batch_size() or 0)
+            if 0 < new_batch < batch_size and len(ordered) > new_batch:
+                console.print(
+                    f"[yellow]{len(ordered)} skills returned empty (truncated); "
+                    f"re-classifying with batch size {new_batch}[/yellow]"
+                )
+                result = self.batched_classify_skills(
+                    ordered, groups, batch_size=new_batch, verbose=verbose
+                )
+        return result
 
     def classify_skills_single(
         self,
@@ -161,20 +179,49 @@ class TreeGroupingEngine:
         builder = self._builder
         assignments: dict[str, str] = {}
         executor = builder.executor
-        if executor is None:
-            for batch in partitions:
-                try:
-                    assignments.update(self.classify_skills_single(batch, groups))
-                except Exception as exc:
-                    console.print(f"[red]Classification batch failed: {exc}[/red]")
-            return assignments
-
-        jobs = self._submit_assignment_jobs(executor, partitions, groups)
-        for future in as_completed(jobs):
-            try:
-                assignments.update(future.result())
-            except Exception as exc:
-                console.print(f"[red]Classification batch failed: {exc}[/red]")
+        # 截断批次重跑：截断时 llm_runtime 已把批量减半（同轮幂等）；截断的
+        # JSON 整体丢弃、批次返回空，这里收集截断批次未覆盖的技能按新批量
+        # 重新分区重跑（截断标记走 thread_local，异常/非法 id 的批次不重跑）。
+        max_rounds = 4
+        for _round in range(max_rounds):
+            truncated_ids: set[str] = set()
+            if executor is None:
+                for batch in partitions:
+                    try:
+                        assignments.update(self.classify_skills_single(batch, groups))
+                    except Exception as exc:
+                        console.print(f"[red]Classification batch failed: {exc}[/red]")
+                    if getattr(builder.thread_local, "truncated", False):
+                        truncated_ids |= {str(s.get("id", "")).strip() for s in batch}
+                        builder.thread_local.truncated = False
+            else:
+                jobs = {
+                    executor.submit(self.classify_skills_single, batch, groups): batch
+                    for batch in partitions
+                }
+                for future in as_completed(jobs):
+                    try:
+                        assignments.update(future.result())
+                    except Exception as exc:
+                        console.print(f"[red]Classification batch failed: {exc}[/red]")
+                    if getattr(builder.thread_local, "truncated", False):
+                        truncated_ids |= {str(s.get("id", "")).strip() for s in jobs[future]}
+                        builder.thread_local.truncated = False
+            if _round == max_rounds - 1:
+                break
+            assigned_ids = set(assignments.keys())
+            leftovers = [
+                s for s in skills if str(s.get("id", "")).strip() in truncated_ids - assigned_ids
+            ]
+            new_batch = int(builder.auto_batch_size())
+            if not leftovers or (partitions and new_batch >= batch_size):
+                break
+            console.print(
+                f"[yellow]{len(leftovers)} skills truncated; "
+                f"re-running with batch size {new_batch}[/yellow]"
+            )
+            batch_size = new_batch
+            partitions = self._partition_skills(leftovers, new_batch)
         return assignments
 
     @staticmethod

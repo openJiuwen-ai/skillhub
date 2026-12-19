@@ -239,7 +239,8 @@ class TreeLLMRuntimeTests(unittest.TestCase):
 
         self.assertEqual(runtime.model_limits(), (128000, 32768))
         self.assertEqual(runtime.auto_batch_size(), 1000)
-        self.assertEqual(runtime.get_max_output_tokens(), 4096)
+        # 分档值直接生效（旧值被 4096 钳制钉死，与 retrieval 侧同步放开）。
+        self.assertEqual(runtime.get_max_output_tokens(), 32768)
         self.assertEqual(runtime.merged_extra_body()["seed"], 7)
         self.assertEqual(runtime.normalize_prompt_for_fingerprint(" a \r\nb  "), "a\nb")
         self.assertEqual(len(runtime.prompt_fingerprint("prompt")), 16)

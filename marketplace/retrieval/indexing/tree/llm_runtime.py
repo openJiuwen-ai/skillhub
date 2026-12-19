@@ -46,7 +46,9 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder.max_output_tokens_cache = max_output_override
         else:
-            builder.max_output_tokens_cache = min(int(max_out), 4096)
+            # 采用 model_limits() 分档（旧 min(max_out, 4096) 会把大批量
+            # 映射 JSON 截断成零产出），不再附加额外钳制。
+            builder.max_output_tokens_cache = int(max_out)
         return builder.max_output_tokens_cache
 
     def merged_extra_body(self) -> dict:
@@ -207,6 +209,20 @@ class TreeLLMRuntime:
             finish_reason = response.choices[0].finish_reason
             if finish_reason == "length":
                 builder.thread_local.truncated = True
+                # 锁内减半批量留给下一轮（同轮幂等，不重发：原 prompt 必再截断），
+                # 由 grouping 按新批量重切。
+                with builder.counter_lock:
+                    cur = int(builder.batch_size_cache or 0)
+                    shrunk = int(builder.truncation_shrunk_batch_size or 0)
+                    already = shrunk >= cur > 0
+                    if cur > 50 and not already:
+                        builder.batch_size_cache = max(50, cur // 2)
+                        builder.truncation_shrunk_batch_size = int(builder.batch_size_cache)
+                        console.print(
+                            f"[yellow]Output truncated at {max_tokens} tokens; "
+                            f"shrinking batch size to {builder.batch_size_cache} "
+                            f"for the next round[/yellow]"
+                        )
                 console.print(Panel(
                     "[bold red]OUTPUT TRUNCATED![/bold red]\n"
                     f"The LLM response was cut off at {max_tokens} tokens (finish_reason='length').\n"
@@ -233,9 +249,10 @@ class TreeLLMRuntime:
             )
             if is_context_exceeded:
                 console.print(f"[red]Context window exceeded: {e}[/red]")
-                if builder.batch_size_cache and builder.batch_size_cache > 50:
-                    builder.batch_size_cache = max(50, builder.batch_size_cache // 2)
-                    console.print(f"[yellow]Reduced batch size to {builder.batch_size_cache}[/yellow]")
+                with builder.counter_lock:
+                    if builder.batch_size_cache and builder.batch_size_cache > 50:
+                        builder.batch_size_cache = max(50, builder.batch_size_cache // 2)
+                        console.print(f"[yellow]Reduced batch size to {builder.batch_size_cache}[/yellow]")
                 with builder.counter_lock:
                     builder.consecutive_failures += 1
                     if builder.consecutive_failures >= builder.MAX_CONSECUTIVE_FAILURES:

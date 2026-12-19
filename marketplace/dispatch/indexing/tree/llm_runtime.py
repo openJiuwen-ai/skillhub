@@ -47,7 +47,10 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder._max_output_tokens_cache = max_output_override
         else:
-            builder._max_output_tokens_cache = min(int(max_out), 4096)
+            # 直接采用 model_limits() 分档（与 retrieval 侧同源修复：旧
+            # min(max_out, 4096) 把输出钉死 4096，大批量映射 JSON 必截断、
+            # 解析整体丢弃）。各档位已是合理上界，不再附加额外钳制。
+            builder._max_output_tokens_cache = int(max_out)
         return builder._max_output_tokens_cache
 
     def merged_extra_body(self) -> dict:
