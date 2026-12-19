@@ -525,6 +525,11 @@ class AdminBatchDeleteRequest(BaseModel):
     @field_validator("asset_ids")
     @classmethod
     def _check_batch_limit(cls, value: List[str]) -> List[str]:
+        # strip 后为空的项直接判非法：否则 ["", "  "] 能过 min_length 校验，
+        # 服务端去重后得到空批次，返回 200/total=0 而非 422。
+        for raw in value:
+            if not (raw or "").strip():
+                raise ValueError("asset_ids 内含空 ID")
         limit = settings.admin_batch_delete_max_assets
         if len(value) > limit:
             raise ValueError(f"asset_ids 数量超过上限 {limit}")

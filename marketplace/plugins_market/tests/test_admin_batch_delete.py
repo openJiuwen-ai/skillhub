@@ -301,6 +301,50 @@ def test_batch_delete_continues_after_unexpected_error(
     assert calls == [aid1, aid2]
 
 
+def test_batch_delete_rolls_back_pending_changes_on_http_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTPException 分支回滚脏会话：失败条目残留的 pending 变更不得随
+    后续条目的 commit 一并提交（逐条事务隔离，检视意见修复回归）。"""
+    db = _db()
+    _index_patches(monkeypatch, enabled=False)
+    aid1 = _seed_skill(db, asset_id="skill-1")
+    aid2 = _seed_skill(db, asset_id="skill-2")
+
+    from plugins_market.services import plugin as plugin_service
+
+    real_delete = plugin_service.delete_plugin_version_service
+
+    def dirty_delete(asset_id, version, auth, db, storage):
+        if asset_id == aid1:
+            # 模拟未来单删服务"部分写库后抛错且不自带回滚"的脆弱场景：
+            # 先留下未提交的脏行，再抛 HTTPException
+            db.add(_skill_asset(asset_id="rogue-row", publisher_id="rogue"))
+            raise HTTPException(
+                status_code=502,
+                detail={"error": "storage_error", "message": "boom"},
+            )
+        return real_delete(
+            asset_id=asset_id, version=version, auth=auth, db=db, storage=storage
+        )
+
+    monkeypatch.setattr(plugin_service, "delete_plugin_version_service", dirty_delete)
+
+    data = admin_batch_delete_assets_service(
+        auth=_sys_admin(), db=db, storage=_StorageStub(), asset_ids=[aid1, aid2]
+    )
+
+    assert data.summary.ok == 1
+    assert data.summary.failed == 1
+    failed = next(item for item in data.results if item.status == "error")
+    assert failed.status_code == 502
+    # 脏行已被回滚：skill-2 的 commit 没有把 rogue-row 一起带进去
+    db.expire_all()
+    assert MarketAssetRepository(db).get_by_asset_id("rogue-row") is None
+    # skill-2 正常删除
+    assert MarketAssetRepository(db).get_by_asset_id(aid2) is None
+
+
 # ────────────────────────── 索引挂点 ──────────────────────────
 
 
@@ -436,6 +480,9 @@ def test_route_validates_request(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _route_client(monkeypatch, db, _StorageStub(), _sys_admin())
     # 空列表
     resp = client.post("/api/v1/plugins/batch-delete", json={"asset_ids": []})
+    assert resp.status_code == 422
+    # 全部为空/纯空白 ID：须 422，而不是 200 + total=0
+    resp = client.post("/api/v1/plugins/batch-delete", json={"asset_ids": ["", "  "]})
     assert resp.status_code == 422
     # 超过配置的上限（monkeypatch 到 2，传 3 个）
     from plugins_market.core.config import settings

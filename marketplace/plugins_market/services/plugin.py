@@ -2568,6 +2568,10 @@ def admin_batch_delete_assets_service(
                 storage=storage,
             )
         except (PublishError, HTTPException) as exc:
+            # 与 except Exception 分支对称：清掉本条可能残留在会话里的 pending
+            # 变更，防止被后续条目的 commit 一并提交（逐条事务隔离；当前单删
+            # 服务抛错前已自回滚或未写库，此处为防御性兜底，不依赖其内部实现）。
+            db.rollback()
             payload = exc.detail if isinstance(exc.detail, dict) else {}
             results.append(
                 AdminBatchDeleteItemResult(
