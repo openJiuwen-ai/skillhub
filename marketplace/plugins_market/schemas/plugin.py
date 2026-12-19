@@ -525,8 +525,6 @@ class AdminBatchDeleteRequest(BaseModel):
     @field_validator("asset_ids")
     @classmethod
     def _check_batch_limit(cls, value: List[str]) -> List[str]:
-        from plugins_market.core.config import settings
-
         limit = settings.admin_batch_delete_max_assets
         if len(value) > limit:
             raise ValueError(f"asset_ids 数量超过上限 {limit}")

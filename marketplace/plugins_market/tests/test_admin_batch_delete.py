@@ -165,9 +165,12 @@ def _index_patches(monkeypatch: pytest.MonkeyPatch, *, enabled: bool = True):
     monkeypatch.setattr(
         "plugins_market.retrieval.index_flush.enqueue_index_changes", fake_enqueue
     )
+
+    def fake_redis_client() -> _RedisCapture:
+        return _RedisCapture()
+
     monkeypatch.setattr(
-        "plugins_market.core.redis_client.get_shared_redis_client",
-        lambda: _RedisCapture(),
+        "plugins_market.core.redis_client.get_shared_redis_client", fake_redis_client
     )
     monkeypatch.setattr(plugin_service.settings, "retrieval_index_flush_enabled", enabled)
     return captured
@@ -358,8 +361,12 @@ def test_delete_hook_degrades_silently_without_redis(
 ) -> None:
     """Redis 不可用：挂点静默跳过（挂点内部吞掉），删除成功不报错。"""
     db = _db()
+
+    def no_redis_client():
+        return None
+
     monkeypatch.setattr(
-        "plugins_market.core.redis_client.get_shared_redis_client", lambda: None
+        "plugins_market.core.redis_client.get_shared_redis_client", no_redis_client
     )
     from plugins_market.services import plugin as plugin_service
 
@@ -392,9 +399,19 @@ def _route_client(
 ):
     app = FastAPI()
     app.include_router(plugin_router, prefix="/api/v1")
-    app.dependency_overrides[require_auth] = lambda: auth
-    app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_storage_client] = lambda: storage
+
+    def override_auth() -> AuthContext:
+        return auth
+
+    def override_db():
+        return db
+
+    def override_storage():
+        return storage
+
+    app.dependency_overrides[require_auth] = override_auth
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_storage_client] = override_storage
     if audit_calls is not None:
         from plugins_market.routers import plugin as router_module
 
@@ -455,8 +472,11 @@ def test_route_returns_summary_and_writes_audit(monkeypatch: pytest.MonkeyPatch)
     # 审计：1 条汇总（PARTIAL_FAILED）+ 每条成功 1 条 DELETE 留痕
     deletes = [c for c in audit_calls if c["kwargs"].get("action") == "DELETE"]
     assert len(deletes) == 3
-    summary_entry = next(c for c in deletes if c["kwargs"].get("extra", {}).get("batch") is True
-                         and not c["kwargs"].get("resource_id"))
+    summary_entry = None
+    for c in deletes:
+        if c["kwargs"].get("extra", {}).get("batch") is True and not c["kwargs"].get("resource_id"):
+            summary_entry = c
+    assert summary_entry is not None
     assert summary_entry["kwargs"]["result"] == "PARTIAL_FAILED"
     assert summary_entry["kwargs"]["detail"].startswith("批量删除资产完成，成功 2 个")
     assert "违规内容清理" in summary_entry["kwargs"]["detail"]
