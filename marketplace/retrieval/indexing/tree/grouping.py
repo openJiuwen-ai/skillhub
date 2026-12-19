@@ -117,23 +117,23 @@ class TreeGroupingEngine:
         return result
 
     def classify_skills(self, skills: list[dict], groups: dict, verbose: bool = False) -> dict:
+        builder = self._builder
         ordered = self.sorted_skills(skills)
-        batch_size = self._builder.auto_batch_size()
+        batch_size = builder.auto_batch_size()
+        # 新一轮分类开始：复位同轮幂等看门值，允许本轮再次收缩。
+        builder.truncation_shrunk_batch_size = 0
         result: dict[str, str] = {}
         if len(ordered) <= batch_size:
             result = self.classify_skills_single(ordered, groups, verbose=verbose)
         else:
             result = self.batched_classify_skills(ordered, groups, batch_size=batch_size, verbose=verbose)
-        # 单包路径的截断减批：n <= batch_size 时一整包直发，截断后整包返回空——
-        # builder.batch_size_cache 已在截断时被减半（锁内），但单包路径没有重切
-        # 机会；builder 每轮 job 重建，减半的 cache 活不过下一轮。这里检测
-        # 「全空 + 批量已收缩 + 规模超新批量」的组合，按新批量分批重跑一次，
-        # 让 539 这类「一整包截断」的现场也能被救回。
+        # 单包截断重切：n <= batch_size 一整包直发，截断后整包空返回且批量已被
+        # 截断收缩；按新批量分批重跑一次。
         if not result and ordered:
-            new_batch = int(self._builder.auto_batch_size() or 0)
+            new_batch = int(builder.auto_batch_size() or 0)
             if 0 < new_batch < batch_size and len(ordered) > new_batch:
                 console.print(
-                    f"[yellow]{len(ordered)} skills returned empty (likely truncated); "
+                    f"[yellow]{len(ordered)} skills returned empty (truncated); "
                     f"re-classifying with batch size {new_batch}[/yellow]"
                 )
                 result = self.batched_classify_skills(
@@ -179,45 +179,49 @@ class TreeGroupingEngine:
         builder = self._builder
         assignments: dict[str, str] = {}
         executor = builder.executor
-        # 截断批次重跑：llm_runtime 在截断时已把 batch_size_cache 减半（锁内、
-        # 对同轮并发幂等），但 prompt 在本层入口按旧批量构造、原样重发必然
-        # 再次截断——截断信号（thread_local.truncated）由 call_llm_json 透传
-        # 为空结果。这里把空结果批次按**新批量**重新切分后再跑一轮，直到批量
-        # 收缩到下限或全部成功；轮次上限防止极端场景下无限重跑。
+        # 截断批次重跑：截断时 llm_runtime 已把批量减半（同轮幂等）；截断的
+        # JSON 整体丢弃、批次返回空，这里收集截断批次未覆盖的技能按新批量
+        # 重新分区重跑（截断标记走 thread_local，异常/非法 id 的批次不重跑）。
         max_rounds = 4
         for _round in range(max_rounds):
-            pending: list[list[dict]] = []
+            truncated_ids: set[str] = set()
             if executor is None:
                 for batch in partitions:
                     try:
                         assignments.update(self.classify_skills_single(batch, groups))
                     except Exception as exc:
                         console.print(f"[red]Classification batch failed: {exc}[/red]")
+                    if getattr(builder.thread_local, "truncated", False):
+                        truncated_ids |= {str(s.get("id", "")).strip() for s in batch}
+                        builder.thread_local.truncated = False
             else:
-                jobs = self._submit_assignment_jobs(executor, partitions, groups)
+                jobs = {
+                    executor.submit(self.classify_skills_single, batch, groups): batch
+                    for batch in partitions
+                }
                 for future in as_completed(jobs):
                     try:
                         assignments.update(future.result())
                     except Exception as exc:
                         console.print(f"[red]Classification batch failed: {exc}[/red]")
+                    if getattr(builder.thread_local, "truncated", False):
+                        truncated_ids |= {str(s.get("id", "")).strip() for s in jobs[future]}
+                        builder.thread_local.truncated = False
             if _round == max_rounds - 1:
                 break
-            # 收集仍无归属的技能（截断批次返回空映射）按新批量重切。
             assigned_ids = set(assignments.keys())
-            leftovers = [s for s in skills if str(s.get("id", "")).strip() not in assigned_ids]
+            leftovers = [
+                s for s in skills if str(s.get("id", "")).strip() in truncated_ids - assigned_ids
+            ]
             new_batch = int(builder.auto_batch_size())
             if not leftovers or (partitions and new_batch >= batch_size):
                 break
-            if new_batch < batch_size:
-                console.print(
-                    f"[yellow]{len(leftovers)} skills truncated; "
-                    f"re-running with batch size {new_batch}[/yellow]"
-                )
-                batch_size = new_batch
-                pending = self._partition_skills(leftovers, new_batch)
-            if not pending:
-                break
-            partitions = pending
+            console.print(
+                f"[yellow]{len(leftovers)} skills truncated; "
+                f"re-running with batch size {new_batch}[/yellow]"
+            )
+            batch_size = new_batch
+            partitions = self._partition_skills(leftovers, new_batch)
         return assignments
 
     @staticmethod

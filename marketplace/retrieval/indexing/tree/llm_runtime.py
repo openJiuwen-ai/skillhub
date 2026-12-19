@@ -46,12 +46,8 @@ class TreeLLMRuntime:
         if max_output_override > 0:
             builder.max_output_tokens_cache = max_output_override
         else:
-            # 直接采用 model_limits() 的判定结果（按模型名分档 32k/64k，未知
-            # 模型回退 builder 默认档）：此前 min(max_out, 4096) 把输出钉死在
-            # 4096，数百技能的批量映射 JSON（每条约 20-30 token）必被
-            # finish_reason=length 截断，JSON 解析整体丢弃、分类零产出且
-            # 待分类队列逐轮累积——测试环境 539 个技能即为该故障现场。
-            # 不再附加额外钳制：model_limits 各档位已是合理上界。
+            # 采用 model_limits() 分档（旧 min(max_out, 4096) 会把大批量
+            # 映射 JSON 截断成零产出），不再附加额外钳制。
             builder.max_output_tokens_cache = int(max_out)
         return builder.max_output_tokens_cache
 
@@ -213,16 +209,8 @@ class TreeLLMRuntime:
             finish_reason = response.choices[0].finish_reason
             if finish_reason == "length":
                 builder.thread_local.truncated = True
-                # 截断收缩（锁内、同轮幂等、不重发请求）：截断的 JSON 解析必然
-                # 整体丢弃，直接按正常返回等于静默丢弃整批分类。这里只在
-                # counter_lock 内把 batch_size_cache 减半，供**下一轮**调用方按
-                # 新批量重新分区重建 prompt——不在本函数内重试：prompt 由调用方
-                # 在入口按当前批量构造，原样重发必然再次截断（temperature=0
-                # 逐字节相同的请求）。
-                # 同轮幂等：以「上次收缩后的值」为看门值，同轮多分区并发截断时
-                # 只有第一次会真正减半（后续分区的截断请求发出时批量还是旧值，
-                # 但 shrink 看到cache 已是折半结果就跳过），避免 N 分区串行折 N
-                # 次把下一轮批量打到下限。
+                # 锁内减半批量留给下一轮（同轮幂等，不重发：原 prompt 必再截断），
+                # 由 grouping 按新批量重切。
                 with builder.counter_lock:
                     cur = int(builder.batch_size_cache or 0)
                     shrunk = int(builder.truncation_shrunk_batch_size or 0)

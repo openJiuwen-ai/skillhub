@@ -107,11 +107,9 @@ class _FakeCompletions:
 
     def __init__(self) -> None:
         self.calls = 0
-        self.max_tokens_seen: list[int] = []
 
     def create(self, **kwargs: Any) -> Any:
         self.calls += 1
-        self.max_tokens_seen.append(int(kwargs.get("max_tokens") or 0))
         return SimpleNamespace(
             choices=[SimpleNamespace(
                 finish_reason="length",
@@ -188,6 +186,9 @@ def test_batched_classify_reruns_truncated_leftovers_with_smaller_batch() -> Non
         def __init__(self) -> None:
             self._sizes = [8, 4, 4]
             self.executor = None
+            import threading
+
+            self.thread_local = threading.local()
 
         def auto_batch_size(self) -> int:
             # 模拟 llm_runtime 截断后的收缩：第 2 次起返回减半批量。
@@ -196,15 +197,62 @@ def test_batched_classify_reruns_truncated_leftovers_with_smaller_batch() -> Non
     def _fake_single(batch, groups, verbose=False, is_retry=False):
         rounds.append([len(batch)])
         if len(rounds) <= 2:
-            return {}  # 第 1 轮两个批次都返回空（模拟截断丢弃）
+            builder_thread.truncated = True  # 模拟 llm_runtime 的截断标记
+            return {}
         return {str(s.get("id")): "g1" for s in batch}
 
     builder = _Builder()
     grouping = TreeGroupingEngine(builder)
     grouping.classify_skills_single = _fake_single  # type: ignore[method-assign]
+    builder_thread = builder.thread_local
 
     result = grouping.classify_skills(skills, {})
 
     # 第 1 轮 8+4 两批全空（截断）；收缩后第 2 轮 4+4+4 三批成功。
     assert rounds == [[8], [4], [4], [4], [4]]
+    assert len(result) == 12
+
+
+def test_single_batch_truncation_falls_back_to_batched_rerun() -> None:
+    """539 现场路径：n <= batch_size 一整包直发截断全空，按新批量重切成功。
+
+    539 <= auto_batch_size(1000) 走 classify_skills_single 一整包；截断后
+    整包空返回、批量已收缩（1000→500），classify_skills 检测到后按新批量
+    改走 batched_classify_skills 重切——这是主修复之外的兜底路径，锁死
+    该行为防止回归到「单包截断直接丢失」。
+    """
+    import threading
+
+    from indexing.tree.grouping import TreeGroupingEngine
+
+    skills = [{"id": f"s{i:03d}"} for i in range(12)]
+    calls: list[list[int]] = []
+
+    class _Builder:
+        deterministic_prompts = True
+
+        def __init__(self) -> None:
+            self._sizes = [12, 6]  # 入口批量 12（12<=12 走单包）；截断收缩后 6
+            self.executor = None
+            self.thread_local = threading.local()
+            self.truncation_shrunk_batch_size = 0
+
+        def auto_batch_size(self) -> int:
+            return self._sizes[0] if len(self._sizes) == 1 else self._sizes.pop(0)
+
+    def _fake_single(batch, groups, verbose=False, is_retry=False):
+        calls.append([len(batch)])
+        if len(calls) == 1:
+            _builder.thread_local.truncated = True
+            return {}  # 一整包 12 条截断全空
+        return {str(s.get("id")): "g1" for s in batch}
+
+    _builder = _Builder()
+    grouping = TreeGroupingEngine(_builder)
+    grouping.classify_skills_single = _fake_single  # type: ignore[method-assign]
+
+    result = grouping.classify_skills(skills, {})
+
+    # 单包 12 条截断全空 → 收缩后按批量 6 重切（6+6）成功。
+    assert calls == [[12], [6], [6]]
     assert len(result) == 12
