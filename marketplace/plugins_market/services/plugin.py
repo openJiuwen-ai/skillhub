@@ -77,6 +77,10 @@ from plugins_market.schemas.plugin import (
     AdminBatchDeleteSummary,
     AgentPackageProfile,
     AssetVersionDeleteData,
+    PendingVersionBatchDeleteData,
+    PendingVersionBatchDeleteItem,
+    PendingVersionBatchDeleteItemResult,
+    PendingVersionBatchDeleteSummary,
     PluginDownloadData,
     PluginListItem,
     PluginListQuery,
@@ -86,6 +90,10 @@ from plugins_market.schemas.plugin import (
     PluginVersionDetail,
     SkillModerationAuditListItem,
     SkillModerationAuditListResponse,
+    SkillModerationBatchData,
+    SkillModerationBatchItem,
+    SkillModerationBatchItemResult,
+    SkillModerationBatchSummary,
     SkillModerationResult,
 )
 from plugins_market.services.site_notifications import (
@@ -2022,6 +2030,14 @@ def list_plugins_service(
             return _empty_plugin_list_response(query)
 
     retrieval_allowed = use_retrieval_search and _should_use_retrieval_search(plugin_type)
+    # 审核待办视图（审核管理员 + moderation_status=PENDING/REJECTED）绕过公开检索
+    # 索引、只走 DB：待审/被驳回资产通常不在检索索引里（或索引状态滞后），而下方
+    # 检索路径「索引确认无命中」会直接返回空页、不退回 SQL LIKE，导致待办队列
+    # 搜索漏项、total 与分页内容不一致。
+    if viewer.is_market_moderation_admin and (
+        (query.moderation_status or "").strip().upper() in (MODERATION_PENDING, MODERATION_REJECTED)
+    ):
+        retrieval_allowed = False
     if keyword and plugin_type and retrieval_allowed:
         item_ids = retrieval_search(
             get_index_manager(),
@@ -2389,6 +2405,19 @@ def _version_prefix_from_file_path(storage: Any, file_path: str | None) -> str |
     return prefix if prefix.endswith("/") else prefix + "/"
 
 
+def _version_pending_only_deletable(version_row: MarketAssetVersionDB) -> bool:
+    """审核管理员删除待审版本的可删性口径：仅待审/审查中版本，已通过不可删。
+
+    publish_result 为空（旧数据）时回退看 moderation_status，与列表页待审
+    项的圈选口径一致。
+    """
+    publish_result = (getattr(version_row, "publish_result", None) or "").strip()
+    moderation_status = (getattr(version_row, "moderation_status", None) or "").strip().upper()
+    return publish_result in (PUBLISH_RESULT_PENDING_MODERATION, PUBLISH_RESULT_REVIEWING) or (
+        not publish_result and moderation_status == MODERATION_PENDING
+    )
+
+
 def delete_plugin_version_service(
     asset_id: str,
     version: str,
@@ -2408,14 +2437,21 @@ def delete_plugin_version_service(
         if not asset:
             logger.warning("Delete plugin version failed: asset not found, asset_id=%s", asset_id)
             raise _http_exception(status.HTTP_404_NOT_FOUND, "Asset not found")
-        if not auth.is_admin and auth.acting_user_id and asset.publisher_id != auth.acting_user_id:
-            logger.warning(
-                "Delete plugin version forbidden: asset_id=%s acting_user_id=%s publisher_id=%s",
-                asset_id,
-                auth.acting_user_id,
-                asset.publisher_id,
-            )
-            raise _http_exception(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+        is_owner = bool(auth.acting_user_id) and asset.publisher_id == auth.acting_user_id
+        # 审核管理员不属 owner/sysadmin，但允许删除「待审/审查中」版本（审核待办
+        # 清理场景，供待审核页单删与批量删除复用）；可删性在版本行加载后校验，
+        # 不允许删已通过审核的版本，更不允许 version=all 整资产删除。
+        moderation_admin_delete_only = False
+        if not auth.is_admin and not is_owner:
+            if not auth.is_market_moderation_admin:
+                logger.warning(
+                    "Delete plugin version forbidden: asset_id=%s acting_user_id=%s publisher_id=%s",
+                    asset_id,
+                    auth.acting_user_id,
+                    asset.publisher_id,
+                )
+                raise _http_exception(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+            moderation_admin_delete_only = True
 
         saved_asset_type = asset.asset_type
         saved_plugin_type = asset.plugin_type
@@ -2426,6 +2462,15 @@ def delete_plugin_version_service(
         # 依赖 public_latest_version 等列（与 _fetch_valid_item_records 同口径）。
         index_group, index_uri = _index_removal_target_for_asset(storage, asset)
         asset_row_deleted = False
+
+        if moderation_admin_delete_only and version.strip().lower() == "all":
+            raise BusinessError(
+                code=409,
+                error="version_not_deletable",
+                message="审核管理员仅可删除待审或审查中的版本，不能整资产删除。",
+                error_code="SKILLHUB_PLUGIN_VERSION_NOT_DELETABLE",
+                error_class="conflict",
+            )
 
         if version.strip().lower() == "all":
             logger.info("Delete all versions for asset_id=%s", asset_id)
@@ -2454,6 +2499,14 @@ def delete_plugin_version_service(
                     version,
                 )
                 raise _http_exception(status.HTTP_404_NOT_FOUND, "Version not found")
+            if moderation_admin_delete_only and not _version_pending_only_deletable(version_row):
+                raise BusinessError(
+                    code=409,
+                    error="version_not_deletable",
+                    message="该版本已通过审核，不能删除；仅待审或审查中的版本可删除。",
+                    error_code="SKILLHUB_PLUGIN_VERSION_NOT_DELETABLE",
+                    error_class="conflict",
+                )
             p = _version_prefix_from_file_path(storage, version_row.file_path)
             if p:
                 prefixes.append(p)
@@ -3382,24 +3435,34 @@ def moderate_skill_asset_service(
         detail_cn = f"审核通过{asset_label}「{dn}」({sn}) v{vstr}"
     else:
         detail_cn = f"驳回{asset_label}「{dn}」({sn}) v{vstr}，原因：{rr_audit or '—'}"
-    audit_log(
-        event_type=EVENT_SKILL_MODERATION,
-        action=act_upper,
-        operator_id=auth.acting_user_id,
-        operator_name=auth.acting_user_name,
-        resource_type=ResourceType.SKILL,
-        resource_id=asset_id,
-        resource_version=vstr,
-        result=Result.SUCCESS,
-        detail=detail_cn,
-        ip_address=auth.ip_address,
-        user_agent=auth.user_agent,
-        extra={
-            "skill_name": sn,
-            "skill_display_name": (getattr(asset, "display_name", None) or "").strip() or None,
-            "reject_reason": rr_audit,
-        },
-    )
+    # 审计用独立会话，在业务已 commit 之后才写；写失败不应把「已生效的审核」
+    # 抛回调用方（否则批量层会把成功项误报为失败），与通知一样降级为告警。
+    try:
+        audit_log(
+            event_type=EVENT_SKILL_MODERATION,
+            action=act_upper,
+            operator_id=auth.acting_user_id,
+            operator_name=auth.acting_user_name,
+            resource_type=ResourceType.SKILL,
+            resource_id=asset_id,
+            resource_version=vstr,
+            result=Result.SUCCESS,
+            detail=detail_cn,
+            ip_address=auth.ip_address,
+            user_agent=auth.user_agent,
+            extra={
+                "skill_name": sn,
+                "skill_display_name": (getattr(asset, "display_name", None) or "").strip() or None,
+                "reject_reason": rr_audit,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "write moderation audit log failed after commit",
+            asset_id=asset_id,
+            error_message=str(exc),
+            exc_info=True,
+        )
     if act in ("approve", "reject") and publisher_id_for_notify:
         try:
             if act == "approve":
@@ -3473,6 +3536,236 @@ def _enqueue_index_change_after_moderation(
         group,
         asset.asset_id,
         bool(removed),
+    )
+
+
+def _batch_item_failure(exc: Exception) -> tuple[str, str, int]:
+    """从逐条异常提取 (error, message, status_code)，供批量接口的失败记录。
+
+    PublishError/BusinessError 与 _http_exception 抛出的 HTTPException 都带
+    dict 形态的 detail 负载（error/message/status_code），统一从 detail 取；
+    其余未知异常按 internal_error 处理，不外泄内部细节。
+    """
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        return (
+            str(detail.get("error") or "batch_item_failed"),
+            str(detail.get("message") or "操作失败"),
+            int(getattr(exc, "status_code", None) or detail.get("status_code") or 500),
+        )
+    return ("internal_error", "操作失败", 500)
+
+
+def moderate_skill_assets_batch_service(
+    *,
+    action: str,
+    reason: str | None,
+    items: Sequence[SkillModerationBatchItem],
+    auth: AuthContext,
+    db: Session,
+    storage: S3StorageClient,
+) -> SkillModerationBatchData:
+    """批量审核（approve/reject）：逐条复用 moderate_skill_asset_service。
+
+    权限与「reject 缺原因」在整批开始前校验（403/422 抛 HTTP 错，不进入逐条
+    执行）；其余逐条独立事务、独立审计、独立通知：单条失败回滚本条并记入
+    results，不影响其余条目。部分失败不报 HTTP 错，由响应逐条自描述
+    （与 admin_batch_delete_assets_service 同口径）。
+    """
+    if not auth.is_market_moderation_admin:
+        logger.warning("Batch moderation forbidden: acting_user_id=%s", auth.acting_user_id)
+        raise _http_exception(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+    act = (action or "").strip().lower()
+    if act not in ("approve", "reject"):
+        raise BusinessError(
+            code=400,
+            error="invalid_action",
+            message="action 必须为 approve 或 reject",
+            error_code="SKILLHUB_REVIEW_ACTION_INVALID",
+            error_class="validation",
+        )
+    if act == "reject" and not (reason or "").strip():
+        raise BusinessError(
+            code=422,
+            error="reason_required",
+            message="审核不通过时必须填写原因",
+            error_code="SKILLHUB_REVIEW_REASON_REQUIRED",
+            error_class="validation",
+        )
+    results: list[SkillModerationBatchItemResult] = []
+    ok_count = 0
+    for item in items:
+        try:
+            result = moderate_skill_asset_service(
+                asset_id=item.asset_id,
+                action=act,
+                reason=reason,
+                version=item.version,
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+        except (PublishError, HTTPException) as exc:
+            # 清掉本条可能残留在会话里的 pending 变更，防止被后续条目的 commit
+            # 一并提交（逐条事务隔离；单条服务抛错前已自回滚，此处为防御性兜底）。
+            db.rollback()
+            error, message, status_code = _batch_item_failure(exc)
+            results.append(
+                SkillModerationBatchItemResult(
+                    asset_id=item.asset_id,
+                    version=item.version,
+                    status="error",
+                    error=error,
+                    message=message,
+                    status_code=status_code,
+                )
+            )
+            logger.warning(
+                "Batch moderation item failed: asset_id=%s version=%s status=%s error=%s",
+                item.asset_id,
+                item.version,
+                status_code,
+                error,
+            )
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            results.append(
+                SkillModerationBatchItemResult(
+                    asset_id=item.asset_id,
+                    version=item.version,
+                    status="error",
+                    error="internal_error",
+                    message="操作失败",
+                    status_code=500,
+                )
+            )
+            logger.exception(
+                "Batch moderation item unexpected error: asset_id=%s version=%s",
+                item.asset_id,
+                item.version,
+            )
+        else:
+            ok_count += 1
+            results.append(
+                SkillModerationBatchItemResult(
+                    asset_id=item.asset_id,
+                    version=(result.version or "").strip() or item.version,
+                    status="moderated",
+                    moderation_status=result.moderation_status,
+                    publish_result=result.publish_result,
+                )
+            )
+    total = len(items)
+    return SkillModerationBatchData(
+        summary=SkillModerationBatchSummary(
+            total=total,
+            ok=ok_count,
+            failed=total - ok_count,
+        ),
+        results=results,
+    )
+
+
+def delete_pending_versions_batch_service(
+    *,
+    items: Sequence[PendingVersionBatchDeleteItem],
+    auth: AuthContext,
+    db: Session,
+    storage: S3StorageClient,
+) -> PendingVersionBatchDeleteData:
+    """审核管理员批量删除待审版本：逐条复用 delete_plugin_version_service。
+
+    单删服务内已校验「审核管理员仅可删待审/审查中版本」，本层不再重复判
+    可删性，只做逐条事务隔离与结果汇总；单条失败不中断、不回滚已删，
+    部分失败由响应逐条自描述，重试幂等（已删的报 not found）。
+    """
+    if not auth.is_market_moderation_admin:
+        logger.warning("Batch delete pending versions forbidden: acting_user_id=%s", auth.acting_user_id)
+        raise _http_exception(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+    # (asset_id, version) 去重保序：同一对重复提交时第二条必然 404（版本已删），
+    # 去重后语义更友好且省一次对象存储往返。
+    ordered_pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for item in items:
+        pair = (item.asset_id, item.version)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            ordered_pairs.append(pair)
+
+    asset_repo = MarketAssetRepository(db)
+    results: list[PendingVersionBatchDeleteItemResult] = []
+    ok_count = 0
+    for asset_id, version in ordered_pairs:
+        try:
+            deleted = delete_plugin_version_service(
+                asset_id=asset_id,
+                version=version,
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+        except (PublishError, HTTPException) as exc:
+            db.rollback()
+            error, message, status_code = _batch_item_failure(exc)
+            results.append(
+                PendingVersionBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    version=version,
+                    status="error",
+                    error=error,
+                    message=message,
+                    status_code=status_code,
+                )
+            )
+            logger.warning(
+                "Batch delete pending version failed: asset_id=%s version=%s status=%s error=%s",
+                asset_id,
+                version,
+                status_code,
+                error,
+            )
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            results.append(
+                PendingVersionBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    version=version,
+                    status="error",
+                    error="internal_error",
+                    message="删除版本失败",
+                    status_code=500,
+                )
+            )
+            logger.exception(
+                "Batch delete pending version unexpected error: asset_id=%s version=%s",
+                asset_id,
+                version,
+            )
+        else:
+            ok_count += 1
+            results.append(
+                PendingVersionBatchDeleteItemResult(
+                    asset_id=asset_id,
+                    version=version,
+                    status="deleted",
+                    name=deleted.skill_display_name or deleted.skill_name,
+                    plugin_type=deleted.plugin_type,
+                    asset_type=deleted.asset_type
+                    if isinstance(deleted, AssetVersionDeleteData)
+                    else None,
+                    # 最后一个版本被删时资产整行删除（单删内部语义），删后回查一次
+                    # 资产行即可判定，不改共享删除返回 schema。
+                    asset_deleted=asset_repo.get_by_asset_id(asset_id) is None,
+                )
+            )
+    total = len(ordered_pairs)
+    return PendingVersionBatchDeleteData(
+        summary=PendingVersionBatchDeleteSummary(
+            total=total,
+            ok=ok_count,
+            failed=total - ok_count,
+        ),
+        results=results,
     )
 
 
