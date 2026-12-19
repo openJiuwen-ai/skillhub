@@ -149,6 +149,9 @@ class TreeBuilder:
         self.executor = None  # Shared executor, set in _build_tree
         self.llm_semaphore = threading.Semaphore(self.max_workers)  # Limit concurrent LLM calls
         self.consecutive_failures = 0
+        # 截断收缩看门值：最近一次截断收缩后的 batch_size_cache 值。
+        # llm_runtime 用它做同轮幂等（同轮并发截断只真正减半一次）。
+        self.truncation_shrunk_batch_size = 0
         self._llm_runtime = ExternalTreeLLMRuntime(self)
         self._preset_writer = ExternalTreePresetWriter(self)
         self._expansion_engine = ExternalTreeExpansionEngine(self)
