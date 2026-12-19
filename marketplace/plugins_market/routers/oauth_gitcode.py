@@ -237,6 +237,9 @@ async def auth_me(authorization: str | None = Header(None)):
             "name": name,
             "login": login,
             "avatar_url": profile.get("avatar_url") or profile.get("avatar"),
-            "is_market_moderation_admin": is_market_moderation_username(login),
+            "is_market_moderation_admin": is_market_moderation_username(
+                login,
+                provider="gitcode",
+            ),
         },
     )
