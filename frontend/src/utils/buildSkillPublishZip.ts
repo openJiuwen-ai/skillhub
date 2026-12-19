@@ -308,6 +308,9 @@ export async function buildSkillPublishZip(input: BuildSkillPublishZipInput): Pr
     lineWidth: 120,
     noRefs: true,
     quotingType: '"',
+    // 后端用 PyYAML（YAML 1.1）解析：未加引号的 `2301_12345678` 会被当成整数，
+    // metadata.author 因此丢失。所有字符串标量统一加引号，避免跨规范歧义。
+    forceQuotes: true,
     sortKeys: false,
   })
 
