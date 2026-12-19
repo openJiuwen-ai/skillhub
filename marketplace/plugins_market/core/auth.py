@@ -69,6 +69,7 @@ class AuthContext:
     is_market_moderation_admin: bool = False
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
+    oauth_provider: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +398,7 @@ async def require_auth(
         ),
         ip_address=client_ip,
         user_agent=ua,
+        oauth_provider=identity.provider or None,
     )
 
 

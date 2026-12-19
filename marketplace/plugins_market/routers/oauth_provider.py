@@ -1282,7 +1282,10 @@ async def auth_me(
                     "login": login,
                     "avatar_url": identity.avatar_url,
                     "provider": prov,
-                    "is_market_moderation_admin": is_market_moderation_username(login),
+                    "is_market_moderation_admin": is_market_moderation_username(
+                        login,
+                        provider=prov,
+                    ),
                     # 前端从 /auth/me 获取 CSRF Cookie 名，不再硬编码（R5）。
                     "csrf_cookie_name": settings.session_csrf_cookie_name,
                 },
