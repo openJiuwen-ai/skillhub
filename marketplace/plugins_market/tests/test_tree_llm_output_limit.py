@@ -62,6 +62,7 @@ def _builder(
         DEFAULT_CONTEXT_WINDOW=128000,
         DEFAULT_MAX_OUTPUT_TOKENS=32768,
         MAX_CONSECUTIVE_FAILURES=5,
+        truncation_shrunk_batch_size=0,
         prompt_fingerprint_version=1,
         client=None,
         llm_seed=None,

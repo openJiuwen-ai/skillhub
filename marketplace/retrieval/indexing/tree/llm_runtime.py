@@ -225,11 +225,11 @@ class TreeLLMRuntime:
                 # 次把下一轮批量打到下限。
                 with builder.counter_lock:
                     cur = int(builder.batch_size_cache or 0)
-                    shrunk = getattr(builder, "_truncation_shrunk_rounds", 0)
-                    already = int(shrunk) >= cur > 0
+                    shrunk = int(builder.truncation_shrunk_batch_size or 0)
+                    already = shrunk >= cur > 0
                     if cur > 50 and not already:
                         builder.batch_size_cache = max(50, cur // 2)
-                        builder._truncation_shrunk_rounds = int(builder.batch_size_cache)
+                        builder.truncation_shrunk_batch_size = int(builder.batch_size_cache)
                         console.print(
                             f"[yellow]Output truncated at {max_tokens} tokens; "
                             f"shrinking batch size to {builder.batch_size_cache} "
