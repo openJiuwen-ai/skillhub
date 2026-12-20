@@ -270,6 +270,47 @@ metadata:
 - 内容扫描只针对 `scripts/` 可执行脚本（单文件读取前 64 KB）；`assets/` 下的前端 bundle 不因 `eval` 等框架写法被硬阻断。
 - 应用不读取 `manifest.json`，也不在 Hub 侧校验运行契约；运行依赖与启停由 JiuwenSwarm 在安装阶段检查。
 
+## 发布前自检：YAML 字段引号、Windows 示例与清单
+
+### YAML 字符串字段加引号
+
+`SKILL.md` frontmatter 与 `plugin.yaml` 均按 YAML 1.1 解析。含中文、冒号、`<` / `>` 等字符，或本身是数字/版本号的字符串字段，建议统一加双引号，避免被解析为非字符串类型：
+
+- `version: "1.0.0"`（`version: 1.0` 非三段式且会被解析为数值）
+- `author: "your-team"`（`author: 12345` 会被解析为整数，`author: 1.0` 为浮点数）
+- `description: "用途说明；含冒号或中文时务必加双引号"`
+- `compatibility: { python: ">=3.9" }`（`>` 在 YAML 中为折叠块标记）
+- `tags: ["tag1", "中文标签"]`
+
+最小可用 frontmatter：
+
+```yaml
+---
+name: my-skill-name
+description: "技能用途与使用时机说明（含中文时务必加引号）"
+version: "1.0.0"
+author: "your-team"
+tags: ["tag1", "中文标签"]
+---
+```
+
+### Windows 环境发布说明
+
+- PowerShell / Git Bash 下路径含中文或空格时请加引号；Git Bash 建议使用正斜杠路径，例如 `agentichub validate "E:/work/my-skill"`。
+- 中文输出乱码时可设置 `PYTHONIOENCODING=utf-8` 或执行 `chcp 65001`。
+- 网页端发布 Skill 时请选择**整个资产文件夹**（包含 `SKILL.md` 的目录），不要只选择单个 `SKILL.md`。
+- 市场包装包请发布外层目录（`plugin.yaml` + 同名内层目录），并确保外层 `plugin.yaml.version` 与内层 `manifest.json.version` 完全一致。
+
+### 发布前自检清单
+
+- [ ] 目录名 / `name` / 内层目录名三方一致（Skill 的 `name` 与目录名一致；包装包内层目录名等于 `plugin.yaml.name`）
+- [ ] `version` 为 `x.y.z` 字符串，且 `SKILL.md` / `plugin.yaml` / `manifest.json` 三处一致
+- [ ] 所有字符串字段已加引号（`version`、`author`、`description`、`compatibility.python` 等）
+- [ ] SwarmSkill：`kind: swarm-skill` 且 `roles` 每项含唯一 `id` 与 `description`
+- [ ] 插件：内层 `manifest.json` 含 `package_type: "plugin"`、`id`，`tools[].file` 等引用文件存在
+- [ ] Connector / Expert / Expert Team：明确使用裸原生包（根级 `manifest.json` 声明 `package_type`）或市场外层（`plugin.yaml` + 同名内层目录），两处版本一致
+- [ ] 本地自测脚本全部通过；示例数据已脱敏；附许可证与免责声明
+
 ## 常见校验问题
 
 | 现象 | 处理 |
@@ -281,6 +322,9 @@ metadata:
 | 版本不一致 | 表单版本与 `manifest.version` 相同 |
 | 连接器缺少 manifest | 不要只传 `mcp.json` |
 | 插件写了 persona / model | 这些字段属于专家，插件根上禁止 |
+| YAML 字符串未加引号导致类型不符 | 给 `version` / `author` / `description` / `compatibility.python` 等加双引号，见“发布前自检” |
+| SwarmSkill `roles` 缺少 `id` | 每个角色对象补充唯一 `id`（如 `id: procedure-reviewer`） |
+| 外层与内层版本不一致 | `plugin.yaml.version` 与内层 `manifest.json.version` 保持一致（否则 `400 invalid_version`） |
 
 ## 常见错误码
 
