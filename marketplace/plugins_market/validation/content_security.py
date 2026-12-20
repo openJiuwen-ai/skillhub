@@ -204,6 +204,20 @@ def _collect_py_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
     return aliases
 
 
+def _named_call_args(
+    expr: ast.AST,
+    func_name: str,
+    min_args: int = 0,
+) -> list[ast.expr] | None:
+    if not isinstance(expr, ast.Call):
+        return None
+    if not isinstance(expr.func, ast.Name):
+        return None
+    if expr.func.id != func_name or len(expr.args) < min_args:
+        return None
+    return expr.args
+
+
 def _resolve_module_kind(expr: ast.AST, aliases: dict[str, set[str]]) -> str | None:
     if isinstance(expr, ast.Name):
         if expr.id in aliases["builtins_mods"]:
@@ -212,10 +226,12 @@ def _resolve_module_kind(expr: ast.AST, aliases: dict[str, set[str]]) -> str | N
             return "os"
         if expr.id in aliases["subprocess_mods"]:
             return "subprocess"
-    elif isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "__import__" and expr.args:
-        imported = _const_str(expr.args[0])
-        if imported in ("builtins", "os", "subprocess"):
-            return imported
+    else:
+        call_args = _named_call_args(expr, "__import__", min_args=1)
+        if call_args is not None:
+            imported = _const_str(call_args[0])
+            if imported in ("builtins", "os", "subprocess"):
+                return imported
     return None
 
 
@@ -257,16 +273,13 @@ def _resolve_py_dangerous_ref(
             key = _const_str(expr.slice)
             if key in ("eval", "exec"):
                 hit = key
-    elif (
-        isinstance(expr, ast.Call)
-        and isinstance(expr.func, ast.Name)
-        and expr.func.id == "getattr"
-        and len(expr.args) >= 2
-    ):
-        hit = _match_module_member(
-            _resolve_module_kind(expr.args[0], aliases),
-            _const_str(expr.args[1]),
-        )
+    else:
+        call_args = _named_call_args(expr, "getattr", min_args=2)
+        if call_args is not None:
+            hit = _match_module_member(
+                _resolve_module_kind(call_args[0], aliases),
+                _const_str(call_args[1]),
+            )
     return hit
 
 
@@ -350,11 +363,12 @@ def _scan_python_script_content(text: str) -> str | None:
 
     aliases = _collect_py_import_aliases(tree)
     truthy_vars = _collect_py_local_bindings(tree, aliases)
-    hits = {
-        hit
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and (hit := _classify_py_call(node, aliases, truthy_vars)) is not None
-    }
+    hits: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            hit = _classify_py_call(node, aliases, truthy_vars)
+            if hit is not None:
+                hits.add(hit)
     return next((reason for key, reason in _PY_HIT_PRIORITY if key in hits), None)
 
 
@@ -427,7 +441,7 @@ def _collect_dangerous_zip_scripts(
         if original.replace("\\", "/").endswith("/"):
             continue
         raw = safe_read_zip_member(zf, original, counter)
-        relative = normalized[len(payload_prefix) :]
+        relative = normalized[len(payload_prefix):]
         reason = find_dangerous_script_content(
             raw.decode("utf-8", errors="replace"),
             filename=relative,
