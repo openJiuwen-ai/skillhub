@@ -272,10 +272,17 @@ def validate_skill_frontmatter(
             raise_invalid_skill_md(
                 f"SKILL.md frontmatter kind 为 {kind_label} 时，roles 至少需要 2 个条目"
             )
+        seen_role_ids: dict[str, int] = {}
         for i, role in enumerate(roles):
             if not isinstance(role, dict) or not isinstance(role.get("id"), str) or not role["id"].strip():
                 raise_invalid_skill_md(
                     f"SKILL.md frontmatter roles[{i}] 缺少有效的 id 字段"
                 )
+            role_id = role["id"].strip()
+            if role_id in seen_role_ids:
+                raise_invalid_skill_md(
+                    f"SKILL.md frontmatter roles[{i}] 的 id {role_id!r} 与 roles[{seen_role_ids[role_id]}] 重复"
+                )
+            seen_role_ids[role_id] = i
 
     return desc_stripped
