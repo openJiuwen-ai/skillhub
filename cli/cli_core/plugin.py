@@ -24,9 +24,12 @@ from cli_core.schemas import (
     PublishRequest,
 )
 from cli_core.schemas.plugin import is_valid_marketplace_version
-from cli_core.utils import sha256_file_hex
+from cli_core.utils import sanitize_terminal_text, sha256_file_hex
 
 logger = get_logger(__name__)
+
+# Matches marketplace/plugins_market/validation/constants.py. The CLI is distributed separately.
+_MARKET_MAX_COMPRESSION_RATIO = 50
 
 PACK_IGNORE_DIR_NAMES = frozenset(
     {
@@ -1044,6 +1047,29 @@ def plugin_validate(plugin_path: Path, *, check_market_layout: bool = True) -> V
 
 def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     """Zip a plugin directory; runs ``validate`` first and raises if validation fails."""
+    packed = _pack_archive(plugin_path, output_dir)
+    _warn_market_compression_ratio(packed)
+    return packed
+
+
+def _warn_market_compression_ratio(path: Path) -> None:
+    """Report the first entry over the market limit without decompressing its contents."""
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            if entry.compress_size and entry.file_size > _MARKET_MAX_COMPRESSION_RATIO * entry.compress_size:
+                logger.warning(
+                    "Marketplace may reject ZIP entry %r: compression ratio %.2f:1 exceeds the %d:1 limit "
+                    "(%d bytes compressed to %d).",
+                    sanitize_terminal_text(entry.filename),
+                    entry.file_size / entry.compress_size,
+                    _MARKET_MAX_COMPRESSION_RATIO,
+                    entry.file_size,
+                    entry.compress_size,
+                )
+                break
+
+
+def _pack_archive(plugin_path: Path, output_dir: Path | None) -> Path:
     root = plugin_path.resolve()
     if not root.exists() or not root.is_dir():
         raise ValueError(f"plugin path not found or not a directory: {root}")
@@ -1608,7 +1634,7 @@ def plugin_publish(
                 skill_like_errors = _diagnose_skill_like_publish_root(root)
                 if skill_like_errors:
                     raise PublishError(400, "plugin validation failed: " + "; ".join(skill_like_errors))
-            z = plugin_pack(root, out_dir)
+            z = _pack_archive(root, out_dir)
 
         z = _prepare_publish_zip_for_upload(
             z,
@@ -1617,6 +1643,8 @@ def plugin_publish(
             expect_skill_like=publish_input.expect_skill_like,
         )
 
+        # Skill normalization can change both the entry names and their compression ratios.
+        _warn_market_compression_ratio(z)
         checksum_sha256 = sha256_file_hex(z)
         req = PublishRequest(
             zip_path=z,

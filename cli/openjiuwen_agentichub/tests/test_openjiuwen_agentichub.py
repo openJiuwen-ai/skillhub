@@ -29,6 +29,7 @@ from cli_core.market import (
     skill_import,
 )
 from cli_core.plugin import (
+    _warn_market_compression_ratio,
     plugin_describe_local,
     plugin_init,
     plugin_install,
@@ -959,6 +960,62 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertTrue(any(n.endswith("wheel-demo/README.md") for n in names))
             self.assertFalse(any(n.endswith("/README.md") and "/wheel-demo/" not in n for n in names))
             self.assertFalse(any(n.endswith(".whl") for n in names))
+
+    def test_ratio_warning_matches_strict_market_boundary(self) -> None:
+        with patch("cli_core.plugin.zipfile.ZipFile") as opened:
+            archive = opened.return_value.__enter__.return_value
+            entries = [
+                SimpleNamespace(filename="empty", file_size=0, compress_size=0),
+                SimpleNamespace(filename="boundary", file_size=5000, compress_size=100),
+            ]
+            archive.infolist.return_value = entries
+            with self.assertNoLogs("cli_core.plugin", level="WARNING"):
+                _warn_market_compression_ratio(Path("sample.zip"))
+            entries.append(SimpleNamespace(filename="over", file_size=5001, compress_size=100))
+            with self.assertLogs("cli_core.plugin", level="WARNING") as logs:
+                _warn_market_compression_ratio(Path("sample.zip"))
+            self.assertIn("over", logs.output[0])
+            self.assertIn("50.01:1", logs.output[0])
+            archive.read.assert_not_called()
+
+    def test_pack_warns_about_a_high_ratio_entry_and_preserves_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("room-demo", Path(tmp), plugin_type="app")
+            with self.assertNoLogs("cli_core.plugin", level="WARNING"):
+                plugin_pack(root)
+            usage = root / "room-demo" / "usage.json"
+            usage.write_text(json.dumps([[0] * 96 for _ in range(31)]), encoding="utf-8")
+            with self.assertLogs("cli_core.plugin", level="WARNING") as logs:
+                packed = plugin_pack(root)
+            with zipfile.ZipFile(packed) as archive:
+                item = next(i for i in archive.infolist() if i.filename.endswith("/usage.json"))
+                self.assertEqual(archive.read(item), usage.read_bytes())
+            self.assertIn(item.filename, logs.output[0])
+            self.assertIn(f"{item.file_size / item.compress_size:.2f}:1", logs.output[0])
+            self.assertIn("50:1", logs.output[0])
+            digest = packed.with_suffix(".zip.sha256").read_text(encoding="utf-8").split()[0]
+            self.assertEqual(digest, hashlib.sha256(packed.read_bytes()).hexdigest())
+
+    def test_publish_checks_the_normalized_skill_once_before_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("room-skill", Path(tmp), plugin_type="skill")
+            (root / "usage.json").write_text(json.dumps([0] * 3000), encoding="utf-8")
+            with self.assertLogs("cli_core.plugin", level="WARNING"):
+                packed = plugin_pack(root)
+            for source in ({"plugin_path": root}, {"zip_path": packed}):
+                with self.subTest(source=source), self.assertLogs("cli_core.plugin", level="WARNING") as logs:
+                    def upload(_url, _user, _system, request):
+                        self.assertEqual(len(logs.output), 1)
+                        with zipfile.ZipFile(request.zip_path) as archive:
+                            entry = next(n for n in archive.namelist() if n.endswith("/usage.json"))
+                            self.assertIn(entry, logs.output[0])
+                        return Mock()
+
+                    with patch("cli_core.plugin.plugin_upload", side_effect=upload):
+                        plugin_publish(
+                            "http://localhost", None, "test",
+                            PublishPluginInput(**source, plugin_version="1.2.3"),
+                        )
 
     def test_pack_fails_when_plugin_yaml_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
