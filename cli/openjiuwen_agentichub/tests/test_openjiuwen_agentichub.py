@@ -1349,6 +1349,75 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertEqual(p1, p2)
             self.assertTrue((p2 / "plugin.yaml").is_file())
 
+    def test_install_restores_previous_directory_when_activation_fails(self) -> None:
+        for kind in ("skill", "swarmskill", "agent-mcp", "app"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                self._check_failed_activation(Path(tmp).resolve(), kind)
+
+    def _check_failed_activation(self, base: Path, kind: str) -> None:
+        root = plugin_init("sample", base / "author", plugin_type=kind)
+        archive = plugin_pack(root, base / "build")
+        catalog = base / "installed"
+        installed = plugin_install(archive, extract_dir=catalog)
+        marker = installed / "local.txt"
+        marker.write_text("previous", encoding="utf-8")
+        original_rename = Path.rename
+        failed = False
+
+        def fail_once(source, target):
+            nonlocal failed
+            if target == installed and not failed:
+                failed = True
+                raise PermissionError("activation failed")
+            return original_rename(source, target)
+
+        with patch.object(Path, "rename", fail_once), self.assertRaisesRegex(PermissionError, "activation failed"):
+            plugin_install(archive, extract_dir=catalog, force=True)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "previous")
+        self.assertEqual(list(catalog.iterdir()), [installed])
+        self.assertEqual(plugin_install(archive, extract_dir=catalog, force=True), installed)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(catalog.iterdir()), [installed])
+
+    def test_install_preserves_recovery_directory_if_rollback_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = plugin_init("recover", base / "author", plugin_type="skill")
+            archive = plugin_pack(root, base / "build")
+            installed = plugin_install(archive, extract_dir=base / "catalog")
+            (installed / "local.txt").write_text("previous", encoding="utf-8")
+            original_rename = Path.rename
+
+            def deny_destination(source, target):
+                if target == installed:
+                    raise PermissionError("destination unavailable")
+                return original_rename(source, target)
+
+            with patch.object(Path, "rename", deny_destination), self.assertRaises(OSError) as error:
+                plugin_install(archive, extract_dir=installed.parent, force=True)
+            backup, = installed.parent.iterdir()
+            self.assertIn(str(backup), str(error.exception))
+            self.assertEqual((backup / "local.txt").read_text(encoding="utf-8"), "previous")
+
+    @unittest.skipUnless(os.name == "nt", "Windows denies removal of an open file")
+    def test_install_busy_skill_does_not_leave_a_partial_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = plugin_init("busy", base / "author", plugin_type="skill")
+            (root / "worker.txt").write_text("busy", encoding="utf-8")
+            target = plugin_install(plugin_pack(root, base / "v1"), extract_dir=base / "installed")
+            (root / "guide.md").write_text("v2", encoding="utf-8")
+            update = plugin_pack(root, base / "v2")
+            with (target / "worker.txt").open("rb"):
+                try:
+                    plugin_install(update, extract_dir=target.parent, force=True)
+                except OSError:
+                    self.assertFalse((target / "guide.md").exists())
+                else:
+                    self.assertTrue((target / "guide.md").is_file())
+                self.assertTrue((target / "SKILL.md").is_file())
+                self.assertTrue((target / "worker.txt").is_file())
+
     def test_cli_init_skill_via_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             code = main(["init", "cli-skill", "--path", tmp, "--type", "skill"])
