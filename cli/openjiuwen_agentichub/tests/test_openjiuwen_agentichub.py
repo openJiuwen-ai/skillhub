@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stdout
 from io import StringIO
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -292,6 +293,64 @@ class PluginCommandsTest(unittest.TestCase):
             packed = plugin_pack(root)
             with zipfile.ZipFile(packed) as archive:
                 self.assertIn("extra-file-0.0.1/extra-file/helpers.py", archive.namelist())
+
+    def test_pack_twice_keeps_the_same_payload(self) -> None:
+        kinds = ("agent-mcp", "agent-plugin", "agent-template", "agent-group", "system-plugin", "skill", "swarmskill")
+        for kind in kinds:
+            for output in ("build-artifacts", ".", "nested/release"):
+                with self.subTest(kind=kind, output=output), tempfile.TemporaryDirectory() as tmp:
+                    root = plugin_init("repeat-demo", Path(tmp), plugin_type=kind)
+                    payload = root if (root / "SKILL.md").exists() else root / root.name
+                    (payload / "sample.zip").write_bytes(b"source material")
+                    reference = plugin_pack(root, root.parent)
+                    with zipfile.ZipFile(reference) as archive:
+                        expected = {name: archive.read(name) for name in archive.namelist()}
+                    self.assertIn(b"source material", expected.values())
+
+                    if output == "nested/release":
+                        (root / "nested").mkdir()
+                    for _ in range(2):
+                        self.assertEqual(main(["pack", str(root), "-o", output]), 0)
+                        packed = root / output / reference.name
+                        with zipfile.ZipFile(packed) as archive:
+                            self.assertEqual({name: archive.read(name) for name in archive.namelist()}, expected)
+                        checksum = packed.with_suffix(".zip.sha256").read_text(encoding="utf-8").split()[0]
+                        self.assertEqual(checksum, hashlib.sha256(packed.read_bytes()).hexdigest())
+
+    def test_pack_destination_inside_payload_preserves_sources(self) -> None:
+        for kind, target in product(("skill", "swarmskill", "agent-plugin", "app"), ("artifacts", ".")):
+            with self.subTest(kind=kind, target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve() / "wrapper"
+                if kind in ("skill", "swarmskill"):
+                    payload = plugin_init("inner", root, plugin_type=kind)
+                else:
+                    root = plugin_init("inner", root, plugin_type=kind)
+                    payload = root / root.name
+                (payload / "sample.zip").write_bytes(b"source material")
+                with zipfile.ZipFile(plugin_pack(root, root.parent)) as archive:
+                    expected = archive.namelist()
+                self.assertTrue(any(name.endswith("/sample.zip") for name in expected))
+                output = payload / target
+                if target == "artifacts":
+                    output.mkdir()
+                    (output / "old.zip").write_bytes(b"old")
+                for _ in range(2):
+                    with zipfile.ZipFile(plugin_pack(root, output)) as archive:
+                        self.assertEqual(archive.namelist(), expected)
+
+    def test_pack_does_not_relax_validation_for_unrelated_outer_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("strict-demo", Path(tmp), plugin_type="agent-mcp")
+            output = root / "build" / "packages"
+            output.mkdir(parents=True)
+            (output / "old.zip").write_bytes(b"old")
+            self.assertFalse(plugin_validate(root).ok)
+            with zipfile.ZipFile(plugin_pack(root, output)) as archive:
+                self.assertFalse(any("/build/" in name for name in archive.namelist()))
+            self.assertFalse(plugin_validate(root).ok)
+            (output.parent / "misplaced.py").write_text("pass", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "build"):
+                plugin_pack(root, output)
 
     def test_install_accepts_legacy_wrapped_outer_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
