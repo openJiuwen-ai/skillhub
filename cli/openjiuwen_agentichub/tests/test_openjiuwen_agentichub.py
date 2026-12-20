@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stdout
+from functools import partial
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -997,25 +998,28 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256(packed.read_bytes()).hexdigest())
 
     def test_publish_checks_the_normalized_skill_once_before_upload(self) -> None:
+        def upload(captured, _url, _user, _system, request):
+            self.assertEqual(len(captured.output), 1)
+            with zipfile.ZipFile(request.zip_path) as archive:
+                entry = next(n for n in archive.namelist() if n.endswith("/usage.json"))
+                self.assertIn(entry, captured.output[0])
+            return Mock()
+
         with tempfile.TemporaryDirectory() as tmp:
             root = plugin_init("room-skill", Path(tmp), plugin_type="skill")
             (root / "usage.json").write_text(json.dumps([0] * 3000), encoding="utf-8")
             with self.assertLogs("cli_core.plugin", level="WARNING"):
                 packed = plugin_pack(root)
             for source in ({"plugin_path": root}, {"zip_path": packed}):
-                with self.subTest(source=source), self.assertLogs("cli_core.plugin", level="WARNING") as logs:
-                    def upload(_url, _user, _system, request):
-                        self.assertEqual(len(logs.output), 1)
-                        with zipfile.ZipFile(request.zip_path) as archive:
-                            entry = next(n for n in archive.namelist() if n.endswith("/usage.json"))
-                            self.assertIn(entry, logs.output[0])
-                        return Mock()
-
-                    with patch("cli_core.plugin.plugin_upload", side_effect=upload):
-                        plugin_publish(
-                            "http://localhost", None, "test",
-                            PublishPluginInput(**source, plugin_version="1.2.3"),
-                        )
+                with (
+                    self.subTest(source=source),
+                    self.assertLogs("cli_core.plugin", level="WARNING") as logs,
+                    patch("cli_core.plugin.plugin_upload", side_effect=partial(upload, logs)),
+                ):
+                    plugin_publish(
+                        "http://localhost", None, "test",
+                        PublishPluginInput(**source, plugin_version="1.2.3"),
+                    )
 
     def test_pack_fails_when_plugin_yaml_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
