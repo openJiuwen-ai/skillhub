@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from types import SimpleNamespace
 
@@ -383,6 +384,151 @@ def test_key_file_unwritable_fails_closed(monkeypatch, tmp_path):
             user_id="u-1", login="alice", name="Alice", provider="agentos",
             provider_token="secret-provider-token",
         )
+
+
+def test_kms_mode_resolves_root_key_via_security_utils(monkeypatch):
+    """KMS 密文形态的主密钥经 SecurityUtils 解出根密钥，登录链路可用。
+
+    回归背景（2026-12-19 现网登录 503）：KMS 部署中 ``SERVER_AES_MASTER_KEY``
+    存 KMS 加密的根密钥密文（Base64 解码后远长于 32 字节），旧实现按裸密钥
+    解析必抛 ``SessionCryptoError``，导致每次登录 503「会话加密不可用」。
+    """
+    root_key = b"k" * 32
+    # hkdf_drive 是静态方法且与 KMS 解耦，直接沿用真实现，fake 只接管根密钥解析。
+    real_hkdf_drive = session_crypto.SecurityUtils.hkdf_drive
+    cleared = {"n": 0}
+
+    class _FakeKMSUtils:
+        hkdf_drive = staticmethod(real_hkdf_drive)
+
+        @staticmethod
+        def get_initialized_master_key():
+            return root_key
+
+        @staticmethod
+        def clear_sensitive_state():
+            cleared["n"] += 1
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _FakeKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    assert session_crypto.ensure_session_master_key() == root_key
+    token, _ = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+        provider_token="secret-provider-token",
+    )
+    assert session_store.get_session(token)["provider_token"] == "secret-provider-token"
+    # 解析成功后 best-effort 清理敏感状态（检视 P3 覆盖）。
+    assert cleared["n"] >= 1
+
+
+def test_kms_mode_security_utils_failure_fails_closed(monkeypatch):
+    """KMS 解密失败（网络/凭据/密文损坏）转 SessionCryptoError，登录 fail-closed。"""
+
+    class _BrokenKMSUtils:
+        def __init__(self):
+            # 模拟 KMS 网络/凭据损坏：SecurityUtils 构造期即失败。
+            self._broken = True
+            raise ValueError("kms unavailable")
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BrokenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    with pytest.raises(SessionCryptoError):
+        session_store.create_session(
+            user_id="u-1", login="alice", name="Alice", provider="agentos",
+            provider_token="secret-provider-token",
+        )
+
+
+def test_kms_failure_negative_cache_skips_repeat_resolution(monkeypatch):
+    """KMS 解析失败后短 TTL 负缓存：窗口内重试快速失败，不再发起 KMS 解析。
+
+    回归背景（检视 P2）：KMS 网络黑洞时单次解析可达数十秒，若每次请求都
+    重新解析（且在进程锁内串行），会把「登录 503」放大为会话层整体不可用。
+    """
+    calls = {"n": 0}
+
+    class _BrokenKMSUtils:
+        def __init__(self):
+            self._broken = True
+            calls["n"] += 1
+            raise ValueError("kms unavailable")
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BrokenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+    # 第二次由负缓存快速失败，未再次实例化 SecurityUtils（未再发起 KMS 远程解析）。
+    assert calls["n"] == 1
+
+
+def test_cached_key_hit_returns_without_re_resolution(monkeypatch):
+    """缓存命中走无锁快路径：重复调用不再次解析（KMS 解析计数恒为 1）。"""
+    calls = {"n": 0}
+
+    class _CountingKMSUtils:
+        @staticmethod
+        def get_initialized_master_key():
+            calls["n"] += 1
+            return b"k" * 32
+
+        @staticmethod
+        def clear_sensitive_state():
+            pass
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _CountingKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    first = session_crypto.ensure_session_master_key()
+    second = session_crypto.ensure_session_master_key()
+    assert first == second == b"k" * 32
+    assert calls["n"] == 1
+
+
+def test_kms_mode_rejects_wrong_length_root_key(monkeypatch):
+    """KMS 解出的根密钥长度不符时 fail-closed（长度校验分支，检视 P3 覆盖）。"""
+
+    class _BadLenKMSUtils:
+        @staticmethod
+        def get_initialized_master_key():
+            return b"short"
+
+        @staticmethod
+        def clear_sensitive_state():
+            pass
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BadLenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+
+
+def test_non_kms_mode_rejects_ciphertext_form_unchanged(monkeypatch):
+    """非 KMS 模式对密文形态的严格校验保持不变（不因 KMS 分支而放宽）。"""
+    monkeypatch.delenv("HUAWEICLOUD_KMS_ENABLED", raising=False)
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
 
 
 def test_create_session_rejects_plaintext_ciphertext(monkeypatch):
