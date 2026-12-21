@@ -70,6 +70,25 @@ def _runner_url(path: str = "", base: str = "") -> str:
     return f"{base}/api/v1/playground/{path.lstrip('/')}"
 
 
+def _invalid_proxy_path() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail={"error": "invalid_proxy_path", "message": "非法的 Playground 请求路径"},
+    )
+
+
+def _validate_proxy_path(path: str) -> None:
+    """Reject path forms that client/proxy URL normalization could reinterpret."""
+    if not path or path.startswith("/"):
+        raise _invalid_proxy_path()
+    if "\\" in path or "//" in path:
+        raise _invalid_proxy_path()
+    if "\x00" in path:
+        raise _invalid_proxy_path()
+    if any(segment in (".", "..") for segment in path.split("/")):
+        raise _invalid_proxy_path()
+
+
 async def _session_runner_base(session_id: str) -> str:
     """会话所在实例基址；无记录返回空串。"""
     rec = await _store().get_session(session_id)
@@ -182,15 +201,22 @@ async def _trusted_session_user_id(session_id: str, fallback: str = "") -> str:
 
 
 async def _session_still_alive(session_id: str) -> bool:
-    """验活：True=仍在用，False=可释放。404/done/error=失活；实例级不可达=实例已死。"""
-    base = await _session_runner_base(session_id)
+    """验活：True=仍在用，False=可释放。记录缺失/无归属/404/done/error=失活；实例级不可达=实例已死。"""
+    record = await _store().get_session(session_id)
+    if record is None:
+        return False
+    user_id = (record.user_id or "").strip()
+    if not user_id:
+        logger.warning("playground proxy: session=%s has no owner; treat session as dead", session_id)
+        return False
+    base = record.runner_addr
     client = _get_probe_client()
     try:
         r = await client.get(
             _runner_url(f"sessions/{session_id}", base=base),
             headers={
                 **_runner_headers(),
-                **_runner_user_headers(await _trusted_session_user_id(session_id)),
+                **_runner_user_headers(user_id),
             },
         )
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
@@ -641,8 +667,17 @@ async def create_session(
         # 并行验活
         check_tasks = [asyncio.create_task(_session_still_alive(sid)) for sid in active_list]
         results = await asyncio.gather(*check_tasks, return_exceptions=True)
+        for alive in results:
+            if isinstance(alive, BaseException):
+                if isinstance(alive, (HTTPException, asyncio.CancelledError)):
+                    raise alive
+                logger.warning(
+                    "playground proxy: session liveness probe failed: %s",
+                    type(alive).__name__,
+                )
+                raise _runner_unavailable() from alive
         for sid, alive in zip(active_list, results):
-            if isinstance(alive, Exception) or not alive:
+            if alive is False:
                 await _release_session(sid)
         active = set(await _store().list_user_sessions(auth.acting_user_id))
         if max_concurrent > 0 and len(active) >= max_concurrent:
@@ -886,6 +921,7 @@ async def session_beacon(session_id: str, request: Request) -> Response:
 
 @router.api_route("/{path:path}", methods=["GET", "POST", "DELETE"])
 async def playground_proxy(path: str, request: Request) -> Response:
+    _validate_proxy_path(path)
     # 会话级路径凭 ?pt= 令牌放行
     parts = path.split("/")
     base = ""
