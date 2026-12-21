@@ -4,7 +4,10 @@
 
 与全局 ``SecurityUtils`` 解耦，避免改变其「未配置密钥则明文透传」的既有行为：
 
-1. 优先使用环境变量 ``SERVER_AES_MASTER_KEY``（Base64 编码的 32 字节密钥）；
+1. 优先使用环境变量 ``SERVER_AES_MASTER_KEY``，按部署形态二选一解析：
+   - KMS 模式（``HUAWEICLOUD_KMS_ENABLED`` 开启）：该变量存 KMS 加密的根密钥密文，
+     委托 ``SecurityUtils`` 解密出 32 字节根密钥（与 Redis/S3 密钥解密同源同形态）；
+   - 本地 AES 模式：该变量为 Base64 编码的 32 字节裸密钥，直接解码校验；
 2. 未配置时，读取/创建会话层专用密钥文件（默认 marketplace 数据目录，0600）；
 3. 密钥文件不可读写时抛 :class:`SessionCryptoError`，调用方 fail-closed（登录失败）。
 
@@ -38,6 +41,10 @@ _KEY_FILE_WAIT_SECONDS = 2.0
 
 _key_lock = threading.Lock()
 _cached_key: Optional[bytes] = None
+# KMS 解析失败负缓存窗口：故障期快速失败，避免逐请求重复发起 IAM/KMS
+# 远程调用（单次超时最长约 40s）造成线程串行排队放大（检视 P2 修复）。
+_KMS_FAILURE_NEGATIVE_TTL_SECONDS = 10.0
+_kms_negative_cache_until = 0.0
 
 
 class SessionCryptoError(RuntimeError):
@@ -52,10 +59,57 @@ def _key_file_path() -> Path:
     return Path(__file__).resolve().parents[2] / "data" / "session_master_key"
 
 
+def _kms_enabled() -> bool:
+    """读取 HUAWEICLOUD_KMS_ENABLED（与 SecurityUtils 环境判定同语义）。"""
+    raw = (os.getenv("HUAWEICLOUD_KMS_ENABLED") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _note_kms_resolution_failure() -> None:
+    """记录 KMS 解析失败时间点（短 TTL 负缓存，故障期快速失败）。"""
+    global _kms_negative_cache_until
+    _kms_negative_cache_until = time.monotonic() + _KMS_FAILURE_NEGATIVE_TTL_SECONDS
+
+
+def _load_kms_root_key() -> bytes:
+    """KMS 模式下经 SecurityUtils 解密根密钥。
+
+    KMS 部署中 ``SERVER_AES_MASTER_KEY`` 存放的是 KMS 加密的根密钥密文（Base64
+    解码后远长于 32 字节），不能按裸密钥解析；``SecurityUtils`` 会经华为云 KMS
+    解出 32 字节根密钥。实例化失败（KMS 网络/凭据/密文损坏）转
+    :class:`SessionCryptoError`，调用方 fail-closed；失败打点进短 TTL 负缓存。
+    """
+    utils: Optional[SecurityUtils] = None
+    try:
+        utils = SecurityUtils()
+        key = utils.get_initialized_master_key()
+    except Exception as exc:
+        _note_kms_resolution_failure()
+        raise SessionCryptoError(
+            f"cannot resolve SERVER_AES_MASTER_KEY via KMS: {exc}"
+        ) from exc
+    finally:
+        if utils is not None:
+            try:
+                utils.clear_sensitive_state()
+            except Exception:
+                # best-effort 清理，不掩盖原始解析异常。
+                pass
+    if key is None or len(key) != SESSION_MASTER_KEY_BYTES:
+        _note_kms_resolution_failure()
+        raise SessionCryptoError(
+            f"SERVER_AES_MASTER_KEY via KMS must resolve to {SESSION_MASTER_KEY_BYTES} bytes"
+        )
+    return key
+
+
 def _load_configured_key() -> Optional[bytes]:
+    """解析 SERVER_AES_MASTER_KEY：KMS 密文形态委托 SecurityUtils，裸形态直接解码。"""
     raw = (os.getenv("SERVER_AES_MASTER_KEY") or "").strip()
     if not raw:
         return None
+    if _kms_enabled():
+        return _load_kms_root_key()
     try:
         key = base64.b64decode(raw, validate=True)
     except Exception as exc:
@@ -134,13 +188,27 @@ def _load_or_create_file_key(path: Path) -> bytes:
 
 
 def ensure_session_master_key() -> bytes:
-    """返回会话层主密钥；首次解析时加载或创建并缓存。"""
+    """返回会话层主密钥；首次解析时加载或创建并缓存。
+
+    缓存命中走无锁快路径（每个请求的加解密都会经过这里）。首次解析在
+    ``_key_lock`` 外执行（双重检查锁定）：KMS 路径含 IAM/KMS 远程调用，单次
+    故障可达数十秒，锁内执行会让故障期所有请求串行排队，把「登录 503」
+    放大为会话层整体不可用；KMS 解析失败另以短 TTL 负缓存快速失败。
+    """
     global _cached_key
+    key = _cached_key
+    if key is not None:
+        return key
+    if time.monotonic() < _kms_negative_cache_until:
+        raise SessionCryptoError(
+            f"session master key KMS resolution failed within "
+            f"{_KMS_FAILURE_NEGATIVE_TTL_SECONDS:.0f}s (negative cache)"
+        )
+    # 锁外解析：KMS 网络故障期间不占用进程级 _key_lock。
+    configured = _load_configured_key()
     with _key_lock:
         if _cached_key is not None:
             return _cached_key
-
-        configured = _load_configured_key()
         if configured is not None:
             _cached_key = configured
             return configured
@@ -158,10 +226,11 @@ def ensure_session_master_key() -> bytes:
 
 
 def reset_session_crypto_cache() -> None:
-    """清空进程内密钥缓存（测试或密钥轮换时使用）。"""
-    global _cached_key
+    """清空进程内密钥缓存与负缓存（测试或密钥轮换时使用）。"""
+    global _cached_key, _kms_negative_cache_until
     with _key_lock:
         _cached_key = None
+        _kms_negative_cache_until = 0.0
 
 
 def encrypt_session_value(plaintext: Optional[str]) -> Optional[str]:

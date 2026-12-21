@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from types import SimpleNamespace
 
@@ -385,6 +386,155 @@ def test_key_file_unwritable_fails_closed(monkeypatch, tmp_path):
         )
 
 
+def test_kms_mode_resolves_root_key_via_security_utils(monkeypatch):
+    """KMS 密文形态的主密钥经 SecurityUtils 解出根密钥，登录链路可用。
+
+    回归背景（2026-12-19 现网登录 503）：KMS 部署中 ``SERVER_AES_MASTER_KEY``
+    存 KMS 加密的根密钥密文（Base64 解码后远长于 32 字节），旧实现按裸密钥
+    解析必抛 ``SessionCryptoError``，导致每次登录 503「会话加密不可用」。
+    """
+    root_key = b"k" * 32
+    # hkdf_drive 是静态方法且与 KMS 解耦，直接沿用真实现，fake 只接管根密钥解析。
+    real_hkdf_drive = session_crypto.SecurityUtils.hkdf_drive
+    cleared = {"n": 0}
+
+    class _FakeKMSUtils:
+        hkdf_drive = staticmethod(real_hkdf_drive)
+
+        @staticmethod
+        def get_initialized_master_key():
+            return root_key
+
+        @staticmethod
+        def clear_sensitive_state():
+            cleared["n"] += 1
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _FakeKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    assert session_crypto.ensure_session_master_key() == root_key
+    token, _ = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos",
+        provider_token="secret-provider-token",
+    )
+    assert session_store.get_session(token)["provider_token"] == "secret-provider-token"
+    # 解析成功后 best-effort 清理敏感状态（检视 P3 覆盖）。
+    assert cleared["n"] >= 1
+
+
+def test_kms_mode_security_utils_failure_fails_closed(monkeypatch):
+    """KMS 解密失败（网络/凭据/密文损坏）转 SessionCryptoError，登录 fail-closed。"""
+
+    class _BrokenKMSUtils:
+        def __init__(self):
+            # 模拟 KMS 网络/凭据损坏：SecurityUtils 构造期即失败。
+            self._broken = True
+            raise ValueError("kms unavailable")
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BrokenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    with pytest.raises(SessionCryptoError):
+        session_store.create_session(
+            user_id="u-1", login="alice", name="Alice", provider="agentos",
+            provider_token="secret-provider-token",
+        )
+
+
+def test_kms_failure_negative_cache_skips_repeat_resolution(monkeypatch):
+    """KMS 解析失败后短 TTL 负缓存：窗口内重试快速失败，不再发起 KMS 解析。
+
+    回归背景（检视 P2）：KMS 网络黑洞时单次解析可达数十秒，若每次请求都
+    重新解析（且在进程锁内串行），会把「登录 503」放大为会话层整体不可用。
+    """
+    calls = {"n": 0}
+
+    class _BrokenKMSUtils:
+        def __init__(self):
+            self._broken = True
+            calls["n"] += 1
+            raise ValueError("kms unavailable")
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BrokenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+    _memory_store(monkeypatch)
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+    # 第二次由负缓存快速失败，未再次实例化 SecurityUtils（未再发起 KMS 远程解析）。
+    assert calls["n"] == 1
+
+
+def test_cached_key_hit_returns_without_re_resolution(monkeypatch):
+    """缓存命中走无锁快路径：重复调用不再次解析（KMS 解析计数恒为 1）。"""
+    calls = {"n": 0}
+
+    class _CountingKMSUtils:
+        """按解析次数计数的桩：断言重复调用不再触发 KMS 远程解析。"""
+
+        @staticmethod
+        def get_initialized_master_key():
+            calls["n"] += 1
+            return b"k" * 32
+
+        @staticmethod
+        def clear_sensitive_state():
+            pass
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _CountingKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    first = session_crypto.ensure_session_master_key()
+    second = session_crypto.ensure_session_master_key()
+    assert first == second == b"k" * 32
+    assert calls["n"] == 1
+
+
+def test_kms_mode_rejects_wrong_length_root_key(monkeypatch):
+    """KMS 解出的根密钥长度不符时 fail-closed（长度校验分支，检视 P3 覆盖）。"""
+
+    class _BadLenKMSUtils:
+        """返回长度不符根密钥的桩：覆盖 KMS 解析的长度校验分支。"""
+
+        @staticmethod
+        def get_initialized_master_key():
+            return b"short"
+
+        @staticmethod
+        def clear_sensitive_state():
+            pass
+
+    monkeypatch.setattr(session_crypto, "SecurityUtils", _BadLenKMSUtils)
+    monkeypatch.setenv("HUAWEICLOUD_KMS_ENABLED", "true")
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+
+
+def test_non_kms_mode_rejects_ciphertext_form_unchanged(monkeypatch):
+    """非 KMS 模式对密文形态的严格校验保持不变（不因 KMS 分支而放宽）。"""
+    monkeypatch.delenv("HUAWEICLOUD_KMS_ENABLED", raising=False)
+    monkeypatch.setenv("SERVER_AES_MASTER_KEY", base64.b64encode(b"c" * 64).decode())
+    session_crypto.reset_session_crypto_cache()
+
+    with pytest.raises(SessionCryptoError):
+        session_crypto.ensure_session_master_key()
+
+
 def test_create_session_rejects_plaintext_ciphertext(monkeypatch):
     _memory_store(monkeypatch)
     monkeypatch.setattr(session_store, "encrypt_session_value", lambda value: value)
@@ -715,3 +865,92 @@ def test_logout_fails_loudly_on_store_outage(monkeypatch):
     res2 = client.post("/api/v1/auth/logout")
     assert res2.status_code == 200
     assert session_store.get_session(token) is None
+
+
+def test_session_exchange_returns_503_on_store_outage(monkeypatch):
+    """pending 兑换期 store 故障返回带错误码的 503，而不是未处理异常 500。
+
+    回归背景（12-21 全仓检视 P2-A）：/oauth/{provider}/session 的 get_del
+    与 create_session 内 KV 写入未捕获 Redis 断连异常，登录链路裸 500。
+    """
+    _inject_outage(monkeypatch)
+    monkeypatch.setattr(
+        "plugins_market.routers.oauth_provider._assert_oauth_ready",
+        lambda provider: None,
+    )
+    app = _auth_router_app()
+    client = TestClient(app)
+    res = client.post("/api/v1/auth/oauth/agentos/session", json={"session": "pending-x"})
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_token_exchange_revocation_check_fails_closed_503_on_outage(monkeypatch):
+    """/auth/token 吊销检查期 store 故障 fail-closed 503，不降级为「未吊销」。"""
+    _inject_outage(monkeypatch)
+    app = _auth_router_app()
+    client = TestClient(app)
+    res = client.post(
+        "/api/v1/auth/token",
+        headers={"Authorization": "Bearer third-party-token"},
+    )
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_oauth_start_state_write_failure_returns_503(monkeypatch):
+    """start 阶段 state 写失败在站内报 503，不发起跳转。
+
+    写不进 state 的跳转回来必是「状态无效」，不如直接让用户重试。
+    """
+    _inject_outage(monkeypatch)
+    monkeypatch.setattr(
+        "plugins_market.routers.oauth_provider._assert_oauth_ready",
+        lambda provider: None,
+    )
+    app = _auth_router_app()
+    client = TestClient(app)
+    # agentos 是内置 provider：_provider_authorization 直接构造授权 URL，无网络。
+    res = client.get("/api/v1/auth/oauth/agentos/start")
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_oauth_store_init_retries_after_backoff(monkeypatch):
+    """Redis 初始化失败后不再终 Pod 生命周期钉死内存 store：退避窗口过后重试。
+
+    回归背景（12-21 全仓检视 P2-B）：启动窗口 Redis 抖动（重启/瞬断）曾让
+    store 一次性失败后静默用进程内存，多副本下 state/pending 跨 Pod 丢失
+    且不自愈。
+    """
+    import plugins_market.core.oauth_session_store as store_mod
+
+    attempts = {"n": 0}
+
+    class _Boom:
+        def __init__(self, **kwargs):
+            attempts["n"] += 1
+            self._fired = True
+            raise ConnectionError("redis down at boot")
+
+    store_mod.reset_oauth_store_state()
+    monkeypatch.setattr(store_mod.settings, "redis_host", "127.0.0.1")
+    monkeypatch.setattr(store_mod, "_RedisOAuthStore", _Boom)
+    monkeypatch.setattr(
+        "plugins_market.core.redis_client.resolve_redis_ssl", lambda: False
+    )
+
+    first = store_mod.get_oauth_str_store()
+    assert attempts["n"] == 1
+    # 退化为内存兜底：往返读写走进程内（Redis 桩未被建连成功过）。
+    first.set_ex("boot-outage", "v", 60)
+    assert first.get("boot-outage") == "v"
+
+    # 退避窗口内：不再重试（避免每请求打 Redis 建连风暴）。
+    second = store_mod.get_oauth_str_store()
+    assert attempts["n"] == 1
+
+    # 窗口过后：重试建连（本测试中仍失败，但已证明会再次尝试）。
+    store_mod.reset_oauth_store_state()
+    store_mod.get_oauth_str_store()
+    assert attempts["n"] == 2
