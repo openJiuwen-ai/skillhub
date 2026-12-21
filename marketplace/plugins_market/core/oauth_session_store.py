@@ -161,16 +161,30 @@ class _RedisOAuthStore:
 
 _memory = _MemoryOAuthStore()
 _redis_store: _RedisOAuthStore | None = None
-_redis_init_attempted = False
 _warned_memory_no_redis_host = False
+# Redis 初始化退避重试：启动窗口的 Redis 抖动（重启/网络瞬断）不再让 Pod
+# 终其生命周期静默用进程内存 store——多副本下 state/pending 跨 Pod 丢失且
+# 不自愈（须 Pod 重建）。失败后按该间隔重试建连，成功即切回 Redis。
+_REDIS_INIT_RETRY_SECONDS = 30.0
+_redis_next_retry_at = 0.0
 
 
 def _resolve_redis_password() -> str:
     return (SecurityUtils.get_decrypt_secret("MARKET_REDIS_PASSWORD", default="") or "").strip()
 
 
+def reset_oauth_store_state() -> None:
+    """清空 Redis 实例与退避重试打点（测试或运维重置用）。
+
+    与 ``session_crypto.reset_session_crypto_cache`` 同款先例。
+    """
+    global _redis_store, _redis_next_retry_at
+    _redis_store = None
+    _redis_next_retry_at = 0.0
+
+
 def get_oauth_str_store() -> OAuthStrStore:
-    global _redis_store, _redis_init_attempted, _warned_memory_no_redis_host
+    global _redis_store, _warned_memory_no_redis_host, _redis_next_retry_at
     host = (settings.redis_host or "").strip()
     if not host and not _warned_memory_no_redis_host:
         _warned_memory_no_redis_host = True
@@ -178,8 +192,11 @@ def get_oauth_str_store() -> OAuthStrStore:
             "OAuth session store: no REDIS_HOST/MARKET_REDIS_HOST; using in-process memory only. "
             "GitCode OAuth breaks when /start and /callback hit different workers or pods — configure shared Redis."
         )
-    if host and not _redis_init_attempted:
-        _redis_init_attempted = True
+    if (
+        host
+        and _redis_store is None
+        and time.monotonic() >= _redis_next_retry_at
+    ):
         try:
             from plugins_market.core.redis_client import resolve_redis_ssl
 
@@ -202,7 +219,13 @@ def get_oauth_str_store() -> OAuthStrStore:
             )
             return _redis_store
         except Exception as e:
-            logger.warning("OAuth session store: Redis init failed (%s), using memory", e)
+            _redis_next_retry_at = time.monotonic() + _REDIS_INIT_RETRY_SECONDS
+            logger.warning(
+                "OAuth session store: Redis init failed (%s), using memory; "
+                "will retry in %.0fs",
+                e,
+                _REDIS_INIT_RETRY_SECONDS,
+            )
     if _redis_store is not None:
         return _redis_store
     return _memory

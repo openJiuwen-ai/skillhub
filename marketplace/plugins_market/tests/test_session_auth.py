@@ -480,6 +480,8 @@ def test_cached_key_hit_returns_without_re_resolution(monkeypatch):
     calls = {"n": 0}
 
     class _CountingKMSUtils:
+        """按解析次数计数的桩：断言重复调用不再触发 KMS 远程解析。"""
+
         @staticmethod
         def get_initialized_master_key():
             calls["n"] += 1
@@ -504,6 +506,8 @@ def test_kms_mode_rejects_wrong_length_root_key(monkeypatch):
     """KMS 解出的根密钥长度不符时 fail-closed（长度校验分支，检视 P3 覆盖）。"""
 
     class _BadLenKMSUtils:
+        """返回长度不符根密钥的桩：覆盖 KMS 解析的长度校验分支。"""
+
         @staticmethod
         def get_initialized_master_key():
             return b"short"
@@ -861,3 +865,92 @@ def test_logout_fails_loudly_on_store_outage(monkeypatch):
     res2 = client.post("/api/v1/auth/logout")
     assert res2.status_code == 200
     assert session_store.get_session(token) is None
+
+
+def test_session_exchange_returns_503_on_store_outage(monkeypatch):
+    """pending 兑换期 store 故障返回带错误码的 503，而不是未处理异常 500。
+
+    回归背景（12-21 全仓检视 P2-A）：/oauth/{provider}/session 的 get_del
+    与 create_session 内 KV 写入未捕获 Redis 断连异常，登录链路裸 500。
+    """
+    _inject_outage(monkeypatch)
+    monkeypatch.setattr(
+        "plugins_market.routers.oauth_provider._assert_oauth_ready",
+        lambda provider: None,
+    )
+    app = _auth_router_app()
+    client = TestClient(app)
+    res = client.post("/api/v1/auth/oauth/agentos/session", json={"session": "pending-x"})
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_token_exchange_revocation_check_fails_closed_503_on_outage(monkeypatch):
+    """/auth/token 吊销检查期 store 故障 fail-closed 503，不降级为「未吊销」。"""
+    _inject_outage(monkeypatch)
+    app = _auth_router_app()
+    client = TestClient(app)
+    res = client.post(
+        "/api/v1/auth/token",
+        headers={"Authorization": "Bearer third-party-token"},
+    )
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_oauth_start_state_write_failure_returns_503(monkeypatch):
+    """start 阶段 state 写失败在站内报 503，不发起跳转。
+
+    写不进 state 的跳转回来必是「状态无效」，不如直接让用户重试。
+    """
+    _inject_outage(monkeypatch)
+    monkeypatch.setattr(
+        "plugins_market.routers.oauth_provider._assert_oauth_ready",
+        lambda provider: None,
+    )
+    app = _auth_router_app()
+    client = TestClient(app)
+    # agentos 是内置 provider：_provider_authorization 直接构造授权 URL，无网络。
+    res = client.get("/api/v1/auth/oauth/agentos/start")
+    assert res.status_code == 503
+    assert res.json()["detail"]["error_code"] == "SKILLHUB_SESSION_STORE_UNAVAILABLE"
+
+
+def test_oauth_store_init_retries_after_backoff(monkeypatch):
+    """Redis 初始化失败后不再终 Pod 生命周期钉死内存 store：退避窗口过后重试。
+
+    回归背景（12-21 全仓检视 P2-B）：启动窗口 Redis 抖动（重启/瞬断）曾让
+    store 一次性失败后静默用进程内存，多副本下 state/pending 跨 Pod 丢失
+    且不自愈。
+    """
+    import plugins_market.core.oauth_session_store as store_mod
+
+    attempts = {"n": 0}
+
+    class _Boom:
+        def __init__(self, **kwargs):
+            attempts["n"] += 1
+            self._fired = True
+            raise ConnectionError("redis down at boot")
+
+    store_mod.reset_oauth_store_state()
+    monkeypatch.setattr(store_mod.settings, "redis_host", "127.0.0.1")
+    monkeypatch.setattr(store_mod, "_RedisOAuthStore", _Boom)
+    monkeypatch.setattr(
+        "plugins_market.core.redis_client.resolve_redis_ssl", lambda: False
+    )
+
+    first = store_mod.get_oauth_str_store()
+    assert attempts["n"] == 1
+    # 退化为内存兜底：往返读写走进程内（Redis 桩未被建连成功过）。
+    first.set_ex("boot-outage", "v", 60)
+    assert first.get("boot-outage") == "v"
+
+    # 退避窗口内：不再重试（避免每请求打 Redis 建连风暴）。
+    second = store_mod.get_oauth_str_store()
+    assert attempts["n"] == 1
+
+    # 窗口过后：重试建连（本测试中仍失败，但已证明会再次尝试）。
+    store_mod.reset_oauth_store_state()
+    store_mod.get_oauth_str_store()
+    assert attempts["n"] == 2

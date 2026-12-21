@@ -154,8 +154,7 @@ def test_oauth_getdel_fallback_lua_uses_same_namespace(monkeypatch, prefix):
 
     monkeypatch.setattr(settings, "redis_key_prefix", prefix)
     monkeypatch.setattr(settings, "redis_host", "redis.test")
-    monkeypatch.setattr(oauth_session_store, "_redis_store", None)
-    monkeypatch.setattr(oauth_session_store, "_redis_init_attempted", False)
+    oauth_session_store.reset_oauth_store_state()
     client = MagicMock()
     monkeypatch.setattr("redis.Redis", MagicMock(return_value=client))
     from redis.exceptions import ResponseError
