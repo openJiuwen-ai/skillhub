@@ -32,10 +32,15 @@ class ViewerContext:
     """GitCode login（与发布者展示名一致）；系统管理员 token 时为 system_admin_user。"""
     is_system_admin: bool
     """X-System-Token 校验通过。"""
+    oauth_provider: Optional[str] = None
+    """OAuth 登录渠道标识（如 gitcode / github / agentos）。"""
 
     @property
     def is_market_moderation_admin(self) -> bool:
-        return self.is_system_admin or is_market_moderation_username(self.user_login)
+        return self.is_system_admin or is_market_moderation_username(
+            self.user_login,
+            provider=self.oauth_provider,
+        )
 
     @property
     def can_see_all_skill_moderation_states(self) -> bool:

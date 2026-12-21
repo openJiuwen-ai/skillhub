@@ -50,10 +50,15 @@ def _http_exception(
     return HTTPException(status_code=status_code, detail=payload)
 
 
-def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: Optional[str]) -> bool:
+def _is_market_moderation_admin(
+    *,
+    is_system_admin: bool,
+    acting_user_name: Optional[str],
+    oauth_provider: Optional[str] = None,
+) -> bool:
     if is_system_admin:
         return True
-    return is_market_moderation_username(acting_user_name)
+    return is_market_moderation_username(acting_user_name, provider=oauth_provider)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +69,7 @@ class AuthContext:
     is_market_moderation_admin: bool = False
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
+    oauth_provider: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,12 +253,40 @@ def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return authorization[7:].strip()
 
 
+def _is_oauth_provider_enabled(provider: str) -> bool:
+    """检查内置 OAuth 渠道是否在配置中启用。
+
+    当部署至少启用了一个内置 OAuth 渠道时，拒绝所有未启用的内置渠道以防止跨渠道抢注；
+    若全部内置开关均保持默认 False（例如本地/单测环境），保留兼容行为。
+    """
+    flag_map = {
+        "gitcode": "gitcode_oauth_enabled",
+        "github": "github_oauth_enabled",
+        "agentos": "agentos_oauth_enabled",
+    }
+    attr = flag_map.get(provider)
+    if attr is None:
+        return True
+    any_enabled = any(bool(getattr(settings, name, False)) for name in flag_map.values())
+    if not any_enabled:
+        return True
+    return bool(getattr(settings, attr, False))
+
+
 def normalize_oauth_provider_header(raw: Optional[str]) -> str:
-    """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400。"""
+    """请求头 X-OAuth-Provider：缺省 gitcode；非法值抛 400，未启用渠道抛 403。"""
     if raw is None or not str(raw).strip():
-        return "gitcode"
-    p = str(raw).strip().lower()
+        p = "gitcode"
+    else:
+        p = str(raw).strip().lower()
     if p in ("gitcode", "github", "agentos"):
+        if not _is_oauth_provider_enabled(p):
+            raise _http_exception(
+                status.HTTP_403_FORBIDDEN,
+                f"OAuth provider '{p}' is disabled",
+                error="oauth_provider_disabled",
+                auth_error_code="SKILLHUB_OAUTH_PROVIDER_DISABLED",
+            )
         return p
     from plugins_market.identity_extensions.registry import get_runtime_registry
     if get_runtime_registry().get(p) is not None:
@@ -360,9 +394,11 @@ async def require_auth(
         is_market_moderation_admin=_is_market_moderation_admin(
             is_system_admin=False,
             acting_user_name=identity.login,
+            oauth_provider=identity.provider,
         ),
         ip_address=client_ip,
         user_agent=ua,
+        oauth_provider=identity.provider or None,
     )
 
 
@@ -398,9 +434,15 @@ async def resolve_viewer_context(
             uid = str(record.get("user_id") or "").strip()
             if uid:
                 login = str(record.get("login") or "").strip() or uid
+                rec_prov = str(record.get("provider") or "").strip() or None
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=rec_prov,
+                )
             return anonymous
         if settings.legacy_oauth_bearer_enabled:
             try:
@@ -408,7 +450,12 @@ async def resolve_viewer_context(
                 uid, login = await get_oauth_user_id_and_login(token, prov)
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=prov,
+                )
             except HTTPException:
                 # legacy Bearer 被拒（开关关闭/无效）：回退 Cookie 分支（R4）。
                 pass
@@ -421,9 +468,15 @@ async def resolve_viewer_context(
             uid = str(record.get("user_id") or "").strip()
             if uid:
                 login = str(record.get("login") or "").strip() or uid
+                rec_prov = str(record.get("provider") or "").strip() or None
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return ViewerContext(
+                    user_id=uid,
+                    user_login=login,
+                    is_system_admin=False,
+                    oauth_provider=rec_prov,
+                )
     return anonymous
 
 

@@ -67,10 +67,32 @@ def get_review_admin_usernames() -> FrozenSet[str]:
         return _cache_names
 
 
-def is_market_moderation_username(login: str | None) -> bool:
+def is_market_moderation_username(
+    login: str | None,
+    provider: str | None = None,
+) -> bool:
+    """检查用户是否为市场审核管理员。
+
+    支持 ``provider:username`` 渠道前缀（如 ``gitcode:zhangsan,github:lisi``），
+    带前缀的条目仅在 ``provider`` 匹配时生效；无前缀条目（如 ``wangwu``）作为
+    过渡兼容方案，对所有渠道均生效。
+    """
     if not login or not str(login).strip():
         return False
-    return str(login).strip() in get_review_admin_usernames()
+    clean_login = str(login).strip()
+    clean_provider = (provider or "").strip().lower()
+    for entry in get_review_admin_usernames():
+        if ":" in entry:
+            entry_provider, entry_login = entry.split(":", 1)
+            entry_provider = entry_provider.strip().lower()
+            entry_login = entry_login.strip()
+            if not entry_provider or not entry_login:
+                continue
+            if clean_provider == entry_provider and clean_login == entry_login:
+                return True
+        elif clean_login == entry:
+            return True
+    return False
 
 
 def bump_review_admin_cache_for_tests() -> None:
