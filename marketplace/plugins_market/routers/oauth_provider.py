@@ -42,6 +42,7 @@ from plugins_market.core.oauth_session_store import get_oauth_str_store
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
+    SessionStoreUnavailableError,
     create_session,
     delete_provider_token_index,
     delete_session,
@@ -409,6 +410,28 @@ def _oauth_api_error(
     )
 
 
+def _oauth_store_unavailable_error(*, message: str = "会话存储暂不可用，请稍后重试") -> BusinessError:
+    """登录链路 KV store 运行时故障的统一出口（fail-closed，不降级）。
+
+    Redis 断连等存储故障期间：吊销检查不能降级为「未吊销」，state/pending
+    兑换不能降级为「无效」，会话写入不能假成功——语义上必须 fail-closed；
+    但应返回带错误码的 503，而不是未处理异常裸 500（对齐 !366 对已登录
+    读路径降级 401 的处理口径：这里写路径显式失败）。
+    """
+    return _oauth_api_error(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        message=message,
+        error="session_store_unavailable",
+        error_code="SKILLHUB_SESSION_STORE_UNAVAILABLE",
+        error_class="upstream",
+    )
+
+
+def _oauth_store_outage_message(exc: Exception) -> str:
+    """store 故障日志消息（含异常摘要，供排查 Redis 窗口）。"""
+    return f"oauth session store outage: {type(exc).__name__}: {exc}"
+
+
 def _oauth_redirect_error(
     message: str,
     error_code: str,
@@ -716,11 +739,17 @@ async def oauth_start(provider: str, request: Request, redirect_to: str | None =
                 error_code="SKILLHUB_OAUTH_REQUEST_FAILED",
                 error_class="upstream",
             ) from None
-        get_oauth_str_store().set_ex(
-            _state_key(provider, state),
-            json.dumps(record, ensure_ascii=False),
-            STATE_TTL_SECONDS,
-        )
+        try:
+            get_oauth_str_store().set_ex(
+                _state_key(provider, state),
+                json.dumps(record, ensure_ascii=False),
+                STATE_TTL_SECONDS,
+            )
+        except Exception as exc:
+            # state 写失败则不发起跳转：带病跳到厂商再回来只会得到
+            # 「状态无效」，不如在站内直接报存储不可用。
+            logger.warning(_oauth_store_outage_message(exc))
+            raise _oauth_store_unavailable_error() from exc
         response = None
         if binding is not None:
             response = RedirectResponse(url=authorization.url, status_code=302)
@@ -781,7 +810,21 @@ async def _oauth_callback_response(
             "SKILLHUB_OAUTH_STATE_INVALID",
             provider=provider,
         )
-    raw_state = store.get_del(_state_key(provider, state))
+    try:
+        raw_state = store.get_del(_state_key(provider, state))
+    except Exception as exc:
+        # 回读 state 失败（Redis 运行中断连）：code 是一次性的且已被消费，
+        # 无法安全重放，引导用户重新登录；fail-closed 不降级为「state 无效」
+        # 以免误导排查方向。
+        logger.warning(_oauth_store_outage_message(exc))
+        return _oauth_redirect_error(
+            "登录状态存储暂不可用，请稍后重试",
+            "SKILLHUB_SESSION_STORE_UNAVAILABLE",
+            "upstream",
+            provider=provider,
+            status_code=503,
+            redirect_to=redirect_to,
+        )
     if not raw_state:
         return _oauth_redirect_error(
             "状态无效或已过期，请重新登录",
@@ -985,7 +1028,14 @@ async def oauth_session_exchange(
         key = pending_key(provider, body.session)
         # 原子取出并删除：pending 是一次性令牌，并发兑换时只有一个请求能拿到值，
         # 其余拿到 None 视为已过期/无效，消除 get-then-delete 的 TOCTOU 竞态（F-57）。
-        raw = store.get_del(key)
+        try:
+            raw = store.get_del(key)
+        except Exception as exc:
+            # pending 一次性令牌兑换期 store 故障：fail-closed 503。
+            # 值已在原子取出时删除的场景属极小概率双输（token 已消费但会话
+            # 未建立），用户走完整重登即可，无安全残留。
+            logger.warning(_oauth_store_outage_message(exc))
+            raise _oauth_store_unavailable_error() from exc
         if not raw:
             raise _oauth_api_error(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1060,6 +1110,11 @@ async def oauth_session_exchange(
                 error_code="SKILLHUB_SESSION_CRYPTO_UNAVAILABLE",
                 error_class="internal",
             ) from exc
+        except Exception as exc:
+            # create_session 内 KV 写入故障（Redis 断连）：fail-closed 503，
+            # 不发会话 Cookie、不报成功——避免「登录成功但会话即刻失效」。
+            logger.warning(_oauth_store_outage_message(exc))
+            raise _oauth_store_unavailable_error() from exc
         _set_session_cookies(response, request, session_token, csrf_token)
         bind_operation_actor(actor_id=user_id, actor_name=name, actor_type="oauth_user")
         logger.info(
@@ -1172,14 +1227,26 @@ async def exchange_session_token(
             error_code="SKILLHUB_SESSION_TOKEN_ALREADY",
             error_class="validation",
         )
-    if is_provider_token_revoked(raw_token):
+    try:
+        revoked_hit = is_provider_token_revoked(raw_token)
+    except Exception as exc:
+        # 吊销检查是安全边界：store 故障时绝不能降级为「未吊销」，fail-closed 503。
+        logger.warning(_oauth_store_outage_message(exc))
+        raise _oauth_store_unavailable_error() from exc
+    if revoked_hit:
         raise _oauth_api_error(
             status_code=status.HTTP_401_UNAUTHORIZED,
             message="Token has been revoked; sign in again to get a new token",
             error="provider_token_revoked",
             error_code="SKILLHUB_PROVIDER_TOKEN_REVOKED",
         )
-    existing = find_session_by_provider_token(raw_token)
+    try:
+        existing = find_session_by_provider_token(raw_token)
+    except Exception as exc:
+        # 幂等索引查找走 strict 读（区分故障与不存在）：故障同样 fail-closed 503，
+        # 不能当「无既有会话」走新交换（那会在故障窗口绕过会话复用约束）。
+        logger.warning(_oauth_store_outage_message(exc))
+        raise _oauth_store_unavailable_error() from exc
     if existing:
         record = get_session(existing, touch=True)
         if record:
@@ -1249,6 +1316,10 @@ async def exchange_session_token(
             error_code="SKILLHUB_SESSION_CRYPTO_UNAVAILABLE",
             error_class="internal",
         ) from exc
+    except Exception as exc:
+        # create_session 内 KV 写入故障（Redis 断连）：fail-closed 503（同 /session 口径）。
+        logger.warning(_oauth_store_outage_message(exc))
+        raise _oauth_store_unavailable_error() from exc
     logger.info(
         "oauthtoken exchange",
         **complete_operation_result(result="success", provider=prov, user_id=gid),
