@@ -166,6 +166,58 @@ def _display_title(kebab: str) -> str:
     return " ".join(part.capitalize() for part in kebab.split("-") if part)
 
 
+def _yaml_double_quote(value: str) -> str:
+    """Serialize a scalar string with double quotes for YAML templates."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+class _QuotedYamlStr(str):
+    """Sentinel str subclass rendered as double-quoted YAML scalar."""
+
+
+class _QuotedValueSafeDumper(yaml.SafeDumper):
+    """YAML SafeDumper that double-quotes ``_QuotedYamlStr`` values only."""
+
+
+def _represent_quoted_str(dumper: yaml.SafeDumper, data: _QuotedYamlStr) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", str(data), style='"')
+
+
+_QuotedValueSafeDumper.add_representer(_QuotedYamlStr, _represent_quoted_str)
+
+
+def _wrap_yaml_string_values(obj: Any) -> Any:
+    """Recursively mark dict values and list items that are strings for quoting."""
+    if isinstance(obj, str):
+        return _QuotedYamlStr(obj)
+    if isinstance(obj, list):
+        return [_wrap_yaml_string_values(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _wrap_yaml_string_values(v) for k, v in obj.items()}
+    return obj
+
+
+def _dump_quoted_plugin_yaml(data: dict[str, Any]) -> str:
+    """Dump plugin.yaml with double-quoted string values and a YAML 1.1 reminder."""
+    header = "# Quote string values (version, author, description, etc.) to avoid YAML 1.1 parsing pitfalls.\n"
+    body = yaml.dump(
+        _wrap_yaml_string_values(data),
+        Dumper=_QuotedValueSafeDumper,
+        sort_keys=False,
+        allow_unicode=True,
+    )
+    return header + body
+
+
+def _yaml_type_hint(value: Any, example: str) -> str:
+    """Format a concise YAML quoting hint when a field was parsed as a non-string."""
+    if value is None:
+        return f" (e.g. {example})"
+    if not isinstance(value, str):
+        return f" (got {type(value).__name__}; wrap string values in quotes, e.g. {example})"
+    return f" (e.g. {example})"
+
+
 def _render_skill_md(
     name: str,
     *,
@@ -177,17 +229,18 @@ def _render_skill_md(
     display = _display_title(name)
     lines: list[str] = [
         "---",
+        "# Quote string values (version, author, description, etc.) to avoid YAML 1.1 parsing pitfalls.",
         f"name: {name}",
-        f'description: "{description}"',
+        f"description: {_yaml_double_quote(description)}",
     ]
     if include_version:
         lines.append('version: "0.0.1"')
     if kind:
-        lines.append(f"kind: {kind}")
+        lines.append(f"kind: {_yaml_double_quote(kind)}")
     if role_ids is not None:
         lines.append("roles:")
         for rid in role_ids:
-            lines.append(f"  - id: {rid}")
+            lines.append(f"  - id: {_yaml_double_quote(rid)}")
     lines.extend(
         [
             "---",
@@ -267,6 +320,28 @@ def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str
     return fm, None
 
 
+def _validate_skill_optional_metadata(fm: dict[str, Any], errors: list[str]) -> None:
+    """Validate optional SKILL.md frontmatter version, author, and tags field types."""
+    if "version" in fm and fm["version"] is not None:
+        ver = fm["version"]
+        if not isinstance(ver, str) or not is_valid_marketplace_version(ver.strip()):
+            hint = _yaml_type_hint(ver, 'version: "1.0.0"')
+            errors.append(f"SKILL.md frontmatter version must be x.y.z string{hint}")
+
+    if "author" in fm and fm["author"] is not None:
+        author = fm["author"]
+        if not isinstance(author, str) or not author.strip():
+            hint = _yaml_type_hint(author, 'author: "12345"')
+            errors.append(f"SKILL.md frontmatter author must be a non-empty string{hint}")
+
+    if "tags" in fm and fm["tags"] is not None:
+        tags = fm["tags"]
+        if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
+            errors.append(
+                'SKILL.md frontmatter tags must be a list of non-empty strings (e.g. tags: ["tag1", "tag2"])'
+            )
+
+
 def _validate_skill_frontmatter_fields(
     fm: dict[str, Any], skill_dir_name: str, yaml_name: str
 ) -> list[str]:
@@ -289,7 +364,8 @@ def _validate_skill_frontmatter_fields(
 
     desc_val = fm.get("description")
     if not isinstance(desc_val, str):
-        errors.append("SKILL.md frontmatter description is required and must be a string")
+        hint = _yaml_type_hint(desc_val, 'description: "Summary: details"')
+        errors.append(f"SKILL.md frontmatter description is required and must be a string{hint}")
     else:
         stripped = desc_val.strip()
         if not stripped:
@@ -298,6 +374,7 @@ def _validate_skill_frontmatter_fields(
             errors.append(
                 f"SKILL.md frontmatter description must be at most {SKILL_DESC_MAX_LEN} characters"
             )
+    _validate_skill_optional_metadata(fm, errors)
     return errors
 
 
@@ -628,11 +705,7 @@ def _init_agent_asset(plugin_name: str, plugin_root: Path, plugin_type: str) -> 
     (inner / "README.md").write_text(f"# {plugin_name}\n\nTODO: describe this asset.\n", encoding="utf-8")
     (plugin_root / "README.md").write_text(f"# {plugin_name}\n\nTODO: describe this asset.\n", encoding="utf-8")
     (plugin_root / "plugin.yaml").write_text(
-        yaml.safe_dump(
-            _default_plugin_yaml(plugin_name, plugin_type),
-            sort_keys=False,
-            allow_unicode=True,
-        ),
+        _dump_quoted_plugin_yaml(_default_plugin_yaml(plugin_name, plugin_type)),
         encoding="utf-8",
     )
     return plugin_root
@@ -648,7 +721,7 @@ def _init_plugin_app(plugin_name: str, plugin_root: Path) -> Path:
         "permissions": [],
     }
     (plugin_root / "plugin.yaml").write_text(
-        yaml.safe_dump(plugin_yaml, sort_keys=False, allow_unicode=True),
+        _dump_quoted_plugin_yaml(plugin_yaml),
         encoding="utf-8",
     )
 
@@ -1690,6 +1763,35 @@ def _runtime_type(plugin_data: dict[str, Any] | None) -> str | None:
     return canonical_map.get(rt)
 
 
+def _validate_plugin_yaml_metadata(
+    plugin_data: dict[str, Any],
+    errors: list[str],
+) -> None:
+    """Validate plugin.yaml metadata and optional compatibility string fields."""
+    metadata = plugin_data.get("metadata")
+    if not isinstance(metadata, dict):
+        errors.append("plugin.yaml metadata must be object")
+    else:
+        author = metadata.get("author")
+        if not isinstance(author, str) or not author.strip():
+            hint = _yaml_type_hint(author, 'author: "12345"') if not isinstance(author, str) else ""
+            errors.append(f"metadata.author must be non-empty string{hint}")
+        tags = metadata.get("tags")
+        if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
+            errors.append('metadata.tags must be array of non-empty strings (e.g. tags: ["tag1", "tag2"])')
+
+    if "compatibility" not in plugin_data or plugin_data["compatibility"] is None:
+        return
+    compat = plugin_data["compatibility"]
+    if not isinstance(compat, dict):
+        errors.append('plugin.yaml compatibility must be object (e.g. compatibility: {python: ">=3.9"})')
+        return
+    for key, val in compat.items():
+        if not isinstance(val, str) or not val.strip():
+            hint = _yaml_type_hint(val, f'{key}: ">=3.9"')
+            errors.append(f"plugin.yaml compatibility.{key} must be a non-empty string{hint}")
+
+
 def _validate_plugin_yaml(
     plugin_data: dict[str, Any],
     errors: list[str],
@@ -1714,22 +1816,34 @@ def _validate_plugin_yaml(
     version = plugin_data.get("version")
     if runtime_type in APP_RUNTIME_TYPES:
         if not isinstance(version, str) or not _is_valid_app_version(version):
+            hint = _yaml_type_hint(version, 'version: "1.0.0"') if not isinstance(version, str) else ""
             errors.append(
                 "plugin.yaml version must start with digits, use at most three dots "
-                "and an optional -/+ suffix (max 32 characters)"
+                f"and an optional -/+ suffix (max 32 characters){hint}"
             )
     elif not isinstance(version, str) or not is_valid_marketplace_version(version):
+        hint = _yaml_type_hint(version, 'version: "1.0.0"') if not isinstance(version, str) else ""
         errors.append(
-            "plugin.yaml version must be x.y.z (e.g. 1.2.3) or a git commit (7 lowercase hex digits)"
+            f"plugin.yaml version must be x.y.z (e.g. 1.2.3) or a git commit (7 lowercase hex digits){hint}"
         )
 
     display_name = plugin_data.get("display_name")
     if not isinstance(display_name, str) or not display_name.strip():
-        errors.append("plugin.yaml display_name must be non-empty string")
+        hint = (
+            _yaml_type_hint(display_name, 'display_name: "My Plugin"')
+            if not isinstance(display_name, str)
+            else ""
+        )
+        errors.append(f"plugin.yaml display_name must be non-empty string{hint}")
 
     description = plugin_data.get("description")
     if not isinstance(description, str) or not description.strip():
-        errors.append("plugin.yaml description must be non-empty string")
+        hint = (
+            _yaml_type_hint(description, 'description: "Summary: details"')
+            if not isinstance(description, str)
+            else ""
+        )
+        errors.append(f"plugin.yaml description must be non-empty string{hint}")
 
     runtime = plugin_data.get("runtime")
     if not isinstance(runtime, dict):
@@ -1738,16 +1852,7 @@ def _validate_plugin_yaml(
         supported = ", ".join(sorted(SUPPORTED_PLUGIN_TYPES))
         errors.append(f"runtime.type must be one of: {supported}")
 
-    metadata = plugin_data.get("metadata")
-    if not isinstance(metadata, dict):
-        errors.append("plugin.yaml metadata must be object")
-    else:
-        author = metadata.get("author")
-        if not isinstance(author, str) or not author.strip():
-            errors.append("metadata.author must be non-empty string")
-        tags = metadata.get("tags")
-        if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
-            errors.append("metadata.tags must be array of non-empty strings")
+    _validate_plugin_yaml_metadata(plugin_data, errors)
 
 
 def _default_plugin_yaml(plugin_name: str, plugin_type: str) -> dict[str, Any]:

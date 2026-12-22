@@ -1759,5 +1759,90 @@ class UserTokenExchangeTest(unittest.TestCase):
         self.assertEqual(m.call_args.kwargs["provider"], "agentos")
 
 
+class YamlQuotingAndPrecheckTest(unittest.TestCase):
+    """YAML 1.1 template quoting and pre-publish type validation hints (#374)."""
+
+    def test_init_templates_quote_yaml_string_fields(self) -> None:
+        """Generated SKILL.md and plugin.yaml templates double-quote string values."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            skill_dir = plugin_init("quote-skill", base / "s", plugin_type="skill")
+            skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("name: quote-skill", skill_md)
+            self.assertIn('description: "TODO:', skill_md)
+            self.assertTrue(plugin_validate(skill_dir).ok)
+
+            swarm_dir = plugin_init("quote-swarm", base / "w", plugin_type="swarmskill")
+            swarm_md = (swarm_dir / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn('kind: "swarm-skill"', swarm_md)
+            self.assertIn('- id: "id_01"', swarm_md)
+            self.assertTrue(plugin_validate(swarm_dir).ok)
+
+            plugin_dir = plugin_init("quote-plugin", base / "p", plugin_type="agent-plugin")
+            pyaml = (plugin_dir / "plugin.yaml").read_text(encoding="utf-8")
+            self.assertIn('version: "0.0.1"', pyaml)
+            self.assertIn('author: "TODO: your name"', pyaml)
+            self.assertTrue(plugin_validate(plugin_dir).ok)
+
+    def test_skill_frontmatter_rejects_unquoted_yaml_types_with_hints(self) -> None:
+        """SKILL.md validate rejects unquoted numeric version/author and non-list tags."""
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = Path(tmp) / "type-demo"
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                "---\n"
+                'name: "type-demo"\n'
+                'description: "valid desc"\n'
+                "version: 1.0\n"
+                "author: 12345\n"
+                "tags: single-string\n"
+                "---\n\n# Demo\n",
+                encoding="utf-8",
+            )
+            res = plugin_validate(skill_dir)
+            self.assertFalse(res.ok)
+            joined = "\n".join(res.errors)
+            self.assertIn("got float", joined)
+            self.assertIn("got int", joined)
+            self.assertIn("list of non-empty strings", joined)
+
+            (skill_dir / "SKILL.md").write_text(
+                "---\n"
+                'name: "type-demo"\n'
+                'description: "valid: with colon"\n'
+                'version: "1.0.0"\n'
+                'author: "12345"\n'
+                'tags: ["tag1", "tag2"]\n'
+                "---\n\n# Demo\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(plugin_validate(skill_dir).ok)
+
+    def test_plugin_yaml_reports_quoting_hints_for_misparsed_types(self) -> None:
+        """plugin.yaml validate reports explicit quoting hints for misparsed YAML types."""
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = plugin_init("hint-plugin", Path(tmp), plugin_type="agent-plugin")
+            (plugin_dir / "plugin.yaml").write_text(
+                'name: "hint-plugin"\n'
+                "version: 1.0\n"
+                "display_name: 42\n"
+                'description: "valid"\n'
+                'runtime:\n  type: "agent-plugin"\n'
+                "metadata:\n"
+                "  author: 12345\n"
+                "  tags: not-a-list\n"
+                "compatibility:\n"
+                "  python: 3.11\n",
+                encoding="utf-8",
+            )
+            res = plugin_validate(plugin_dir)
+            self.assertFalse(res.ok)
+            joined = "\n".join(res.errors)
+            self.assertIn("got float", joined)
+            self.assertIn("got int", joined)
+            self.assertIn("compatibility.python", joined)
+            self.assertIn('tags: ["tag1", "tag2"]', joined)
+
+
 if __name__ == "__main__":
     unittest.main()
