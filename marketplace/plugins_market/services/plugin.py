@@ -759,10 +759,15 @@ def publish(
         and plugin_version is not None
         and version != _normalize_version(manifest_version)
     ):
+        normalized_manifest_version = _normalize_version(manifest_version)
         raise PublishError(
             code=400,
             error="invalid_version",
-            message="新增智能体资产的请求版本必须与包内市场版本一致",
+            message=(
+                f"新增智能体资产的请求版本必须与包内市场版本一致"
+                f"（请求：{version!r}，包内：{normalized_manifest_version!r}）；"
+                "发布前请核对请求 plugin_version、外层 plugin.yaml.version 与内层 manifest.json.version 保持一致"
+            ),
             error_code="SKILLHUB_PLUGIN_VERSION_INVALID",
             error_class="validation",
         )

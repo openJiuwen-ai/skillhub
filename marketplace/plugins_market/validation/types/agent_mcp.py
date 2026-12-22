@@ -383,7 +383,8 @@ def validate_agent_mcp_layout(
     version = _required_string(manifest, "version")
     if version != outer_version:
         _invalid(
-            f"plugin.yaml 与 manifest.json 版本不一致：{outer_version!r} != {version!r}"
+            f"plugin.yaml 与 manifest.json 版本不一致：{outer_version!r} != {version!r}；"
+            f"发布前请核对外层 plugin.yaml.version 与内层 {asset_name}/manifest.json 的 version 一致（如 {version!r}）"
         )
     name = _required_string(manifest, "name")
     description = _required_string(manifest, "description")

@@ -307,7 +307,8 @@ def validate_agent_asset_layout(
     if version != outer_version:
         _invalid(
             "agent_plugin_version_mismatch" if runtime_type == RUNTIME_AGENT_PLUGIN else "invalid_manifest_json",
-            f"plugin.yaml 与 manifest.json 版本不一致：{outer_version!r} != {version!r}",
+            f"plugin.yaml 与 manifest.json 版本不一致：{outer_version!r} != {version!r}；"
+            f"发布前请核对外层 plugin.yaml.version 与内层 {asset_name}/manifest.json 的 version 一致（如 {version!r}）",
         )
 
     if runtime_type == RUNTIME_AGENT_PLUGIN:
