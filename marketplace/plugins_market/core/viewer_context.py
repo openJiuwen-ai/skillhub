@@ -32,6 +32,8 @@ class ViewerContext:
     """GitCode login（与发布者展示名一致）；系统管理员 token 时为 system_admin_user。"""
     is_system_admin: bool
     """X-System-Token 校验通过。"""
+    approved_only: bool = False
+    """同步视角收窄：为 True 时仅可访问已审核通过的公开资产与版本。"""
 
     @property
     def is_market_moderation_admin(self) -> bool:
@@ -39,7 +41,7 @@ class ViewerContext:
 
     @property
     def can_see_all_skill_moderation_states(self) -> bool:
-        return self.is_market_moderation_admin
+        return self.is_market_moderation_admin and not self.approved_only
 
     @staticmethod
     def _is_private_skill_asset(asset: MarketAssetDB) -> bool:

@@ -233,3 +233,99 @@ def test_redirect_respects_private_skill_visibility(endpoint, path):
     response = client.get(path, params={"version": "2.0.0"})
     assert response.status_code == 302, response.text
     assert response.headers["x-skill-version"] == "2.0.0"
+
+
+def _seed_pending_only_asset(db) -> None:
+    """Insert a pending-only public skill for SH-08 sync visibility checks."""
+    pending_asset = MarketAssetDB(
+        asset_id="skill-pending-only",
+        asset_type="plugin",
+        name="pending-only",
+        display_name="pending-only",
+        publisher_id="owner",
+        publisher_name="owner",
+        status="PUBLISHED",
+        plugin_type="skill",
+        latest_version="1.0.0",
+        public_latest_version=None,
+        moderation_status="PENDING",
+        publish_result="pending_moderation",
+        visibility="public",
+        install_count=0,
+        create_time=1,
+        update_time=1,
+    )
+    pending_ver = MarketAssetVersionDB(
+        version_id="skill-pending-only-1.0.0",
+        asset_id="skill-pending-only",
+        version="1.0.0",
+        create_time=1,
+        moderation_status="PENDING",
+        publish_result="pending_moderation",
+        status="ACTIVE",
+    )
+    db.add_all([pending_asset, pending_ver])
+    db.commit()
+
+
+def _as_system_admin_viewer() -> ViewerContext:
+    """Return a system-admin ViewerContext matching X-System-Token."""
+    return ViewerContext(user_id="system_admin", user_login="system_admin", is_system_admin=True)
+
+
+def test_system_token_sync_view_hides_pending_versions(request):
+    """SH-08 & H1: X-System-Token without X-Agent-Id serves only approved versions."""
+    client = request.getfixturevalue("endpoint")[0]
+    _seed_pending_only_asset(client.app.dependency_overrides[plugin.get_db]())
+    client.app.dependency_overrides[plugin.resolve_viewer_context] = _as_system_admin_viewer
+    sync_headers = {"X-System-Token": "sync-header-fixture"}
+
+    ok_default = client.get(f"/api/v1/artifacts/{ASSET_ID}", headers=sync_headers)
+    assert ok_default.status_code == 200, ok_default.text
+    assert ok_default.json()["data"]["version"] == "1.0.0"
+
+    ok_v1 = client.get(
+        f"/api/v1/artifacts/{ASSET_ID}", params={"version": "1.0.0"}, headers=sync_headers
+    )
+    assert ok_v1.status_code == 200, ok_v1.text
+    assert ok_v1.json()["data"]["version"] == "1.0.0"
+
+    blocked_cases = [
+        (f"/api/v1/artifacts/{ASSET_ID}", {"version": "2.0.0"}, sync_headers),
+        (DOWNLOAD_PATH, {"version": "2.0.0"}, sync_headers),
+        (f"/api/v1/artifacts/{ASSET_ID}/2.0.0/download", None, sync_headers),
+        ("/api/v1/artifacts/skill-pending-only", {"version": "1.0.0"}, sync_headers),
+        ("/api/v1/artifacts/skill-pending-only", None, sync_headers),
+        ("/api/v1/artifacts/pending-only/download", None, sync_headers),
+        (
+            f"/api/v1/artifacts/{ASSET_ID}",
+            {"version": "2.0.0"},
+            {"X-System-Token": "sync-header-fixture", "X-Agent-Id": "   "},
+        ),
+    ]
+    for url, params, headers in blocked_cases:
+        resp = client.get(url, params=params, headers=headers)
+        assert resp.status_code == 404, (url, params, resp.text)
+        assert "download_url" not in resp.text
+        assert "checksum_sha256" not in resp.text
+
+
+def test_system_token_with_agent_id_and_owner_keep_pending_access(request):
+    """X-Agent-Id requests and publisher owners retain access to pending versions."""
+    client = request.getfixturevalue("endpoint")[0]
+    client.app.dependency_overrides[plugin.resolve_viewer_context] = _as_system_admin_viewer
+    with_agent = client.get(
+        f"/api/v1/artifacts/{ASSET_ID}",
+        params={"version": "2.0.0"},
+        headers={"X-System-Token": "sync-header-fixture", "X-Agent-Id": "agent-001"},
+    )
+    assert with_agent.status_code == 200, with_agent.text
+    assert with_agent.json()["data"]["version"] == "2.0.0"
+
+    def owner_viewer() -> ViewerContext:
+        return ViewerContext(user_id="owner", user_login="owner", is_system_admin=False)
+
+    client.app.dependency_overrides[plugin.resolve_viewer_context] = owner_viewer
+    owner_resp = client.get(f"/api/v1/artifacts/{ASSET_ID}", params={"version": "2.0.0"})
+    assert owner_resp.status_code == 200, owner_resp.text
+    assert owner_resp.json()["data"]["version"] == "2.0.0"

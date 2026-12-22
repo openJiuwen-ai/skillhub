@@ -7,7 +7,7 @@ import tempfile
 import time
 import unicodedata
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path as FsPath
 from typing import Annotated, Any, Dict, List, Optional, Tuple
@@ -1388,6 +1388,15 @@ def list_my_skill_moderation_audits(
     return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
 
 
+def _narrow_system_sync_viewer(request: Request, viewer: ViewerContext) -> ViewerContext:
+    """有效 X-System-Token 且未携带 X-Agent-Id 时，将同步视角收窄为仅可见已过审版本。"""
+    has_system_token = bool((request.headers.get("x-system-token") or "").strip())
+    has_agent_id = bool((request.headers.get("x-agent-id") or "").strip())
+    if viewer.is_system_admin and has_system_token and not has_agent_id:
+        return replace(viewer, approved_only=True)
+    return viewer
+
+
 @artifact_router.get(
     "/{id}",
     response_model=ResponseModel[PluginDownloadData],
@@ -1465,7 +1474,7 @@ def _prepare_artifact_download(
                 db=db,
                 storage=storage,
                 fetch_user_id=fetch_user_id,
-                viewer=viewer,
+                viewer=_narrow_system_sync_viewer(request, viewer),
                 is_cli_download=is_cli_download,
                 counted=counted_today,
             )
@@ -1602,7 +1611,8 @@ def _do_download_skill_redirect(
             .filter(MarketAssetDB.status != "OFFLINE")
             .order_by(MarketAssetDB.install_count.desc(), MarketAssetDB.create_time.desc())
         )
-        asset = next((item for item in candidates if deps.viewer.can_download_skill_asset(item, deps.db)), None)
+        effective_viewer = _narrow_system_sync_viewer(request, deps.viewer)
+        asset = next((item for item in candidates if effective_viewer.can_download_skill_asset(item, deps.db)), None)
     result = _prepare_artifact_download(
         request=request,
         artifact_id=asset.asset_id if asset is not None else artifact_id,
