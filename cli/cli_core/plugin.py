@@ -1032,7 +1032,9 @@ def plugin_validate(plugin_path: Path, *, check_market_layout: bool = True) -> V
             elif fm is not None and isinstance(yaml_for_fm, str):
                 errors.extend(_validate_skill_frontmatter_fields(fm, slug, yaml_for_fm))
 
-            if runtime_type == "swarmskill":
+            # Published swarm bundles can use runtime.type=skill with the kind in SKILL.md.
+            kind = str((fm or {}).get("kind") or "").strip().lower()
+            if runtime_type == "swarmskill" or kind in {"team-skill", "swarm-skill"}:
                 ts_errors, ts_warnings = teamskill_validate_directory(skill_dir)
                 errors.extend(ts_errors)
                 warnings.extend(ts_warnings)
