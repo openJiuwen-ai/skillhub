@@ -117,6 +117,50 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertTrue(result.ok, msg=f"errors: {result.errors}")
             self.assertEqual(result.runtime_type, "agent-plugin")
 
+    def test_agent_plugin_warns_for_unpacked_tool_paths_without_blocking_pack(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            inner = root / "demo-plugin"
+            manifest = inner / "manifest.json"
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            (inner / "tools" / "ignored.pyc").write_bytes(b"ignored")
+            data["tools"] = [
+                {"file": "tools/example.py", "class": "ExampleTool"},
+                {"entry": "./tools/example.py", "name": "example"},
+                {"file": "tools/missing.py"},
+                {"entry": "tools/ignored.pyc"},
+                {"entry": "tools"},
+            ]
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            result = plugin_validate(root)
+            self.assertTrue(result.ok, result.errors)
+            self.assertEqual(len(result.warnings), 3)
+            for field in ("tools[2].file", "tools[3].entry", "tools[4].entry"):
+                self.assertTrue(any(field in w for w in result.warnings), result.warnings)
+            with zipfile.ZipFile(plugin_pack(root, output_dir=Path(tmp) / "out")) as zf:
+                self.assertTrue(any(n.endswith("/tools/example.py") for n in zf.namelist()))
+                self.assertFalse(any(n.endswith(".pyc") for n in zf.namelist()))
+
+    def test_agent_plugin_tool_warnings_are_local_to_manifest_positions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            self.assertEqual(plugin_validate(root).warnings, [])
+            manifest = root / "demo-plugin" / "manifest.json"
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data["tools"] = [
+                {"name": "run", "parameters": {}},
+                {"name": "run", "parameters": [], "file": None},
+                {"entry": "../plugin.yaml"},
+                {"entry": "no\nfile.py"},
+                None,
+            ]
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            result = plugin_validate(root)
+            self.assertTrue(result.ok, result.errors)
+            for field in ("tools[1].name", "tools[1].parameters", "tools[1].file", "tools[2].entry", "tools[3].entry"):
+                self.assertTrue(any(field in w for w in result.warnings), result.warnings)
+            self.assertFalse(any("\n" in w for w in result.warnings))
+
     def test_init_and_validate_agent_mcp_success(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             plugin_root = plugin_init("demo-mcp", Path(tmp), plugin_type="agent-mcp")
