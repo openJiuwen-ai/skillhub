@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     reload: bool = Field(default=False, validation_alias=AliasChoices("STORE_RELOAD", "RELOAD"))
 
     db_url: str = ""
+    s3_ca_bundle: str = Field(
+        default="", validation_alias=AliasChoices("MARKET_S3_CA_BUNDLE", "S3_CA_BUNDLE")
+    )
 
     # Global opt-in for all additional identity providers; built-in OAuth is unchanged.
     identity_extensions_enabled: bool = False

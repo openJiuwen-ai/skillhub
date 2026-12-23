@@ -12,6 +12,7 @@ import boto3
 from botocore.config import Config
 from common.huaweicloud.huaweicloud_iam import HuaweiCloudIAM
 from common.security.security_utils import SecurityUtils
+from plugins_market.core.config import settings
 from plugins_market.core.logging import get_logger
 
 STORAGE_TYPES = ("MinIO", "OBS")
@@ -40,12 +41,10 @@ def _int_env_seconds(name: str, default: int, *, min_s: int = 60, max_s: int = 6
         return default
 
 
-def _resolve_s3_ssl_verify() -> bool:
-    """是否校验对象存储 HTTPS 证书。默认 true。
-
-    自建 OBS 必须走 https、但证书不可信时，设 MARKET_S3_SSL_VERIFY=false，
-    boto3 客户端使用 verify=False。未设置或其它值保持校验。
-    """
+def _resolve_s3_ssl_verify() -> bool | str:
+    """boto3 的 verify 可传 CA 路径。私有 CA 优先于历史的跳过校验开关。"""
+    if bundle := settings.s3_ca_bundle.strip():
+        return bundle
     raw = os.getenv("MARKET_S3_SSL_VERIFY", "").strip().lower()
     return raw not in {"false", "0", "off", "no"}
 

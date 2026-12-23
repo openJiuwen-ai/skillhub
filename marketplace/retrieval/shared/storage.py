@@ -253,8 +253,10 @@ def create_s3_client(
     return boto3.client(**kwargs)
 
 
-def _resolve_s3_ssl_verify() -> bool:
-    """MARKET_S3_SSL_VERIFY 默认 true；false/0/off/no 时 boto3 verify=False。"""
+def _resolve_s3_ssl_verify() -> bool | str:
+    """Prefer the private CA file over the legacy verification switch."""
+    if bundle := os.getenv("MARKET_S3_CA_BUNDLE", "").strip():
+        return bundle
     raw = os.getenv("MARKET_S3_SSL_VERIFY", "").strip().lower()
     return raw not in {"false", "0", "off", "no"}
 

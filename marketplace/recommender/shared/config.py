@@ -48,7 +48,7 @@ class StorageConfig:
     use_ssl: bool
     addressing_style: str
     storage_type: str = "MinIO"  # MinIO | OBS
-    verify_ssl: bool = True
+    verify_ssl: bool | str = True
 
 
 @dataclass(frozen=True)
@@ -117,8 +117,10 @@ def _resolve_storage_type() -> str:
     return "MinIO"
 
 
-def _resolve_storage_ssl_verify() -> bool:
-    """MARKET_S3_SSL_VERIFY 默认 true；false/0/off/no 时 boto3 verify=False。"""
+def _resolve_storage_ssl_verify() -> bool | str:
+    """Use the same explicit CA file as the marketplace for package sync."""
+    if bundle := os.getenv("MARKET_S3_CA_BUNDLE", "").strip():
+        return bundle
     raw = os.getenv("MARKET_S3_SSL_VERIFY")
     if raw is None or str(raw).strip() == "":
         return True

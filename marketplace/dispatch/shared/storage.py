@@ -241,8 +241,10 @@ def _new_botocore_config(config_cls, *, s3_subconfig: Dict[str, object]):
         return config_cls(signature_version="s3v4", s3=s3_subconfig)
 
 
-def _resolve_s3_ssl_verify() -> bool:
-    """MARKET_S3_SSL_VERIFY 默认 true；false/0/off/no 时 boto3 verify=False。"""
+def _resolve_s3_ssl_verify() -> bool | str:
+    """Prefer the private CA file over the legacy verification switch."""
+    if bundle := os.getenv("MARKET_S3_CA_BUNDLE", "").strip():
+        return bundle
     raw = os.getenv("MARKET_S3_SSL_VERIFY", "").strip().lower()
     return raw not in {"false", "0", "off", "no"}
 

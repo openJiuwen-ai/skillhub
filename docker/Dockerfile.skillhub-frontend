@@ -47,6 +47,7 @@ RUN if [ -z "$FRONTEND_BASE_PATH" ]; then \
     && rm -rf /tmp/frontend-dist
 
 COPY frontend/nginx/nginx.conf /etc/nginx/nginx.conf
+COPY --chmod=755 frontend/nginx/15-market-origin.envsh /docker-entrypoint.d/15-market-origin.envsh
 COPY frontend/nginx/default.hub.conf.template /tmp/nginx-hub.template
 COPY frontend/nginx/default.root.conf.template /tmp/nginx-root.template
 # 部分 nginx:alpine 镜像不包含 /etc/nginx/templates，需先创建（官方 entrypoint 仍从此处 envsubst）
