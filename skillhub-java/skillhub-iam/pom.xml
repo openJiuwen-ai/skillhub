@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.openjiuwen</groupId>
+        <artifactId>skillhub</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>skillhub-iam</artifactId>
+    <name>skillhub-iam</name>
+    <description>身份与访问控制模块：认证、令牌、用户/角色、群组/成员/入组审批/授权/访问密钥（8 张表，含共享实体 users）。自带 Controller。</description>
+
+    <dependencies>
+        <!-- 测试：身份解析与授权 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- 公共技术能力与共享实体契约 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-common</artifactId>
+        </dependency>
+        <!-- Lombok：简化实体/服务类样板代码 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <!-- 测试：JUnit 5、Mockito，用于 OAuth 授权跳转与 state 校验单元测试 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

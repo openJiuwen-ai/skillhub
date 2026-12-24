@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.iam.mapper.MarketGroupAccessKeysMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.iam.entity.MarketGroupAccessKeys">
+        <id column="access_key_id" property="accessKeyId"/>
+        <result column="group_id" property="groupId"/>
+        <result column="name" property="name"/>
+        <result column="key_value" property="keyValue"/>
+        <result column="last_used_at" property="lastUsedAt"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        access_key_id, group_id, name, key_value, last_used_at, created_by, create_time
+    </sql>
+
+</mapper>

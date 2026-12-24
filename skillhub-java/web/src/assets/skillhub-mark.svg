@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="skillhub-gradient" x1="10%" y1="-7%" x2="90%" y2="107%">
+      <stop stop-color="#336cfb" />
+      <stop offset="1" stop-color="#6554d7" />
+    </linearGradient>
+  </defs>
+  <rect width="36" height="36" rx="11" fill="url(#skillhub-gradient)" />
+  <svg x="9.5" y="9.5" width="17" height="17" viewBox="64 64 896 896">
+    <g fill="#fff">
+      <rect x="144" y="144" width="336" height="336" rx="16" />
+      <rect x="544" y="144" width="336" height="336" rx="16" />
+      <rect x="144" y="544" width="336" height="336" rx="16" />
+      <rect x="544" y="544" width="336" height="336" rx="16" />
+    </g>
+  </svg>
+</svg>

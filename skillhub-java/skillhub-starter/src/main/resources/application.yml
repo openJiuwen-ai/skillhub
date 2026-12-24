@@ -1,0 +1,196 @@
+#################################################
+## SkillHub 公共配置
+## 环境差异配置见 application-dev.yml / application-sit.yml / application-uat.yml
+## 所有可变量均支持环境变量覆盖（${ENV_KEY:默认值}）
+#################################################
+spring:
+  application:
+    name: ${SKILLHUB_APP_NAME:skillhub}
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  config:
+    # 读取运行目录下的 .env（properties 格式）作为本地环境变量补充；系统环境变量优先级更高。
+    import: "optional:file:.env[.properties]"
+  servlet:
+    multipart:
+      # 大文件落临时磁盘，管线仍按实际原始字节和解压字节执行独立校验。
+      file-size-threshold: ${SKILLHUB_MULTIPART_FILE_SIZE_THRESHOLD:0B}
+      max-file-size: ${SKILLHUB_MULTIPART_MAX_FILE_SIZE:512MB}
+      max-request-size: ${SKILLHUB_MULTIPART_MAX_REQUEST_SIZE:513MB}
+
+skillhub:
+  draft-cleanup:
+    # 过期草稿清理开关；同时要求storage.enabled=true，默认开启，可通过环境变量关闭。
+    enabled: ${SKILLHUB_DRAFT_CLEANUP_ENABLED:true}
+    # Spring六段cron，北京时间每日03:30执行；固定清理超过30天未更新且未送审的草稿。
+    cron: ${SKILLHUB_DRAFT_CLEANUP_CRON:0 30 3 * * *}
+    # 每批候选数量，范围1至100；逐条独立事务，不影响审核中版本。
+    batch-size: ${SKILLHUB_DRAFT_CLEANUP_BATCH_SIZE:100}
+  search:
+    # 检索公共客户端；配置Milvus密码后启用。关闭时公共门面仍可走MySQL LIKE。
+    enabled: ${SKILLHUB_SEARCH_ENABLED:true}
+    # OpenAI兼容embedding接口及模型，实际返回768维；实际地址通过环境变量注入。
+    embedding-endpoint: ${SKILLHUB_SEARCH_EMBEDDING_ENDPOINT:http://localhost:8004/v1/embeddings}
+    embedding-model: ${SKILLHUB_SEARCH_EMBEDDING_MODEL:Dmeta-embedding-zh}
+    embedding-api-key: ${SKILLHUB_SEARCH_EMBEDDING_API_KEY:}
+    dimensions: ${SKILLHUB_SEARCH_DIMENSIONS:768}
+    # 固定维度模型省略dimensions请求字段，返回值仍严格核验维度。
+    send-dimensions: ${SKILLHUB_SEARCH_SEND_DIMENSIONS:false}
+    embedding-batch-size: ${SKILLHUB_SEARCH_EMBEDDING_BATCH_SIZE:16}
+    max-input-chars: ${SKILLHUB_SEARCH_MAX_INPUT_CHARS:4096}
+    # 批量构建调用期限；在线召回使用下面更短的总预算。
+    embedding-timeout: ${SKILLHUB_SEARCH_EMBEDDING_TIMEOUT:5s}
+    # Milvus 2.5.13，数据库skillhub已创建；此处与MinIO配置相互独立。
+    milvus-uri: ${SKILLHUB_SEARCH_MILVUS_URI:http://localhost:19530}
+    milvus-database: ${SKILLHUB_SEARCH_MILVUS_DATABASE:skillhub}
+    collection: ${SKILLHUB_SEARCH_COLLECTION:market_asset_vectors}
+    milvus-username: ${SKILLHUB_SEARCH_MILVUS_USERNAME:}
+    # Milvus 凭据仅通过环境变量注入，禁止将明文凭据提交到 Git。
+    milvus-password: ${SKILLHUB_SEARCH_MILVUS_PASSWORD:}
+    milvus-timeout: ${SKILLHUB_SEARCH_MILVUS_TIMEOUT:5s}
+    # 向量/BM25并行召回共享预算；MySQL回表另行观测，最终P95通过压测验证。
+    query-timeout: ${SKILLHUB_SEARCH_QUERY_TIMEOUT:500ms}
+    local-directory: ${SKILLHUB_SEARCH_LOCAL_DIRECTORY:./data/search}
+    query-threads: ${SKILLHUB_SEARCH_QUERY_THREADS:8}
+    query-queue-capacity: ${SKILLHUB_SEARCH_QUERY_QUEUE_CAPACITY:64}
+    # site_config中retrieval_rrf_*配置优先，JVM内缓存30秒；修改权重不触发重建。
+    rrf-k: ${SKILLHUB_SEARCH_RRF_K:60}
+    bm25-weight: ${SKILLHUB_SEARCH_BM25_WEIGHT:0.5}
+  validation:
+    # 资产包校验限制，包含 V3.1 规定上限与附加解析安全限制，均支持环境变量覆盖。
+    # 原始 ZIP 文件大小上限，单位字节；默认及最大值为 512 MiB。
+    max-compressed-bytes: ${SKILLHUB_VALIDATION_MAX_COMPRESSED_BYTES:536870912}
+    # ZIP 内所有文件实际解压后的总大小上限，单位字节；默认及最大值为 512 MiB。
+    max-uncompressed-bytes: ${SKILLHUB_VALIDATION_MAX_UNCOMPRESSED_BYTES:536870912}
+    # 普通文件数量上限，包含配置、脚本、图标等，不含目录；默认及最大值为 1000。
+    max-files: ${SKILLHUB_VALIDATION_MAX_FILES:1000}
+    # ZIP 条目总数上限，文件和目录均计数，防止大量空目录消耗资源；默认 2000，最多 10000。
+    max-entries: ${SKILLHUB_VALIDATION_MAX_ENTRIES:2000}
+    # 解压大小与实际压缩数据大小的比值上限，单个文件和整包均检查；默认及最大值为 50 倍。
+    max-compression-ratio: ${SKILLHUB_VALIDATION_MAX_COMPRESSION_RATIO:50}
+    # 单个被解析的 YAML/JSON 配置大小上限，如 plugin.yaml、manifest.json；默认 1 MiB，最多 4 MiB。
+    max-config-bytes: ${SKILLHUB_VALIDATION_MAX_CONFIG_BYTES:1048576}
+    # SKILL.md 开头 YAML frontmatter 的读取上限，不是整篇 Markdown 的大小；默认 64 KiB，最多 1 MiB。
+    max-frontmatter-bytes: ${SKILLHUB_VALIDATION_MAX_FRONTMATTER_BYTES:65536}
+    # YAML/JSON 结构最大嵌套深度，防止过深结构消耗解析资源；默认 50，最多 100。
+    max-depth: ${SKILLHUB_VALIDATION_MAX_DEPTH:50}
+    # YAML 语法节点数上限，键、值和集合等均计数，不等于行数；默认 10000，最多 100000。
+    max-yaml-nodes: ${SKILLHUB_VALIDATION_MAX_YAML_NODES:10000}
+    # 可选外层 icon.png 的大小上限，单位字节；默认 2 MiB，最多 4 MiB。
+    max-icon-bytes: ${SKILLHUB_VALIDATION_MAX_ICON_BYTES:2097152}
+  storage:
+    # 配置好私有桶及访问凭证后启用，未启用时不注册下载接口及 S3 客户端。
+    enabled: ${SKILLHUB_STORAGE_ENABLED:false}
+    endpoint: ${SKILLHUB_STORAGE_ENDPOINT:}
+    public-endpoint: ${SKILLHUB_STORAGE_PUBLIC_ENDPOINT:}
+    bucket: ${SKILLHUB_STORAGE_BUCKET:skillhub}
+    region: ${SKILLHUB_STORAGE_REGION:us-east-1}
+    # 访问凭据仅通过环境变量注入；均为空时使用 AWS 默认凭证链。
+    access-key: ${SKILLHUB_STORAGE_ACCESS_KEY:}
+    secret-key: ${SKILLHUB_STORAGE_SECRET_KEY:}
+    path-style: ${SKILLHUB_STORAGE_PATH_STYLE:true}
+    call-timeout: ${SKILLHUB_STORAGE_CALL_TIMEOUT:60s}
+    attempt-timeout: ${SKILLHUB_STORAGE_ATTEMPT_TIMEOUT:20s}
+    presign-ttl: ${SKILLHUB_STORAGE_PRESIGN_TTL:300s}
+    max-upload-bytes: ${SKILLHUB_STORAGE_MAX_UPLOAD_BYTES:536870912}
+    requests-per-minute: ${SKILLHUB_STORAGE_REQUESTS_PER_MINUTE:60}
+    cleanup:
+      # 启用后每日回表清理超过宽限期的暂存和孤儿资产对象。
+      enabled: ${SKILLHUB_STORAGE_CLEANUP_ENABLED:true}
+      cron: ${SKILLHUB_STORAGE_CLEANUP_CRON:0 0 3 * * *}
+  sql:
+    # 慢 SQL 日志阈值（毫秒），由 SlowSqlInterceptor 使用
+    slow-threshold-ms: ${SKILLHUB_SQL_SLOW_THRESHOLD_MS:1000}
+  oauth:
+    # 回调完成后浏览器回跳的前端地址，前端在该地址下的 /login 接收 oauth_session
+    # 第三方 OAuth 应用只登记后端 redirect-uri（.../api/v1/auth/oauth/{provider}/callback），不登记本地址
+    frontend-origin: "${SKILLHUB_OAUTH_FRONTEND_ORIGIN:http://localhost:9002}"
+    # 一次性 state 在 Redis 中的有效期
+    state-ttl: ${SKILLHUB_OAUTH_STATE_TTL:10m}
+    # 回调后一次性 oauth_session 在 Redis 中的有效期
+    session-ttl: ${SKILLHUB_OAUTH_SESSION_TTL:2m}
+    # 首个系统管理员 OAuth 标识（provider:provider_user_id 或 provider:login）；
+    # 仅当 users 表不存在 SYSTEM_ADMIN 且该账号完成 OAuth 登录时自动授予，可用环境变量覆盖。
+    # 这里不是登录白名单：其他 OAuth 用户仍可正常登录并创建为普通用户。
+    initial-admin-provider-id: "${INITIAL_ADMIN_PROVIDER_ID:}"
+    # GitCode OAuth（回调地址须与应用登记地址完全一致）
+    gitcode:
+      enabled: ${SKILLHUB_OAUTH_GITCODE_ENABLED:true}
+      client-id: "${SKILLHUB_OAUTH_GITCODE_CLIENT_ID:}"
+      client-secret: "${SKILLHUB_OAUTH_GITCODE_CLIENT_SECRET:}"
+      redirect-uri: "${SKILLHUB_OAUTH_GITCODE_REDIRECT_URI:http://127.0.0.1:8100/api/v1/auth/oauth/gitcode/callback}"
+      scope: "${SKILLHUB_OAUTH_GITCODE_SCOPE:user_info}"
+      authorize-url: "${SKILLHUB_OAUTH_GITCODE_AUTHORIZE_URL:https://gitcode.com/oauth/authorize}"
+      token-url: "${SKILLHUB_OAUTH_GITCODE_TOKEN_URL:https://gitcode.com/oauth/token}"
+      user-info-url: "${SKILLHUB_OAUTH_GITCODE_USER_INFO_URL:https://gitcode.com/api/v5/user}"
+    # GitHub OAuth（回调地址须与应用登记地址完全一致）
+    github:
+      enabled: ${SKILLHUB_OAUTH_GITHUB_ENABLED:true}
+      client-id: "${SKILLHUB_OAUTH_GITHUB_CLIENT_ID:}"
+      client-secret: "${SKILLHUB_OAUTH_GITHUB_CLIENT_SECRET:}"
+      redirect-uri: "${SKILLHUB_OAUTH_GITHUB_REDIRECT_URI:http://127.0.0.1:8100/api/v1/auth/oauth/github/callback}"
+      scope: "${SKILLHUB_OAUTH_GITHUB_SCOPE:read:user user:email public_repo}"
+      authorize-url: "${SKILLHUB_OAUTH_GITHUB_AUTHORIZE_URL:https://github.com/login/oauth/authorize}"
+      token-url: "${SKILLHUB_OAUTH_GITHUB_TOKEN_URL:https://github.com/login/oauth/access_token}"
+      user-info-url: "${SKILLHUB_OAUTH_GITHUB_USER_INFO_URL:https://api.github.com/user}"
+    # AgentOS / 中台统一认证 OAuth2（ai-scenario 的 /oauth2/authorize、/oauth2/token、/oauth2/userinfo）
+    agentos:
+      enabled: ${SKILLHUB_OAUTH_AGENTOS_ENABLED:true}
+      client-id: "${SKILLHUB_OAUTH_AGENTOS_CLIENT_ID:}"
+      client-secret: "${SKILLHUB_OAUTH_AGENTOS_CLIENT_SECRET:}"
+      redirect-uri: "${SKILLHUB_OAUTH_AGENTOS_REDIRECT_URI:}"
+      authorize-url: "${SKILLHUB_OAUTH_AGENTOS_AUTHORIZE_URL:}"
+      token-url: "${SKILLHUB_OAUTH_AGENTOS_TOKEN_URL:}"
+      user-info-url: "${SKILLHUB_OAUTH_AGENTOS_USER_INFO_URL:}"
+  site:
+    # 站点配置默认值；site_config 表存在同名键时以数据库值为准（30 秒进程缓存）
+    playground-enabled: ${SKILLHUB_SITE_PLAYGROUND_ENABLED:false}
+    github-star-enabled: ${SKILLHUB_SITE_GITHUB_STAR_ENABLED:false}
+    recommender-enabled: ${SKILLHUB_SITE_RECOMMENDER_ENABLED:false}
+    clawhub-compat-enabled: ${SKILLHUB_SITE_CLAWHUB_COMPAT_ENABLED:true}
+    rec-list-top-k: ${SKILLHUB_SITE_REC_LIST_TOP_K:50}
+    hot-list-top-k: ${SKILLHUB_SITE_HOT_LIST_TOP_K:100}
+    retrieval-rrf-k: ${SKILLHUB_SITE_RETRIEVAL_RRF_K:60}
+    retrieval-rrf-bm25-weight: ${SKILLHUB_SITE_RETRIEVAL_RRF_BM25_WEIGHT:0.5}
+  review:
+    scan:
+      # 扫描服务地址是否允许使用 HTTP 协议；true：允许 HTTP/HTTPS，false：仅允许 HTTPS；布尔值，无单位
+      allow-http: ${SKILLHUB_REVIEW_SCAN_ALLOW_HTTP:false}
+      # 扫描服务是否允许访问私网地址；true：允许私网（仍禁止回环/链路本地/云元数据地址），false：禁止私网；布尔值，无单位
+      allow-private-network: ${SKILLHUB_REVIEW_SCAN_ALLOW_PRIVATE_NETWORK:false}
+      # 扫描服务主机白名单，逗号分隔，支持精确域名、子域名和 *.example.com；为空表示不启用白名单，仅做地址安全校验
+      allowed-hosts: ${SKILLHUB_REVIEW_SCAN_ALLOWED_HOSTS:}
+      # 审核扫描异步线程池配置：独立线程池执行内置扫描和外部扫描，避免占用接口请求线程；以下线程数单位为个、队列容量单位为任务数
+      executor:
+        # 线程池核心线程数；单位：个；线程池长期保留的工作线程数量
+        core-size: ${SKILLHUB_REVIEW_SCAN_CORE_SIZE:2}
+        # 线程池最大线程数；单位：个；队列满后最多扩容到的线程数量，必须大于等于 core-size
+        max-size: ${SKILLHUB_REVIEW_SCAN_MAX_SIZE:8}
+        # 有界任务队列容量；单位：个任务；队列满后触发拒绝策略，由补偿任务重新投递
+        queue-capacity: ${SKILLHUB_REVIEW_SCAN_QUEUE_CAPACITY:100}
+      # 审核扫描分布式锁租约；单位：毫秒；锁在规定时间后自动过期释放，看门狗在剩余时间低于租约 1/3 时自动续期，用于集群防重
+      lock-ttl-ms: ${SKILLHUB_REVIEW_SCAN_LOCK_TTL_MS:60000}
+      # 审核扫描补偿任务配置：定时扫描并重新投递 pending、运行超时，以及所有扫描已结束且无阻塞失败但审核仍为 scanning 的记录；以下时间字段单位均为毫秒
+      recovery:
+        # 是否启用审核扫描补偿任务；true：启用，false：关闭；布尔值，无单位
+        enabled: ${SKILLHUB_REVIEW_SCAN_RECOVERY_ENABLED:true}
+        # 补偿任务执行间隔；单位：毫秒；上一轮执行结束后等待该时间再次执行
+        fixed-delay-ms: ${SKILLHUB_REVIEW_SCAN_RECOVERY_FIXED_DELAY_MS:60000}
+        # running 状态扫描记录的超时阈值；单位：毫秒；超过该时间仍处于 running 的扫描记录视为异常并重新投递
+        running-timeout-ms: ${SKILLHUB_REVIEW_SCAN_RUNNING_TIMEOUT_MS:900000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只暴露健康检查，用于探测 MySQL / Redis 等依赖状态
+        include: health
+  endpoint:
+    health:
+      # 默认不向外部暴露依赖明细
+      show-details: never
+
+logging:
+  level:
+    root: ${SKILLHUB_LOG_LEVEL_ROOT:info}
+    com.openjiuwen: ${SKILLHUB_LOG_LEVEL:info}

@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.governance.mapper.StatsMapper">
+
+    <resultMap id="OverviewResult" type="com.openjiuwen.governance.dto.StatsOverviewResponse">
+        <result column="total_assets" property="totalAssets"/>
+        <result column="published" property="published"/>
+        <result column="pending" property="pending"/>
+        <result column="total_groups" property="totalGroups"/>
+        <result column="total_access_keys" property="totalAccessKeys"/>
+        <result column="total_downloads" property="totalDownloads"/>
+        <result column="total_views" property="totalViews"/>
+        <result column="avg_rating" property="avgRating"/>
+        <result column="total_ratings" property="totalRatings"/>
+        <result column="feedback_open" property="feedbackOpen"/>
+    </resultMap>
+
+    <resultMap id="DailyCountResult" type="com.openjiuwen.governance.mapper.StatsDailyCount">
+        <result column="day" property="day"/>
+        <result column="day_count" property="count"/>
+    </resultMap>
+
+    <resultMap id="TopItemResult" type="com.openjiuwen.governance.dto.StatsTopItemResponse">
+        <result column="asset_id" property="assetId"/>
+        <result column="name" property="name"/>
+        <result column="display_name" property="displayName"/>
+        <result column="asset_type" property="assetType"/>
+        <result column="lifecycle" property="lifecycle"/>
+        <result column="group_id" property="groupId"/>
+        <result column="group_name" property="groupName"/>
+        <result column="group_type" property="groupType"/>
+        <result column="owner_id" property="ownerId"/>
+        <result column="access_key_id" property="accessKeyId"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="downloads" property="downloads"/>
+        <result column="views" property="views"/>
+        <result column="rating" property="rating"/>
+        <result column="rating_count" property="ratingCount"/>
+        <result column="member_count" property="memberCount"/>
+        <result column="grant_count" property="grantCount"/>
+        <result column="key_count" property="keyCount"/>
+        <result column="last_used_at" property="lastUsedAt"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <select id="selectOverview" resultMap="OverviewResult">
+        SELECT
+            (SELECT COUNT(*) FROM market_assets) AS total_assets,
+            (SELECT COUNT(*) FROM market_assets WHERE lifecycle = 'published') AS published,
+            (SELECT COUNT(*) FROM market_review_records WHERE status IN ('scanning', 'pending')) AS pending,
+            (SELECT COUNT(*) FROM market_groups) AS total_groups,
+            (SELECT COUNT(*) FROM market_group_access_keys) AS total_access_keys,
+            (SELECT COUNT(*) FROM download_events) AS total_downloads,
+            (SELECT COUNT(*) FROM view_events) AS total_views,
+            (SELECT COALESCE(AVG(score), 0) FROM market_reviews) AS avg_rating,
+            (SELECT COUNT(*) FROM market_reviews) AS total_ratings,
+            (SELECT COUNT(*) FROM market_feedbacks WHERE status = 'open') AS feedback_open
+    </select>
+
+    <select id="countDownloadsByDay" resultMap="DailyCountResult">
+        SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS day, COUNT(*) AS day_count
+        FROM download_events
+        WHERE create_time &gt;= #{from} AND create_time &lt; #{toExclusive}
+        GROUP BY DATE_FORMAT(create_time, '%Y-%m-%d')
+        ORDER BY day
+    </select>
+
+    <select id="countViewsByDay" resultMap="DailyCountResult">
+        SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS day, COUNT(*) AS day_count
+        FROM view_events
+        WHERE create_time &gt;= #{from} AND create_time &lt; #{toExclusive}
+        GROUP BY DATE_FORMAT(create_time, '%Y-%m-%d')
+        ORDER BY day
+    </select>
+
+    <select id="countNewAssetsByDay" resultMap="DailyCountResult">
+        SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS day, COUNT(*) AS day_count
+        FROM market_assets
+        WHERE create_time &gt;= #{from} AND create_time &lt; #{toExclusive}
+        GROUP BY DATE_FORMAT(create_time, '%Y-%m-%d')
+        ORDER BY day
+    </select>
+
+    <select id="countNewGroupsByDay" resultMap="DailyCountResult">
+        SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS day, COUNT(*) AS day_count
+        FROM market_groups
+        WHERE create_time &gt;= #{from} AND create_time &lt; #{toExclusive}
+        GROUP BY DATE_FORMAT(create_time, '%Y-%m-%d')
+        ORDER BY day
+    </select>
+
+    <select id="selectTopAssets" resultMap="TopItemResult">
+        SELECT
+            a.asset_id,
+            a.name,
+            a.display_name,
+            a.asset_type,
+            a.lifecycle,
+            COALESCE(d.downloads, 0) AS downloads,
+            COALESCE(v.views, 0) AS views,
+            COALESCE(r.rating, 0) AS rating,
+            COALESCE(r.rating_count, 0) AS rating_count,
+            a.create_time
+        FROM market_assets a
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS downloads
+            FROM download_events
+            <where>
+                <if test="from != null">create_time &gt;= #{from}</if>
+                <if test="toExclusive != null">AND create_time &lt; #{toExclusive}</if>
+            </where>
+            GROUP BY asset_id
+        ) d ON d.asset_id = a.asset_id
+        LEFT JOIN (
+            SELECT asset_id, COUNT(*) AS views
+            FROM view_events
+            <where>
+                <if test="from != null">create_time &gt;= #{from}</if>
+                <if test="toExclusive != null">AND create_time &lt; #{toExclusive}</if>
+            </where>
+            GROUP BY asset_id
+        ) v ON v.asset_id = a.asset_id
+        LEFT JOIN (
+            SELECT asset_id, AVG(score) AS rating, COUNT(*) AS rating_count
+            FROM market_reviews
+            GROUP BY asset_id
+        ) r ON r.asset_id = a.asset_id
+        ORDER BY downloads DESC, views DESC, a.asset_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectTopGroups" resultMap="TopItemResult">
+        SELECT
+            g.group_id,
+            g.name,
+            g.name AS group_name,
+            g.group_type,
+            g.owner_id,
+            COALESCE(m.member_count, 0) AS member_count,
+            COALESCE(gr.grant_count, 0) AS grant_count,
+            COALESCE(k.key_count, 0) AS key_count,
+            COALESCE(d.downloads, 0) AS downloads,
+            COALESCE(v.views, 0) AS views,
+            g.create_time
+        FROM market_groups g
+        LEFT JOIN (
+            SELECT group_id, COUNT(*) AS member_count
+            FROM market_group_members
+            GROUP BY group_id
+        ) m ON m.group_id = g.group_id
+        LEFT JOIN (
+            SELECT group_id, COUNT(*) AS grant_count
+            FROM market_group_skill_grants
+            GROUP BY group_id
+        ) gr ON gr.group_id = g.group_id
+        LEFT JOIN (
+            SELECT group_id, COUNT(*) AS key_count
+            FROM market_group_access_keys
+            GROUP BY group_id
+        ) k ON k.group_id = g.group_id
+        LEFT JOIN (
+            SELECT gr2.group_id, COUNT(DISTINCT de.download_event_id) AS downloads
+            FROM market_group_skill_grants gr2
+            JOIN download_events de
+              ON de.asset_id = gr2.asset_id
+             AND (gr2.version_id IS NULL OR de.version_id = gr2.version_id)
+            <where>
+                <if test="from != null">de.create_time &gt;= #{from}</if>
+                <if test="toExclusive != null">AND de.create_time &lt; #{toExclusive}</if>
+            </where>
+            GROUP BY gr2.group_id
+        ) d ON d.group_id = g.group_id
+        LEFT JOIN (
+            SELECT gr3.group_id, COUNT(DISTINCT ve.view_event_id) AS views
+            FROM market_group_skill_grants gr3
+            JOIN view_events ve ON ve.asset_id = gr3.asset_id
+            <where>
+                <if test="from != null">ve.create_time &gt;= #{from}</if>
+                <if test="toExclusive != null">AND ve.create_time &lt; #{toExclusive}</if>
+            </where>
+            GROUP BY gr3.group_id
+        ) v ON v.group_id = g.group_id
+        ORDER BY downloads DESC, views DESC, member_count DESC, g.group_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectTopKeys" resultMap="TopItemResult">
+        SELECT
+            k.access_key_id,
+            k.group_id,
+            g.name AS group_name,
+            k.name,
+            k.created_by,
+            k.last_used_at,
+            k.create_time
+        FROM market_group_access_keys k
+        LEFT JOIN market_groups g ON g.group_id = k.group_id
+        <where>
+            <if test="from != null">k.last_used_at &gt;= #{from}</if>
+            <if test="toExclusive != null">AND k.last_used_at &lt; #{toExclusive}</if>
+        </where>
+        ORDER BY k.last_used_at DESC, k.create_time DESC, k.access_key_id DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

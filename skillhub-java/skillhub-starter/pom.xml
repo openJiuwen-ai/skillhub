@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.openjiuwen</groupId>
+        <artifactId>skillhub</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>skillhub-starter</artifactId>
+    <name>skillhub-starter</name>
+    <description>启动装配：仅启动类与必要启动资源，不包含 Controller、DTO 或业务逻辑。</description>
+
+    <dependencies>
+        <!-- 模块迁移回归：验证启动扫描、业务接口及全部 Mapper XML 的实际装配 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- 启动回归使用隔离内存数据库，不连接或修改开发环境 MySQL -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 身份与访问控制模块 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-iam</artifactId>
+        </dependency>
+        <!-- 资产界面服务模块 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-marketplace</artifactId>
+        </dependency>
+        <!-- 资产开放服务模块 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-distribution</artifactId>
+        </dependency>
+        <!-- 运营治理模块 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-governance</artifactId>
+        </dependency>
+        <!-- Spring Web：REST 接口与内嵌 Tomcat 启动（排除默认 Logback，统一走 Log4j2） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- MySQL JDBC 驱动：运行期连接 MySQL -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- Lombok：简化启动类/配置类样板代码 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Spring Boot 打包与启动插件 -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.openjiuwen.starter.SkillHubApplication</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

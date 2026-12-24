@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.iam.mapper.MarketGroupAssetApprovalsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.iam.entity.MarketGroupAssetApprovals">
+        <id column="approval_id" property="approvalId"/>
+        <result column="group_id" property="groupId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="version_id" property="versionId"/>
+        <result column="applicant_id" property="applicantId"/>
+        <result column="status" property="status"/>
+        <result column="reject_reason" property="rejectReason"/>
+        <result column="reviewer_id" property="reviewerId"/>
+        <result column="review_time" property="reviewTime"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        approval_id, group_id, asset_id, version_id, applicant_id, status, reject_reason, reviewer_id, review_time, create_time
+    </sql>
+
+</mapper>

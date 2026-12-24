@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketReviewFlowsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketReviewFlows">
+        <id column="flow_step_id" property="flowStepId"/>
+        <result column="flow_id" property="flowId"/>
+        <result column="flow_name" property="flowName"/>
+        <result column="endpoint_id" property="endpointId"/>
+        <result column="sort_no" property="sortNo"/>
+        <result column="enabled" property="enabled"/>
+        <result column="block_on_fail" property="blockOnFail"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        flow_step_id, flow_id, flow_name, endpoint_id, sort_no, enabled, block_on_fail, created_by, create_time, update_by, update_time
+    </sql>
+
+    <resultMap id="FlowSummaryResultMap" type="com.openjiuwen.marketplace.entity.MarketReviewFlows">
+        <result column="flow_id" property="flowId"/>
+        <result column="flow_name" property="flowName"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <select id="selectFlowPage" resultMap="FlowSummaryResultMap">
+        SELECT flow_id,
+               MAX(flow_name) AS flow_name,
+               MIN(create_time) AS create_time
+        FROM market_review_flows
+        <where>
+            <if test="flowName != null and flowName != ''">
+                AND flow_name LIKE CONCAT_WS('', '%', #{flowName}, '%')
+            </if>
+        </where>
+        GROUP BY flow_id
+        <if test="enabled != null">
+            HAVING MAX(enabled) = #{enabled}
+        </if>
+        ORDER BY MAX(update_time) DESC, flow_id DESC
+    </select>
+
+</mapper>

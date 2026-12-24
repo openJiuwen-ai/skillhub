@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.common.data.mapper.MarketAssetsMapper">
+    <!-- 锁定资产后重新核验状态，防止追加版本与生命周期变更交错。 -->
+    <select id="selectForUpdate" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_assets WHERE asset_id = #{assetId} FOR UPDATE
+    </select>
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.common.data.entity.MarketAssets">
+        <id column="asset_id" property="assetId"/>
+        <result column="asset_type" property="assetType"/>
+        <result column="storage_mode" property="storageMode"/>
+        <result column="git_source_id" property="gitSourceId"/>
+        <result column="name" property="name"/>
+        <result column="display_name" property="displayName"/>
+        <result column="description" property="description"/>
+        <result column="publisher_id" property="publisherId"/>
+        <result column="category_id" property="categoryId"/>
+        <result column="tags" property="tags"/>
+        <result column="visibility" property="visibility"/>
+        <result column="lifecycle" property="lifecycle"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        asset_id, asset_type, storage_mode, git_source_id, name, display_name, description, publisher_id, category_id, tags, visibility, lifecycle, create_time, update_by, update_time
+    </sql>
+
+    <!-- 固定结构及绑定参数；状态过滤先于LIMIT，避免未过审资产占满降级候选。 -->
+    <select id="findSearchFallbackCandidates" resultMap="BaseResultMap">
+        SELECT a.asset_id
+        FROM market_assets a
+        WHERE a.lifecycle = 'published'
+          AND EXISTS (
+            SELECT 1 FROM market_asset_versions v
+            WHERE v.asset_id = a.asset_id
+              AND v.moderation_status = 'APPROVED'
+              AND v.publish_result = 'success'
+          )
+        <if test="assetType != null">AND a.asset_type = #{assetType}</if>
+        <if test="visibility != null">AND a.visibility = #{visibility}</if>
+        <if test="categoryId != null">AND a.category_id = #{categoryId}</if>
+          AND (a.display_name LIKE #{keyword} ESCAPE '!'
+            OR a.name LIKE #{keyword} ESCAPE '!'
+            OR a.description LIKE #{keyword} ESCAPE '!'
+            OR a.tags LIKE #{keyword} ESCAPE '!')
+        ORDER BY a.update_time DESC, a.asset_id ASC
+        LIMIT 50
+    </select>
+    <!-- 主键游标及固定批量上限，参数绑定，禁止动态拼接SQL。 -->
+    <select id="findIndexAssetIds" resultType="java.lang.String">
+        SELECT asset_id FROM market_assets
+        <if test="afterId != null">WHERE asset_id &gt; #{afterId}</if>
+        ORDER BY asset_id ASC LIMIT 100
+    </select>
+    <!-- 名称是普通筛选条件，不是身份；EXISTS避免关联导致重复，绑定参数按完整显示名匹配。 -->
+    <sql id="PublisherNameCondition">
+        <if test="query.publisherName != null">
+            AND EXISTS (
+                SELECT 1 FROM users publisher
+                WHERE publisher.user_id = a.publisher_id AND publisher.name = #{query.publisherName}
+            )
+        </if>
+    </sql>
+    <!-- COUNT及列表共用同一条件；EXISTS确保一个资产只出现一次，无需按版本JOIN去重。 -->
+    <sql id="MarketConditions">
+        WHERE a.visibility = 'public' AND a.lifecycle = 'published'
+          AND a.asset_type IN ('skill', 'swarmskill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group')
+          AND EXISTS (
+              SELECT 1 FROM market_asset_versions v WHERE v.asset_id = a.asset_id
+                AND v.moderation_status = 'APPROVED' AND v.publish_result = 'success'
+          )
+        <if test="query.categoryId != null">AND a.category_id = #{query.categoryId}</if>
+        <if test="query.assetType != null">AND a.asset_type = #{query.assetType}</if>
+        <include refid="PublisherNameCondition"/>
+        <!-- 标签大小写敏感、按逗号边界完整匹配；表达式由服务端quote，绝不接收用户正则。 -->
+        <foreach collection="query.tagPatterns" item="tagPattern">
+            AND REGEXP_LIKE(COALESCE(a.tags, ''), #{tagPattern}, 'c')
+        </foreach>
+        <if test="query.likeKeyword != null">
+            AND (a.display_name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.description LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.tags LIKE #{query.likeKeyword} ESCAPE '!')
+        </if>
+    </sql>
+    <select id="selectMarketPage" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_assets a
+        <include refid="MarketConditions"/>
+        ORDER BY a.update_time DESC, a.asset_id ASC
+    </select>
+    <!-- 归属取可信主体；仅新建draft且从未送审的资产，先选最新草稿再筛选/COUNT/LIMIT，避免多版本重复。 -->
+    <select id="selectDraftPage" resultMap="BaseResultMap">
+        SELECT a.asset_id, a.asset_type, a.storage_mode, a.git_source_id, a.name, a.display_name,
+               a.description, a.publisher_id, a.category_id, a.tags, a.visibility, a.lifecycle,
+               a.create_time, a.update_by, a.update_time
+        FROM market_assets a
+        JOIN market_asset_versions d ON d.version_id = (
+            SELECT v.version_id FROM market_asset_versions v
+            WHERE v.asset_id = a.asset_id AND v.moderation_status = #{draftStatus}
+              AND v.publish_result = #{pendingResult} AND v.review_record_id IS NULL
+            ORDER BY v.create_time DESC, v.version_id DESC LIMIT 1
+        )
+        WHERE a.publisher_id = #{publisherId}
+          AND a.asset_type IN ('skill', 'swarmskill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group')
+          AND a.lifecycle = 'draft'
+          AND NOT EXISTS (
+              SELECT 1 FROM market_asset_versions submitted
+              WHERE submitted.asset_id = a.asset_id
+                AND (submitted.moderation_status != #{draftStatus} OR submitted.publish_result != #{pendingResult}
+                     OR submitted.review_record_id IS NOT NULL)
+          )
+          AND a.visibility IN ('public', 'private')
+        <include refid="PublisherNameCondition"/>
+        <if test="query.categoryId != null">AND a.category_id = #{query.categoryId}</if>
+        <if test="query.assetType != null">AND a.asset_type = #{query.assetType}</if>
+        <foreach collection="query.tagPatterns" item="tagPattern">
+            AND REGEXP_LIKE(COALESCE(a.tags, ''), #{tagPattern}, 'c')
+        </foreach>
+        <if test="query.likeKeyword != null">
+            AND (a.display_name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.description LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.tags LIKE #{query.likeKeyword} ESCAPE '!')
+        </if>
+        ORDER BY d.create_time DESC, d.version_id DESC, a.asset_id ASC
+    </select>
+
+    <!-- 废弃资产是管理列表，不依赖公开有效版本；管理员范围只来自服务端当前角色。 -->
+    <select id="selectDeprecatedPage" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_assets a
+        WHERE a.lifecycle = 'deprecated'
+          AND a.visibility IN ('public', 'private')
+          AND a.asset_type IN ('skill', 'swarmskill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group')
+        <if test="!administrator">AND a.publisher_id = #{publisherId}</if>
+        <include refid="PublisherNameCondition"/>
+        <if test="query.categoryId != null">AND a.category_id = #{query.categoryId}</if>
+        <if test="query.assetType != null">AND a.asset_type = #{query.assetType}</if>
+        <foreach collection="query.tagPatterns" item="tagPattern">
+            AND REGEXP_LIKE(COALESCE(a.tags, ''), #{tagPattern}, 'c')
+        </foreach>
+        <if test="query.likeKeyword != null">
+            AND (a.display_name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.name LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.description LIKE #{query.likeKeyword} ESCAPE '!'
+              OR a.tags LIKE #{query.likeKeyword} ESCAPE '!')
+        </if>
+        ORDER BY a.update_time DESC, a.asset_id ASC
+    </select>
+
+    <select id="selectMarketCandidates" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_assets a
+        <include refid="MarketConditions"/>
+        AND a.asset_id IN
+        <foreach collection="assetIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+</mapper>

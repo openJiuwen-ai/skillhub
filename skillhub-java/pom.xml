@@ -1,0 +1,287 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.14</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.openjiuwen</groupId>
+    <artifactId>skillhub</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>skillhub</name>
+    <description>SkillHub多模块工程</description>
+
+    <modules>
+        <module>skillhub-common</module>
+        <module>skillhub-iam</module>
+        <module>skillhub-marketplace</module>
+        <module>skillhub-distribution</module>
+        <module>skillhub-governance</module>
+        <module>skillhub-starter</module>
+    </modules>
+
+    <properties>
+        <java.version>17</java.version>
+        <maven.compiler.release>17</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <skillhub.version>1.0.0-SNAPSHOT</skillhub.version>
+        <!-- MyBatis-Plus：实体/Mapper/Service 数据层 -->
+        <mybatis-plus.version>3.5.12</mybatis-plus.version>
+        <!-- Milvus Java SDK：向量检索 -->
+        <milvus-sdk-java.version>2.6.0</milvus-sdk-java.version>
+        <!-- Java 17 兼容的 BM25 引擎及中英文分词，两个组件保持同版本 -->
+        <lucene.version>9.12.3</lucene.version>
+        <!-- 索引构建跨实例互斥，使用Redis提供者，不新增MySQL锁表 -->
+        <shedlock.version>6.10.0</shedlock.version>
+        <!-- MySQL JDBC 驱动 -->
+        <mysql-connector-j.version>8.2.0</mysql-connector-j.version>
+        <!-- Lombok：实体类 getter/setter/builder -->
+        <lombok.version>1.18.32</lombok.version>
+        <!-- Redis Lettuce 连接池 -->
+        <commons-pool2.version>2.11.1</commons-pool2.version>
+        <!-- 资产 ZIP 安全读取：中央目录、Unix 属性与压缩统计 -->
+        <commons-compress.version>1.28.0</commons-compress.version>
+        <!-- Netty 版本对齐（S3 SDK / Milvus 传递依赖） -->
+        <netty.version>4.1.137.Final</netty.version>
+        <!-- AWS S3 SDK：对象存储（兼容 MinIO） -->
+        <aws-sdk.version>2.25.0</aws-sdk.version>
+        <!-- 以下为参考工程的 Spring/Tomcat 安全版本覆盖 -->
+        <spring-boot-autoconfigure.version>3.5.15</spring-boot-autoconfigure.version>
+        <spring-core.version>6.2.19</spring-core.version>
+        <spring-data-commons.version>3.5.12</spring-data-commons.version>
+        <spring-data-keyvalue.version>3.5.13</spring-data-keyvalue.version>
+        <tomcat-embed-core.version>10.1.56</tomcat-embed-core.version>
+        <tomcat-embed-websocket.version>10.1.55</tomcat-embed-websocket.version>
+        <micrometer-core.version>1.15.12</micrometer-core.version>
+        <!-- Milvus SDK 依赖的 gRPC / Protobuf 版本对齐 -->
+        <grpc-netty-shaded.version>1.75.0</grpc-netty-shaded.version>
+        <protobuf-java.version>3.25.5</protobuf-java.version>
+        <!-- Log4j2 日志版本（参考工程安全扫描对齐版本） -->
+        <log4j.version>2.25.5</log4j.version>
+        <!-- ShedLock：定时任务分布式锁（Redis LockProvider） -->
+        <shedlock.version>6.11.0</shedlock.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>net.javacrumbs.shedlock</groupId>
+                <artifactId>shedlock-provider-redis-spring</artifactId>
+                <version>${shedlock.version}</version>
+            </dependency>
+            <!-- 检索公共客户端：关键词索引与中文分词 -->
+            <dependency>
+                <groupId>org.apache.lucene</groupId>
+                <artifactId>lucene-core</artifactId>
+                <version>${lucene.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.lucene</groupId>
+                <artifactId>lucene-analysis-smartcn</artifactId>
+                <version>${lucene.version}</version>
+            </dependency>
+            <!-- SQL 集成测试使用内存数据库，版本沿用根工程继承的 Spring Boot BOM -->
+            <dependency>
+                <groupId>com.h2database</groupId>
+                <artifactId>h2</artifactId>
+                <version>${h2.version}</version>
+            </dependency>
+            <!-- Netty BOM：统一 S3 SDK 等传递依赖的 Netty 版本 -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Boot 自动配置模块版本对齐 -->
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-autoconfigure</artifactId>
+                <version>${spring-boot-autoconfigure.version}</version>
+            </dependency>
+            <!-- 内嵌 Tomcat 版本对齐 -->
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-core</artifactId>
+                <version>${tomcat-embed-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-websocket</artifactId>
+                <version>${tomcat-embed-websocket.version}</version>
+            </dependency>
+            <!-- Spring Framework 版本对齐 -->
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-core</artifactId>
+                <version>${spring-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-expression</artifactId>
+                <version>${spring-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-web</artifactId>
+                <version>${spring-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-webmvc</artifactId>
+                <version>${spring-core.version}</version>
+            </dependency>
+            <!-- Spring Data 版本对齐（Redis 依赖） -->
+            <dependency>
+                <groupId>org.springframework.data</groupId>
+                <artifactId>spring-data-commons</artifactId>
+                <version>${spring-data-commons.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.data</groupId>
+                <artifactId>spring-data-keyvalue</artifactId>
+                <version>${spring-data-keyvalue.version}</version>
+            </dependency>
+            <!-- 指标库版本对齐 -->
+            <dependency>
+                <groupId>io.micrometer</groupId>
+                <artifactId>micrometer-core</artifactId>
+                <version>${micrometer-core.version}</version>
+            </dependency>
+            <!-- Milvus SDK 依赖的 gRPC 传输实现 -->
+            <dependency>
+                <groupId>io.grpc</groupId>
+                <artifactId>grpc-netty-shaded</artifactId>
+                <version>${grpc-netty-shaded.version}</version>
+            </dependency>
+            <!-- Milvus SDK 依赖的 Protobuf 运行库 -->
+            <dependency>
+                <groupId>com.google.protobuf</groupId>
+                <artifactId>protobuf-java</artifactId>
+                <version>${protobuf-java.version}</version>
+            </dependency>
+            <!-- ShedLock：定时任务单实例锁 -->
+            <dependency>
+                <groupId>net.javacrumbs.shedlock</groupId>
+                <artifactId>shedlock-spring</artifactId>
+                <version>${shedlock.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.javacrumbs.shedlock</groupId>
+                <artifactId>shedlock-provider-redis-spring</artifactId>
+                <version>${shedlock.version}</version>
+            </dependency>
+
+            <!-- Log4j2 日志核心实现 -->
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-core</artifactId>
+                <version>${log4j.version}</version>
+            </dependency>
+            <!-- Log4j2 日志 API -->
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-api</artifactId>
+                <version>${log4j.version}</version>
+            </dependency>
+            <!-- Log4j2 与 SLF4J 适配 -->
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-slf4j2-impl</artifactId>
+                <version>${log4j.version}</version>
+            </dependency>
+            <!-- Log4j2 对 JUL 的桥接 -->
+            <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-jul</artifactId>
+                <version>${log4j.version}</version>
+            </dependency>
+
+            <!-- Lombok：实体类 getter/setter/builder -->
+            <dependency>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
+            </dependency>
+            <!-- MySQL JDBC 驱动 -->
+            <dependency>
+                <groupId>com.mysql</groupId>
+                <artifactId>mysql-connector-j</artifactId>
+                <version>${mysql-connector-j.version}</version>
+            </dependency>
+            <!-- MyBatis-Plus：实体/Mapper/Service 数据层 -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+            <!-- MyBatis-Plus 分页插件依赖（3.5.9+ PaginationInnerInterceptor 拆分到该模块） -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-jsqlparser</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+            <!-- Redis Lettuce 连接池 -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-pool2</artifactId>
+                <version>${commons-pool2.version}</version>
+            </dependency>
+            <!-- 资产 ZIP 安全读取 -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-compress</artifactId>
+                <version>${commons-compress.version}</version>
+            </dependency>
+            <!-- Milvus Java SDK：向量库 -->
+            <dependency>
+                <groupId>io.milvus</groupId>
+                <artifactId>milvus-sdk-java</artifactId>
+                <version>${milvus-sdk-java.version}</version>
+            </dependency>
+            <!-- AWS S3 SDK：对象存储（兼容 MinIO） -->
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>s3</artifactId>
+                <version>${aws-sdk.version}</version>
+            </dependency>
+
+            <!-- 模块间依赖版本统一管理 -->
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>skillhub-common</artifactId>
+                <version>${skillhub.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>skillhub-iam</artifactId>
+                <version>${skillhub.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>skillhub-marketplace</artifactId>
+                <version>${skillhub.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>skillhub-distribution</artifactId>
+                <version>${skillhub.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.openjiuwen</groupId>
+                <artifactId>skillhub-governance</artifactId>
+                <version>${skillhub.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

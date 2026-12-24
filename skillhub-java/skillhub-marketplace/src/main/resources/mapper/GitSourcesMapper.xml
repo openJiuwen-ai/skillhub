@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.GitSourcesMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.GitSources">
+        <id column="git_source_id" property="gitSourceId"/>
+        <result column="user_id" property="userId"/>
+        <result column="name" property="name"/>
+        <result column="repo_url" property="repoUrl"/>
+        <result column="ref" property="ref"/>
+        <result column="skills_subpath" property="skillsSubpath"/>
+        <result column="visibility_scope" property="visibilityScope"/>
+        <result column="enabled" property="enabled"/>
+        <result column="last_index_status" property="lastIndexStatus"/>
+        <result column="last_index_error" property="lastIndexError"/>
+        <result column="last_indexed_at" property="lastIndexedAt"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        git_source_id, user_id, name, repo_url, ref, skills_subpath, visibility_scope, enabled, last_index_status, last_index_error, last_indexed_at, create_time, update_by, update_time
+    </sql>
+
+</mapper>

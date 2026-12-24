@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketReviewRecordsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketReviewRecords">
+        <id column="review_record_id" property="reviewRecordId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="version_id" property="versionId"/>
+        <result column="flow_id" property="flowId"/>
+        <result column="flow_name" property="flowName"/>
+        <result column="status" property="status"/>
+        <result column="reviewer_id" property="reviewerId"/>
+        <result column="reject_reason" property="rejectReason"/>
+        <result column="reviewed_at" property="reviewedAt"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        review_record_id, asset_id, version_id, flow_id, flow_name, status, reviewer_id, reject_reason, reviewed_at, created_by, create_time, update_by, update_time
+    </sql>
+
+    <resultMap id="ReviewQueueResultMap" type="com.openjiuwen.marketplace.review.model.internal.ReviewQueueRow">
+        <result column="review_record_id" property="reviewRecordId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="asset_name" property="assetName"/>
+        <result column="version" property="version"/>
+        <result column="publisher_name" property="publisherName"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="status" property="status"/>
+    </resultMap>
+
+    <select id="selectReviewQueuePage" resultMap="ReviewQueueResultMap">
+        SELECT r.review_record_id,
+               r.asset_id,
+               a.display_name AS asset_name,
+               v.version,
+               p.name AS publisher_name,
+               r.create_time,
+               r.update_time,
+               r.status
+        FROM market_review_records r
+        LEFT JOIN market_assets a ON a.asset_id = r.asset_id
+        LEFT JOIN market_asset_versions v ON v.version_id = r.version_id
+        LEFT JOIN users p ON p.user_id = a.publisher_id
+        <where>
+            AND r.status IN ('scanning', 'pending')
+            <if test="assetType != null and assetType != ''">
+                AND a.asset_type = #{assetType}
+            </if>
+            <if test="status != null and status != ''">
+                AND r.status = #{status}
+            </if>
+            <if test="assetName != null and assetName != ''">
+                AND a.display_name LIKE CONCAT_WS('', '%', #{assetName}, '%')
+            </if>
+            <if test="publisherName != null and publisherName != ''">
+                AND p.name LIKE CONCAT_WS('', '%', #{publisherName}, '%')
+            </if>
+            <if test="submitStartTime != null">
+                AND r.create_time &gt;= #{submitStartTime}
+            </if>
+            <if test="submitEndTime != null">
+                AND r.create_time &lt;= #{submitEndTime}
+            </if>
+        </where>
+        ORDER BY CASE r.status
+                     WHEN 'scanning' THEN 1
+                     WHEN 'pending' THEN 2
+                     WHEN 'approved' THEN 3
+                     WHEN 'rejected' THEN 4
+                     ELSE 5
+                 END ASC,
+                 r.update_time DESC,
+                 r.review_record_id DESC
+    </select>
+
+</mapper>
