@@ -491,7 +491,9 @@ def build_simple_skill_staging(
     if not _is_valid_market_version_within_length(ver):
         raise ValueError("default_version must be semver x.y.z or git commit hex")
 
-    disp = (display_name or "").strip() or name
+    raw_display = fm.get("display_name")
+    fm_display = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else ""
+    disp = (display_name or "").strip() or fm_display or name
     plugin_data: dict[str, Any] = {
         "name": name,
         "version": ver,
@@ -559,13 +561,19 @@ def entry_to_publish_zip(
             if not _is_valid_market_version_within_length(v):
                 raise ValueError("resolved simple skill version must be semver x.y.z or git commit hex")
             simple_options = {"preserve_frontmatter": True} if allow_multi_asset else {}
+            raw_override_display = entry_overrides.get("display_name")
+            override_display = (
+                raw_override_display.strip()
+                if isinstance(raw_override_display, str) and raw_override_display.strip()
+                else None
+            )
             name, version = build_simple_skill_staging(
                 entry,
                 staging,
                 default_version=v,
                 default_author=default_author,
                 default_tags=default_tags,
-                display_name=None,
+                display_name=override_display,
                 **simple_options,
             )
         elif not allow_multi_asset:
