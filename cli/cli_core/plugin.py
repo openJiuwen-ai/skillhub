@@ -1057,7 +1057,7 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     plugin_yaml_path = root / "plugin.yaml"
     plugin_data: dict[str, Any] | None = None
     if plugin_yaml_path.is_file():
-        plugin_data = yaml.safe_load(plugin_yaml_path.read_text(encoding="utf-8"))
+        plugin_data = yaml.safe_load(plugin_yaml_path.read_text(encoding="utf-8-sig"))
         if not isinstance(plugin_data, dict):
             raise ValueError("plugin.yaml must be an object")
 
@@ -1288,7 +1288,7 @@ def _prepare_publish_zip_for_upload(
     plugin_yaml = plugin_root / "plugin.yaml"
     plugin_yaml_data: dict[str, Any] | None = None
     if plugin_yaml.is_file():
-        loaded = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+        loaded = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8-sig"))
         if isinstance(loaded, dict):
             plugin_yaml_data = loaded
 
@@ -1442,7 +1442,7 @@ def _resolve_runtime_for_install(plugin_root: Path) -> tuple[str, str, Path | No
     """Return ``(runtime_type, name, skill_src_dir)``; ``skill_src_dir`` is set only for skill/swarmskill."""
     plugin_yaml = plugin_root / "plugin.yaml"
     if plugin_yaml.is_file():
-        data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+        data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError("plugin.yaml must be an object")
         runtime_type = _runtime_type(data)
@@ -1776,7 +1776,7 @@ def plugin_describe_local(plugin_path: Path) -> dict[str, Any]:
     plugin_yaml = root / "plugin.yaml"
     if plugin_yaml.exists():
         try:
-            data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+            data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 result["name"] = data.get("name")
                 result["version"] = data.get("version")
@@ -1797,13 +1797,13 @@ def plugin_describe_local(plugin_path: Path) -> dict[str, Any]:
     readme_path = root / "README.md"
     if readme_path.is_file():
         try:
-            result["readme"] = readme_path.read_text(encoding="utf-8")
+            result["readme"] = readme_path.read_text(encoding="utf-8-sig")
         except Exception:
             result["readme"] = "(read failed)"
     changelog_path = root / "CHANGELOG.md"
     if changelog_path.is_file():
         try:
-            result["changelog"] = changelog_path.read_text(encoding="utf-8")
+            result["changelog"] = changelog_path.read_text(encoding="utf-8-sig")
         except Exception:
             result["changelog"] = "(read failed)"
     return result
