@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.common.data.mapper.MarketAssetVersionsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.common.data.entity.MarketAssetVersions">
+        <id column="version_id" property="versionId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="version" property="version"/>
+        <result column="changelog" property="changelog"/>
+        <result column="file_path" property="filePath"/>
+        <result column="file_size" property="fileSize"/>
+        <result column="artifact_sha256" property="artifactSha256"/>
+        <result column="moderation_status" property="moderationStatus"/>
+        <result column="publish_result" property="publishResult"/>
+        <result column="review_record_id" property="reviewRecordId"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        version_id, asset_id, version, changelog, file_path, file_size, artifact_sha256, moderation_status, publish_result, review_record_id, created_by, create_time, update_by, update_time
+    </sql>
+
+    <!-- update_time严格小于截止时间，刚好30天不清理；DRAFT/pending与审核中PENDING是不同状态。 -->
+    <select id="selectExpiredDraftIds" resultType="java.lang.String">
+        SELECT version_id FROM market_asset_versions
+        WHERE moderation_status = #{draftStatus} AND publish_result = #{pendingResult}
+          AND review_record_id IS NULL AND update_time &lt; #{cutoff}
+        <if test="afterId != null">AND version_id &gt; #{afterId}</if>
+        ORDER BY version_id ASC LIMIT #{limit}
+    </select>
+
+    <!-- 先锁资产再锁版本；只在数据库事务中调用，读取当前状态而非历史快照。 -->
+    <select id="selectForUpdate" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_asset_versions
+        WHERE version_id = #{versionId} FOR UPDATE
+    </select>
+
+    <!-- 资产锁先于全部版本锁，整体删除只使用当前锁定读结果。 -->
+    <select id="selectAllForUpdate" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_asset_versions
+        WHERE asset_id = #{assetId} ORDER BY version_id ASC FOR UPDATE
+    </select>
+
+    <!-- allVersions仅代表ID授权范围，普通公开访问仍须过滤不可用状态；管理标记由auth服务产生。 -->
+    <select id="selectVisiblePage" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/> FROM market_asset_versions
+        WHERE asset_id = #{scope.assetId}
+        <if test="!scope.allVersions">
+            <choose>
+                <when test="!scope.versionIds.isEmpty()">
+                    AND version_id IN
+                    <foreach collection="scope.versionIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                </when>
+                <otherwise>AND 1 = 0</otherwise>
+            </choose>
+        </if>
+        <if test="!includeUnavailable">
+            AND moderation_status = #{approvedStatus} AND publish_result = #{successResult}
+        </if>
+        ORDER BY create_time DESC, version_id DESC
+    </select>
+
+    <!-- 草稿定义与资产草稿分页一致，不能把较新的PENDING或已送审版本当成草稿。 -->
+    <select id="selectLatestDrafts" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM (
+            SELECT v.*, ROW_NUMBER() OVER (
+                PARTITION BY v.asset_id ORDER BY v.create_time DESC, v.version_id DESC
+            ) AS draft_rank
+            FROM market_asset_versions v
+            WHERE v.moderation_status = #{draftStatus} AND v.publish_result = #{pendingResult}
+              AND v.review_record_id IS NULL
+              AND v.asset_id IN
+              <foreach collection="assetIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ) drafts WHERE draft_rank = 1
+    </select>
+
+    <!-- 授权和状态条件必须位于窗口排名之前，避免先选全局最新再过滤导致错误丢失旧授权版本。 -->
+    <select id="selectLatestWithinScopes" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM (
+            SELECT v.*, ROW_NUMBER() OVER (
+                PARTITION BY v.asset_id ORDER BY v.create_time DESC, v.version_id DESC
+            ) AS version_rank
+            FROM market_asset_versions v
+            WHERE
+            <choose>
+                <when test="scopes != null and !scopes.isEmpty()">
+                    <foreach collection="scopes" item="scope" open="(" separator=" OR " close=")">
+                        (v.asset_id = #{scope.assetId}
+                        <if test="!scope.allVersions">
+                            <choose>
+                                <when test="!scope.versionIds.isEmpty()">
+                                    AND v.version_id IN
+                                    <foreach collection="scope.versionIds" item="versionId" open="(" separator="," close=")">
+                                        #{versionId}
+                                    </foreach>
+                                </when>
+                                <otherwise>AND 1 = 0</otherwise>
+                            </choose>
+                        </if>
+                        )
+                    </foreach>
+                </when>
+                <otherwise>1 = 0</otherwise>
+            </choose>
+            <if test="!includeUnavailable">
+                AND v.moderation_status = #{approvedStatus}
+                AND v.publish_result = #{successResult}
+            </if>
+        ) ranked_versions
+        WHERE version_rank = 1
+    </select>
+</mapper>

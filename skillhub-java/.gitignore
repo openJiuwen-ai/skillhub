@@ -1,0 +1,11 @@
+target/
+*.class
+*.log
+logs/
+.idea/
+*.iml
+.DS_Store
+data/search/
+.env
+.env.*
+!.env.example

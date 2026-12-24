@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.AssetDetailStatisticsMapper">
+    <resultMap id="StatisticsResult" type="com.openjiuwen.marketplace.detail.LocalAssetStatistics">
+        <result column="like_count" property="likeCount"/>
+        <result column="star_count" property="starCount"/>
+        <result column="review_count" property="reviewCount"/>
+        <result column="average_score" property="averageScore"/>
+        <result column="view_count" property="viewCount"/>
+        <result column="liked" property="liked"/>
+        <result column="starred" property="starred"/>
+    </resultMap>
+    <!-- 先各表独立聚合再组合，避免点赞×收藏×评价明细关联造成重复计数。 -->
+    <select id="selectStatistics" resultMap="StatisticsResult">
+        SELECT l.total AS like_count, s.total AS star_count, r.total AS review_count,
+               r.average_score, v.total AS view_count,
+               EXISTS(SELECT 1 FROM market_asset_likes WHERE asset_id = #{assetId} AND user_id = #{userId}) AS liked,
+               EXISTS(SELECT 1 FROM market_asset_stars WHERE asset_id = #{assetId} AND user_id = #{userId}) AS starred
+        FROM (SELECT COUNT(*) AS total FROM market_asset_likes WHERE asset_id = #{assetId}) l
+        CROSS JOIN (SELECT COUNT(*) AS total FROM market_asset_stars WHERE asset_id = #{assetId}) s
+        CROSS JOIN (SELECT COUNT(*) AS total, AVG(score) AS average_score FROM market_reviews WHERE asset_id = #{assetId}) r
+        CROSS JOIN (SELECT COUNT(*) AS total FROM view_events WHERE asset_id = #{assetId}) v
+    </select>
+</mapper>

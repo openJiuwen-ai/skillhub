@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketScanEndpointsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketScanEndpoints">
+        <id column="endpoint_id" property="endpointId"/>
+        <result column="name" property="name"/>
+        <result column="method" property="method"/>
+        <result column="url" property="url"/>
+        <result column="headers_json" property="headersJson"/>
+        <result column="body_template" property="bodyTemplate"/>
+        <result column="timeout_sec" property="timeoutSec"/>
+        <result column="retry_times" property="retryTimes"/>
+        <result column="enabled" property="enabled"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        endpoint_id, name, method, url, headers_json, body_template, timeout_sec, retry_times, enabled, created_by, create_time, update_by, update_time
+    </sql>
+
+</mapper>

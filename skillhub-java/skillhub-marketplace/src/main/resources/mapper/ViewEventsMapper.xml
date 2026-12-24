@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.ViewEventsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.ViewEvents">
+        <id column="view_event_id" property="viewEventId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="viewer_type" property="viewerType"/>
+        <result column="viewer_id" property="viewerId"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        view_event_id, asset_id, viewer_type, viewer_id, create_time
+    </sql>
+
+</mapper>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketAssetStarsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketAssetStars">
+        <id column="star_id" property="starId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="user_id" property="userId"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        star_id, asset_id, user_id, create_time
+    </sql>
+
+</mapper>

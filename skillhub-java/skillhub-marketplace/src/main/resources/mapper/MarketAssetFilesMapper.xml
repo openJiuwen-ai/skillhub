@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketAssetFilesMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketAssetFiles">
+        <id column="file_id" property="fileId"/>
+        <result column="version_id" property="versionId"/>
+        <result column="path" property="path"/>
+        <result column="file_size" property="fileSize"/>
+        <result column="file_sha256" property="fileSha256"/>
+        <result column="content_type" property="contentType"/>
+        <result column="is_icon" property="isIcon"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        file_id, version_id, path, file_size, file_sha256, content_type, is_icon, create_time
+    </sql>
+
+</mapper>

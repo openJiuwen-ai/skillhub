@@ -1,0 +1,117 @@
+#################################################
+## sit 环境配置
+## 所有值均支持环境变量覆盖
+#################################################
+server:
+  port: ${SKILLHUB_SERVER_PORT:8100}
+
+spring:
+  servlet:
+    multipart:
+      # 大文件落临时磁盘，管线仍按实际原始字节和解压字节执行独立校验。
+      file-size-threshold: ${SKILLHUB_MULTIPART_FILE_SIZE_THRESHOLD:0B}
+      max-file-size: ${SKILLHUB_MULTIPART_MAX_FILE_SIZE:512MB}
+      max-request-size: ${SKILLHUB_MULTIPART_MAX_REQUEST_SIZE:513MB}
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: "${SKILLHUB_DB_URL:jdbc:mysql://localhost:3306/skillhub_sit?characterEncoding=UTF-8&rewriteBatchedStatements=true&useSSL=false&serverTimezone=GMT%2B8}"
+    username: ${SKILLHUB_DB_USER:}
+    password: ${SKILLHUB_DB_PASSWORD:}
+    hikari:
+      minimum-idle: ${SKILLHUB_DB_POOL_MIN_IDLE:5}
+      maximum-pool-size: ${SKILLHUB_DB_POOL_MAX_SIZE:30}
+      idle-timeout: ${SKILLHUB_DB_POOL_IDLE_TIMEOUT:60000}
+      pool-name: ${SKILLHUB_DB_POOL_NAME:hikari-pool}
+      max-lifetime: ${SKILLHUB_DB_POOL_MAX_LIFETIME:1800000}
+      connection-timeout: ${SKILLHUB_DB_POOL_CONNECTION_TIMEOUT:10000}
+      connection-test-query: ${SKILLHUB_DB_POOL_CONNECTION_TEST_QUERY:select 1}
+      auto-commit: ${SKILLHUB_DB_POOL_AUTO_COMMIT:true}
+  data:
+    redis:
+      host: ${SKILLHUB_REDIS_HOST:localhost}
+      port: ${SKILLHUB_REDIS_PORT:6379}
+      database: ${SKILLHUB_REDIS_DB:14}
+      password: ${SKILLHUB_REDIS_PASSWORD:}
+      timeout: ${SKILLHUB_REDIS_TIMEOUT:10s}
+      lettuce:
+        pool:
+          max-active: ${SKILLHUB_REDIS_POOL_MAX_ACTIVE:8}
+          max-idle: ${SKILLHUB_REDIS_POOL_MAX_IDLE:8}
+          min-idle: ${SKILLHUB_REDIS_POOL_MIN_IDLE:0}
+          max-wait: ${SKILLHUB_REDIS_POOL_MAX_WAIT:-1ms}
+
+skillhub:
+  draft-cleanup:
+    # 过期草稿清理开关；同时要求storage.enabled=true，默认开启，可通过环境变量关闭。
+    enabled: ${SKILLHUB_DRAFT_CLEANUP_ENABLED:true}
+    # Spring六段cron，北京时间每日03:30执行；固定清理超过30天未更新且未送审的草稿。
+    cron: ${SKILLHUB_DRAFT_CLEANUP_CRON:0 30 3 * * *}
+    # 每批候选数量，范围1至100；逐条独立事务，不影响审核中版本。
+    batch-size: ${SKILLHUB_DRAFT_CLEANUP_BATCH_SIZE:100}
+  search:
+    # 检索公共客户端；配置Milvus密码后启用。关闭时公共门面仍可走MySQL LIKE。
+    enabled: ${SKILLHUB_SEARCH_ENABLED:true}
+    # OpenAI兼容embedding接口及模型，实际返回768维。
+    embedding-endpoint: ${SKILLHUB_SEARCH_EMBEDDING_ENDPOINT:http://localhost:8004/v1/embeddings}
+    embedding-model: ${SKILLHUB_SEARCH_EMBEDDING_MODEL:Dmeta-embedding-zh}
+    embedding-api-key: ${SKILLHUB_SEARCH_EMBEDDING_API_KEY:}
+    dimensions: ${SKILLHUB_SEARCH_DIMENSIONS:768}
+    # 固定维度模型省略dimensions请求字段，返回值仍严格核验维度。
+    send-dimensions: ${SKILLHUB_SEARCH_SEND_DIMENSIONS:false}
+    embedding-batch-size: ${SKILLHUB_SEARCH_EMBEDDING_BATCH_SIZE:16}
+    max-input-chars: ${SKILLHUB_SEARCH_MAX_INPUT_CHARS:4096}
+    # 批量构建调用期限；在线召回使用下面更短的总预算。
+    embedding-timeout: ${SKILLHUB_SEARCH_EMBEDDING_TIMEOUT:5s}
+    # Milvus 2.5.13，数据库skillhub已创建；此处与MinIO配置相互独立。
+    milvus-uri: ${SKILLHUB_SEARCH_MILVUS_URI:http://localhost:19530}
+    milvus-database: ${SKILLHUB_SEARCH_MILVUS_DATABASE:skillhub}
+    collection: ${SKILLHUB_SEARCH_COLLECTION:market_asset_vectors}
+    milvus-username: ${SKILLHUB_SEARCH_MILVUS_USERNAME:}
+    # Milvus 凭据仅通过环境变量注入，禁止将明文凭据提交到 Git。
+    milvus-password: ${SKILLHUB_SEARCH_MILVUS_PASSWORD:}
+    milvus-timeout: ${SKILLHUB_SEARCH_MILVUS_TIMEOUT:5s}
+    # 向量/BM25并行召回共享预算；MySQL回表另行观测，最终P95通过压测验证。
+    query-timeout: ${SKILLHUB_SEARCH_QUERY_TIMEOUT:500ms}
+    local-directory: ${SKILLHUB_SEARCH_LOCAL_DIRECTORY:./data/search}
+    query-threads: ${SKILLHUB_SEARCH_QUERY_THREADS:8}
+    query-queue-capacity: ${SKILLHUB_SEARCH_QUERY_QUEUE_CAPACITY:64}
+    # site_config中retrieval_rrf_*配置优先，JVM内缓存30秒；修改权重不触发重建。
+    rrf-k: ${SKILLHUB_SEARCH_RRF_K:60}
+    bm25-weight: ${SKILLHUB_SEARCH_BM25_WEIGHT:0.5}
+  validation:
+    # 资产包校验限制，包含 V3.1 规定上限与附加解析安全限制，均支持环境变量覆盖。
+    # 原始 ZIP 文件大小上限，单位字节；默认及最大值为 512 MiB。
+    max-compressed-bytes: ${SKILLHUB_VALIDATION_MAX_COMPRESSED_BYTES:536870912}
+    # ZIP 内所有文件实际解压后的总大小上限，单位字节；默认及最大值为 512 MiB。
+    max-uncompressed-bytes: ${SKILLHUB_VALIDATION_MAX_UNCOMPRESSED_BYTES:536870912}
+    # 普通文件数量上限，包含配置、脚本、图标等，不含目录；默认及最大值为 1000。
+    max-files: ${SKILLHUB_VALIDATION_MAX_FILES:1000}
+    # ZIP 条目总数上限，文件和目录均计数，防止大量空目录消耗资源；默认 2000，最多 10000。
+    max-entries: ${SKILLHUB_VALIDATION_MAX_ENTRIES:2000}
+    # 解压大小与实际压缩数据大小的比值上限，单个文件和整包均检查；默认及最大值为 50 倍。
+    max-compression-ratio: ${SKILLHUB_VALIDATION_MAX_COMPRESSION_RATIO:50}
+    # 单个被解析的 YAML/JSON 配置大小上限，如 plugin.yaml、manifest.json；默认 1 MiB，最多 4 MiB。
+    max-config-bytes: ${SKILLHUB_VALIDATION_MAX_CONFIG_BYTES:1048576}
+    # SKILL.md 开头 YAML frontmatter 的读取上限，不是整篇 Markdown 的大小；默认 64 KiB，最多 1 MiB。
+    max-frontmatter-bytes: ${SKILLHUB_VALIDATION_MAX_FRONTMATTER_BYTES:65536}
+    # YAML/JSON 结构最大嵌套深度，防止过深结构消耗解析资源；默认 50，最多 100。
+    max-depth: ${SKILLHUB_VALIDATION_MAX_DEPTH:50}
+    # YAML 语法节点数上限，键、值和集合等均计数，不等于行数；默认 10000，最多 100000。
+    max-yaml-nodes: ${SKILLHUB_VALIDATION_MAX_YAML_NODES:10000}
+    # 可选外层 icon.png 的大小上限，单位字节；默认 2 MiB，最多 4 MiB。
+    max-icon-bytes: ${SKILLHUB_VALIDATION_MAX_ICON_BYTES:2097152}
+  storage:
+    # 对象存储 S3 API 端口 9000，9001 为管理控制台；实际地址通过环境变量注入。
+    enabled: ${SKILLHUB_STORAGE_ENABLED:true}
+    endpoint: ${SKILLHUB_STORAGE_ENDPOINT:http://localhost:9000}
+    public-endpoint: ${SKILLHUB_STORAGE_PUBLIC_ENDPOINT:http://localhost:9000}
+    bucket: ${SKILLHUB_STORAGE_BUCKET:skillhub}
+    region: ${SKILLHUB_STORAGE_REGION:us-east-1}
+    # 访问凭据仅通过环境变量注入；均为空时使用 AWS 默认凭证链。
+    access-key: ${SKILLHUB_STORAGE_ACCESS_KEY:}
+    secret-key: ${SKILLHUB_STORAGE_SECRET_KEY:}
+    path-style: ${SKILLHUB_STORAGE_PATH_STYLE:true}
+    cleanup:
+      # 启用后每日回表清理超过宽限期的暂存和孤儿资产对象。
+      enabled: ${SKILLHUB_STORAGE_CLEANUP_ENABLED:true}
+      cron: ${SKILLHUB_STORAGE_CLEANUP_CRON:0 0 3 * * *}

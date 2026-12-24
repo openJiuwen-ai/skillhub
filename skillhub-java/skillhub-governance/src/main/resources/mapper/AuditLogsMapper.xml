@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.governance.mapper.AuditLogsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.governance.entity.AuditLogs">
+        <id column="audit_id" property="auditId"/>
+        <result column="object_type" property="objectType"/>
+        <result column="object_id" property="objectId"/>
+        <result column="object_name" property="objectName"/>
+        <result column="object_package" property="objectPackage"/>
+        <result column="object_version" property="objectVersion"/>
+        <result column="operation_type" property="operationType"/>
+        <result column="status" property="status"/>
+        <result column="operator_id" property="operatorId"/>
+        <result column="operator_name" property="operatorName"/>
+        <result column="source" property="source"/>
+        <result column="duration_ms" property="durationMs"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        audit_id, object_type, object_id, object_name, object_package, object_version, operation_type, status, operator_id, operator_name, source, duration_ms, create_time
+    </sql>
+
+</mapper>

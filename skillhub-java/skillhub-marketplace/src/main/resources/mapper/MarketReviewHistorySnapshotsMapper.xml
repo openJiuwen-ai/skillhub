@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.marketplace.mapper.MarketReviewHistorySnapshotsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.marketplace.entity.MarketReviewHistorySnapshots">
+        <id column="snapshot_id" property="snapshotId"/>
+        <result column="review_record_id" property="reviewRecordId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="asset_name" property="assetName"/>
+        <result column="asset_type" property="assetType"/>
+        <result column="version" property="version"/>
+        <result column="flow_id" property="flowId"/>
+        <result column="flow_name" property="flowName"/>
+        <result column="publisher_name" property="publisherName"/>
+        <result column="reviewer_name" property="reviewerName"/>
+        <result column="status" property="status"/>
+        <result column="reviewed_at" property="reviewedAt"/>
+        <result column="reject_reason" property="rejectReason"/>
+        <result column="submit_time" property="submitTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="detail_json" property="detailJson"/>
+        <result column="snapshot_time" property="snapshotTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        snapshot_id, review_record_id, asset_id, asset_name, asset_type, version, flow_id, flow_name,
+        publisher_name, reviewer_name, status, reviewed_at, reject_reason, submit_time, update_time,
+        detail_json, snapshot_time
+    </sql>
+
+    <select id="selectHistoryPage" resultMap="BaseResultMap">
+        SELECT snapshot_id,
+               review_record_id,
+               asset_id,
+               asset_name,
+               asset_type,
+               version,
+               flow_id,
+               flow_name,
+               publisher_name,
+               reviewer_name,
+               status,
+               reviewed_at,
+               reject_reason,
+               submit_time,
+               update_time,
+               snapshot_time
+        FROM market_review_history_snapshots
+        <where>
+            <if test="assetType != null and assetType != ''">
+                AND asset_type = #{assetType}
+            </if>
+            <if test="status != null and status != ''">
+                AND status = #{status}
+            </if>
+            <if test="assetName != null and assetName != ''">
+                AND asset_name LIKE CONCAT_WS('', '%', #{assetName}, '%')
+            </if>
+            <if test="publisherName != null and publisherName != ''">
+                AND publisher_name LIKE CONCAT_WS('', '%', #{publisherName}, '%')
+            </if>
+            <if test="reviewerName != null and reviewerName != ''">
+                AND reviewer_name LIKE CONCAT_WS('', '%', #{reviewerName}, '%')
+            </if>
+            <if test="submitStartTime != null">
+                AND submit_time &gt;= #{submitStartTime}
+            </if>
+            <if test="submitEndTime != null">
+                AND submit_time &lt;= #{submitEndTime}
+            </if>
+            <if test="reviewedStartTime != null">
+                AND reviewed_at &gt;= #{reviewedStartTime}
+            </if>
+            <if test="reviewedEndTime != null">
+                AND reviewed_at &lt;= #{reviewedEndTime}
+            </if>
+        </where>
+        ORDER BY reviewed_at DESC, snapshot_id DESC
+    </select>
+
+</mapper>

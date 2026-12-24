@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Log4j2 日志配置
+    status: Log4j2 自身日志级别；monitorInterval: 配置热更新检测间隔（秒）
+    日志目录、级别均支持环境变量覆盖
+-->
+<Configuration status="warn" monitorInterval="60">
+    <Properties>
+        <!--
+            日志输出格式：时间、级别、线程、链路ID、类名.方法:行号、消息。
+            %X{traceId} 来自 SLF4J MDC，由 TraceIdFilter 在请求入口写入并在请求结束时清理；
+            异步线程通过 TraceTaskDecorator 传递上下文。
+            Replace 元素对日志文本中 password / token / secret 等敏感键值做兜底打码，
+            业务日志仍应通过 SensitiveMasker / SensitiveLogMasker 主动脱敏。
+        -->
+        <Property name="pattern">[%d{yyyy-MM-dd HH:mm:ss.SSS}][%p][%t][%X{traceId}][%C.%M:%L] %m%n</Property>
+        <!-- 日志根目录，默认当前工作目录（项目根目录） -->
+        <Property name="logHome">${env:SKILLHUB_LOG_HOME:-.}</Property>
+        <!-- 日志子目录，默认 logs/skillhub -->
+        <Property name="logDir">${env:SKILLHUB_LOG_DIR:-logs/skillhub}</Property>
+        <!-- 应用名（日志文件名） -->
+        <Property name="appName">${env:SKILLHUB_LOG_APP_NAME:-skillhub}</Property>
+        <!-- 日志级别 -->
+        <Property name="logLevel">${env:SKILLHUB_LOG_LEVEL:-info}</Property>
+    </Properties>
+
+    <Appenders>
+        <!-- 控制台输出 -->
+        <Console name="console" target="SYSTEM_OUT">
+            <PatternLayout pattern="${pattern}" charset="UTF-8">
+                <Replace regex="(?i)(password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization)(\s*['&quot;]?\s*[:=]\s*['&quot;]?)([^'&quot;\s,;}]+)" replacement="$1$2******"/>
+            </PatternLayout>
+        </Console>
+
+        <!-- 文件输出：按天滚动，保留 30 天 -->
+        <RollingFile name="file"
+                     fileName="${logHome}/${logDir}/${appName}.log"
+                     filePattern="${logHome}/${logDir}/${appName}_%d{yyyy-MM-dd}.log">
+            <PatternLayout pattern="${pattern}" charset="UTF-8">
+                <Replace regex="(?i)(password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization)(\s*['&quot;]?\s*[:=]\s*['&quot;]?)([^'&quot;\s,;}]+)" replacement="$1$2******"/>
+            </PatternLayout>
+            <Policies>
+                <TimeBasedTriggeringPolicy modulate="true" interval="1"/>
+            </Policies>
+            <DefaultRolloverStrategy>
+                <Delete basePath="${logHome}/${logDir}" maxDepth="1">
+                    <IfFileName glob="${appName}_*.log"/>
+                    <IfLastModified age="${env:SKILLHUB_LOG_RETAIN_DAYS:-30}d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
+    </Appenders>
+
+    <Loggers>
+        <!-- 项目日志 -->
+        <Logger name="com.openjiuwen" level="${logLevel}" additivity="false">
+            <AppenderRef ref="console"/>
+            <AppenderRef ref="file"/>
+        </Logger>
+        <!-- 根日志 -->
+        <Root level="${logLevel}">
+            <AppenderRef ref="console"/>
+            <AppenderRef ref="file"/>
+        </Root>
+    </Loggers>
+</Configuration>

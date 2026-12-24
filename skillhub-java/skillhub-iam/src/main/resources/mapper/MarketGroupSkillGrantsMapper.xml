@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.openjiuwen.iam.mapper.MarketGroupSkillGrantsMapper">
+
+    <resultMap id="BaseResultMap" type="com.openjiuwen.iam.entity.MarketGroupSkillGrants">
+        <id column="grant_id" property="grantId"/>
+        <result column="group_id" property="groupId"/>
+        <result column="asset_id" property="assetId"/>
+        <result column="version_id" property="versionId"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        grant_id, group_id, asset_id, version_id, created_by, create_time, update_time
+    </sql>
+
+</mapper>

@@ -1,0 +1,1702 @@
+// 通用模块样式表
+// 提供项目中常用的布局、间距、文本、颜色等通用样式
+
+// 颜色系统
+// 主色调
+@primary-color: #336cfb; // 品牌色
+@primary-gradient: linear-gradient(144deg, #3bc9ff 0%, #000dff 100%);
+@primary-gradient-toBottom: linear-gradient(to bottom,
+    #3bc9ff 0%,
+    #000dff 100%);
+
+// 辅助色
+@auxiliary-red: #f15353; // 辅助色：状态/错误文字
+@auxiliary-green: #57a24c; // 辅助色：状态/成功文字
+@auxiliary-orange: #f5924e; // 辅助色：状态/警告文字
+@auxiliary-blue: #1890ff; // 辅助色：浅蓝色/链接标签
+
+// 文本颜色
+@text-primary: #1f2022; // 主要文本
+@text-secondary: rgba(31, 32, 34, 0.7); // 次要标题 ~70%
+@text-hint: rgba(31, 32, 34, 0.5); // 提示语 ~50%
+@text-disabled: rgba(31, 32, 34, 0.3); // 占位符 ~30%
+@text-divider: rgba(31, 32, 34, 0.15); // 分割线 ~15%
+@text-blue: @primary-color;
+
+// 背景颜色
+@bg-primary: #ffffff;
+@bg-secondary: #f6f8fb;
+@bg-think: #dbe8fc;
+@bg-hover: #cecece;
+@bg-disabled: #eeeeee;
+
+// 边框颜色
+@border-color: #eeeeee;
+@border-focus: #5088ff;
+@border-disabled: #afb1b6;
+
+// 状态颜色
+@success-color: #57a24c; // 与辅助色保持一致
+@warning-color: #f5924e; // 与辅助色保持一致
+@error-color: #f15353; // 与辅助色保持一致
+@info-color: #336cfb; // 使用品牌色
+
+// 间距系统
+// 使用 .m-{方向}-{大小} 的命名方式
+// 方向: t(top), r(right), b(bottom), l(left), x(水平), y(垂直), a(all)
+// 大小: xs(4px), sm(8px), md(16px), lg(24px), xl(32px), xxl(48px)
+
+// 外边距 - 全部方向
+.m-a-xs {
+  margin: 4px;
+}
+
+.m-a-sm {
+  margin: 8px;
+}
+
+.m-a-md {
+  margin: 16px;
+}
+
+.m-a-lg {
+  margin: 24px;
+}
+
+.m-a-xl {
+  margin: 32px;
+}
+
+.m-a-xxl {
+  margin: 48px;
+}
+
+// 外边距 - 上
+.m-t-xs {
+  margin-top: 4px;
+}
+
+.m-t-sm {
+  margin-top: 8px;
+}
+
+.m-t-md {
+  margin-top: 16px;
+}
+
+.m-t-lg {
+  margin-top: 24px;
+}
+
+.m-t-xl {
+  margin-top: 32px;
+}
+
+.m-t-xxl {
+  margin-top: 48px;
+}
+
+// 外边距 - 右
+.m-r-xs {
+  margin-right: 4px;
+}
+
+.m-r-sm {
+  margin-right: 8px;
+}
+
+.m-r-md {
+  margin-right: 16px;
+}
+
+.m-r-lg {
+  margin-right: 24px;
+}
+
+.m-r-xl {
+  margin-right: 32px;
+}
+
+.m-r-xxl {
+  margin-right: 48px;
+}
+
+// 外边距 - 下
+.m-b-xs {
+  margin-bottom: 4px;
+}
+
+.m-b-sm {
+  margin-bottom: 8px;
+}
+
+.m-b-md {
+  margin-bottom: 16px;
+}
+
+.m-b-lg {
+  margin-bottom: 24px;
+}
+
+.m-b-xl {
+  margin-bottom: 32px;
+}
+
+.m-b-xxl {
+  margin-bottom: 48px;
+}
+
+// 外边距 - 左
+.m-l-xs {
+  margin-left: 4px;
+}
+
+.m-l-sm {
+  margin-left: 8px;
+}
+
+.m-l-md {
+  margin-left: 16px;
+}
+
+.m-l-lg {
+  margin-left: 24px;
+}
+
+.m-l-xl {
+  margin-left: 32px;
+}
+
+.m-l-xxl {
+  margin-left: 48px;
+}
+
+// 外边距 - 水平方向
+.m-x-xs {
+  margin-left: 4px;
+  margin-right: 4px;
+}
+
+.m-x-sm {
+  margin-left: 8px;
+  margin-right: 8px;
+}
+
+.m-x-md {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+
+.m-x-lg {
+  margin-left: 24px;
+  margin-right: 24px;
+}
+
+.m-x-xl {
+  margin-left: 32px;
+  margin-right: 32px;
+}
+
+.m-x-xxl {
+  margin-left: 48px;
+  margin-right: 48px;
+}
+
+// 外边距 - 垂直方向
+.m-y-xs {
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.m-y-sm {
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+
+.m-y-md {
+  margin-top: 16px;
+  margin-bottom: 16px;
+}
+
+.m-y-lg {
+  margin-top: 24px;
+  margin-bottom: 24px;
+}
+
+.m-y-xl {
+  margin-top: 32px;
+  margin-bottom: 32px;
+}
+
+.m-y-xxl {
+  margin-top: 48px;
+  margin-bottom: 48px;
+}
+
+// 内边距 - 全部方向
+.p-a-xs {
+  padding: 4px;
+}
+
+.p-a-sm {
+  padding: 8px;
+}
+
+.p-a-md {
+  padding: 16px;
+}
+
+.p-a-lg {
+  padding: 24px;
+}
+
+.p-a-xl {
+  padding: 32px;
+}
+
+.p-a-xxl {
+  padding: 48px;
+}
+
+// 内边距 - 上
+.p-t-xs {
+  padding-top: 4px;
+}
+
+.p-t-sm {
+  padding-top: 8px;
+}
+
+.p-t-md {
+  padding-top: 16px;
+}
+
+.p-t-lg {
+  padding-top: 24px;
+}
+
+.p-t-xl {
+  padding-top: 32px;
+}
+
+.p-t-xxl {
+  padding-top: 48px;
+}
+
+// 内边距 - 右
+.p-r-xs {
+  padding-right: 4px;
+}
+
+.p-r-sm {
+  padding-right: 8px;
+}
+
+.p-r-md {
+  padding-right: 16px;
+}
+
+.p-r-lg {
+  padding-right: 24px;
+}
+
+.p-r-xl {
+  padding-right: 32px;
+}
+
+.p-r-xxl {
+  padding-right: 48px;
+}
+
+// 内边距 - 下
+.p-b-xs {
+  padding-bottom: 4px;
+}
+
+.p-b-sm {
+  padding-bottom: 8px;
+}
+
+.p-b-md {
+  padding-bottom: 16px;
+}
+
+.p-b-lg {
+  padding-bottom: 24px;
+}
+
+.p-b-xl {
+  padding-bottom: 32px;
+}
+
+.p-b-xxl {
+  padding-bottom: 48px;
+}
+
+// 内边距 - 左
+.p-l-xs {
+  padding-left: 4px;
+}
+
+.p-l-sm {
+  padding-left: 8px;
+}
+
+.p-l-md {
+  padding-left: 16px;
+}
+
+.p-l-lg {
+  padding-left: 24px;
+}
+
+.p-l-xl {
+  padding-left: 32px;
+}
+
+.p-l-xxl {
+  padding-left: 48px;
+}
+
+// 内边距 - 水平方向
+.p-x-xs {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.p-x-sm {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.p-x-md {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.p-x-lg {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+.p-x-xl {
+  padding-left: 32px;
+  padding-right: 32px;
+}
+
+.p-x-xxl {
+  padding-left: 48px;
+  padding-right: 48px;
+}
+
+// 内边距 - 垂直方向
+.p-y-xs {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.p-y-sm {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.p-y-md {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+
+.p-y-lg {
+  padding-top: 24px;
+  padding-bottom: 24px;
+}
+
+.p-y-xl {
+  padding-top: 32px;
+  padding-bottom: 32px;
+}
+
+.p-y-xxl {
+  padding-top: 48px;
+  padding-bottom: 48px;
+}
+
+// 字体系统
+// 字体颜色，大小，粗细
+
+// 字体大小 - 根据UI规范
+.font-xs {
+  font-size: 12px;
+}
+
+// 提示语、占位符
+.font-sm {
+  font-size: 14px;
+}
+
+// 二级标题
+.font-md {
+  font-size: 16px;
+}
+
+// 一级标题
+.font-lg {
+  font-size: 18px;
+}
+
+// 重要标题 ~70%
+.font-xl {
+  font-size: 20px;
+}
+
+// 导航标题
+.font-xxl {
+  font-size: 24px;
+}
+
+// 字体粗细
+.font-thin {
+  font-weight: 300;
+}
+
+.font-normal {
+  font-weight: 400;
+}
+
+.font-medium {
+  font-weight: 500;
+}
+
+.font-bold {
+  font-weight: 600;
+}
+
+.font-bolder {
+  font-weight: 700;
+}
+
+.font-italic {
+  font-style: italic;
+  font-weight: 400;
+  font-size: 12px;
+  color: @text-hint;
+}
+
+// 文本对齐
+.text-left {
+  text-align: left;
+}
+
+.text-center {
+  text-align: center;
+}
+
+.text-right {
+  text-align: right;
+}
+
+// 文本颜色
+.text-primary {
+  color: @text-primary;
+}
+
+.text-prompt,
+.text-secondary {
+  color: @text-secondary;
+}
+
+.text-hint {
+  color: @text-hint;
+}
+
+.text-disabled {
+  color: @text-disabled;
+}
+
+.text-divider {
+  color: @text-divider;
+}
+
+.text-white {
+  color: #ffffff;
+}
+
+.text-brand {
+  color: @primary-color;
+}
+
+.text-auxiliary {
+  color: @auxiliary-green;
+}
+
+.text-success {
+  color: @success-color;
+}
+
+.text-warning {
+  color: @warning-color;
+}
+
+.text-error {
+  color: @error-color;
+}
+
+.text-info {
+  color: @info-color;
+}
+
+.text-blue {
+  color: @text-blue;
+}
+
+.text-though {
+  text-decoration: line-through;
+  color: @text-disabled;
+}
+
+// UI规范文本样式
+// 导航标题
+.navigation-title {
+  font-weight: 400;
+  font-size: 20px;
+  color: @text-primary;
+  font-style: normal;
+}
+
+// 重要标题
+.topic-text {
+  font-weight: 400;
+  font-size: 18px;
+  color: @text-secondary;
+  font-style: normal;
+}
+
+// 一级标题
+.main-heading {
+  font-weight: 600;
+  font-size: 16px;
+  color: @text-primary;
+  font-style: normal;
+}
+
+// 二级标题
+.sub-heading {
+  font-weight: 400;
+  font-size: 14px;
+  color: @text-primary;
+  font-style: normal;
+}
+
+// 提示语
+.prompt {
+  font-weight: 400;
+  font-size: 12px;
+  color: @text-hint;
+  font-style: normal;
+}
+
+// 占位符
+.place-holder {
+  font-weight: 400;
+  font-size: 12px;
+  color: @text-disabled;
+  font-style: normal;
+}
+
+// 文本溢出处理
+.text-ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.text-ellipsis-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.text-ellipsis-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+// 弹性布局
+.flex {
+  display: flex;
+}
+
+.inline-flex {
+  display: inline-flex;
+}
+
+.flex-row {
+  flex-direction: row;
+}
+
+.flex-column {
+  flex-direction: column;
+}
+
+.flex-wrap {
+  flex-wrap: wrap;
+}
+
+.flex-nowrap {
+  flex-wrap: nowrap;
+}
+
+.flex-1 {
+  flex: 1;
+}
+
+.flex-auto {
+  flex: auto;
+}
+
+.flex-none {
+  flex: none;
+}
+
+// 主轴对齐方式
+.justify-start {
+  justify-content: flex-start;
+}
+
+.justify-end {
+  justify-content: flex-end;
+}
+
+.justify-center {
+  justify-content: center;
+}
+
+.justify-between {
+  justify-content: space-between;
+}
+
+.justify-around {
+  justify-content: space-around;
+}
+
+.justify-evenly {
+  justify-content: space-evenly;
+}
+
+// 交叉轴对齐方式
+.items-start {
+  align-items: flex-start;
+}
+
+.items-end {
+  align-items: flex-end;
+}
+
+.items-center {
+  align-items: center;
+}
+
+.items-baseline {
+  align-items: baseline;
+}
+
+.items-stretch {
+  align-items: stretch;
+}
+
+// 自身在交叉轴上的对齐方式
+.self-start {
+  align-self: flex-start;
+}
+
+.self-end {
+  align-self: flex-end;
+}
+
+.self-center {
+  align-self: center;
+}
+
+.self-baseline {
+  align-self: baseline;
+}
+
+.self-stretch {
+  align-self: stretch;
+}
+
+// 间隙
+.gap-xs {
+  gap: 4px;
+}
+
+.gap-sm {
+  gap: 8px;
+}
+
+.gap-md {
+  gap: 16px;
+}
+
+.gap-lg {
+  gap: 24px;
+}
+
+.gap-xl {
+  gap: 32px;
+}
+
+// 宽度
+.w-full {
+  width: 100%;
+}
+
+.w-half {
+  width: 50%;
+}
+
+.w-third {
+  width: 33.333333%;
+}
+
+.w-quarter {
+  width: 25%;
+}
+
+.w-auto {
+  width: auto;
+}
+
+// 高度
+.h-full {
+  height: 100%;
+}
+
+.h-half {
+  height: 50%;
+}
+
+.h-auto {
+  height: auto;
+}
+
+// 定位
+.relative {
+  position: relative;
+}
+
+.absolute {
+  position: absolute;
+}
+
+.fixed {
+  position: fixed;
+}
+
+.sticky {
+  position: sticky;
+}
+
+// 圆角
+.rounded-xs {
+  border-radius: 2px;
+}
+
+.rounded-sm {
+  border-radius: 4px;
+}
+
+.rounded-md {
+  border-radius: 6px;
+}
+
+.rounded-lg {
+  border-radius: 8px;
+}
+
+.rounded-xl {
+  border-radius: 12px;
+}
+
+.rounded-full {
+  border-radius: 9999px;
+}
+
+// 阴影
+.shadow-sm {
+  box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+}
+
+.shadow-md {
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1),
+    0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+
+.shadow-lg {
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1),
+    0 4px 6px -2px rgba(0, 0, 0, 0.05);
+}
+
+.shadow-xl {
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1),
+    0 10px 10px -5px rgba(0, 0, 0, 0.04);
+}
+
+// 品牌色阴影
+.shadow-brand {
+  box-shadow: 0 4px 12px 0 rgba(0, 30, 106, 0.14) !important;
+}
+
+.shadow-top {
+  box-shadow: 0 -4px 12px 0 rgba(0, 30, 106, 0.14);
+}
+
+.shadow-bottom {
+  box-shadow: 0 4px 12px 0 rgba(0, 30, 106, 0.14);
+}
+
+// 背景颜色
+.bg-primary {
+  background-color: @bg-primary;
+}
+
+.bg-secondary {
+  background-color: @bg-secondary;
+}
+
+.bg-disabled {
+  background-color: @bg-disabled;
+}
+
+.bg-brand {
+  background-color: @primary-color;
+}
+
+.bg-brand-gradient {
+  background: @primary-gradient;
+}
+
+.bg-success {
+  background-color: @success-color;
+}
+
+.bg-warning {
+  background-color: @warning-color;
+}
+
+.bg-error {
+  background-color: @error-color;
+}
+
+.bg-info {
+  background-color: @info-color;
+}
+
+// 边框
+.border {
+  border: 1px solid @border-color;
+}
+
+.border-t {
+  border-top: 1px solid @border-color;
+}
+
+.border-r {
+  border-right: 1px solid @border-color;
+}
+
+.border-b {
+  border-bottom: 1px solid @border-color;
+}
+
+.border-l {
+  border-left: 1px solid @border-color;
+}
+
+// 边框颜色
+.border-primary {
+  border-color: @primary-color;
+}
+
+.border-focus {
+  border-color: @border-focus;
+}
+
+.border-disabled {
+  border-color: @border-disabled;
+}
+
+.border-success {
+  border-color: @success-color;
+}
+
+.border-warning {
+  border-color: @warning-color;
+}
+
+.border-error {
+  border-color: @error-color;
+}
+
+// 鼠标样式
+.cursor-pointer {
+  cursor: pointer;
+}
+
+.cursor-not-allowed {
+  cursor: not-allowed;
+}
+
+.cursor-text {
+  cursor: text;
+}
+
+.cursor-move {
+  cursor: move;
+}
+
+.cursor-grab {
+  cursor: grab;
+}
+
+// 过渡效果
+.transition {
+  transition: all 0.3s ease;
+}
+
+.transition-fast {
+  transition: all 0.15s ease;
+}
+
+.transition-slow {
+  transition: all 0.5s ease;
+}
+
+// 可见性
+.visible {
+  visibility: visible;
+}
+
+.invisible {
+  visibility: hidden;
+}
+
+// 显示
+.block {
+  display: block;
+}
+
+.inline-block {
+  display: inline-block;
+}
+
+.inline {
+  display: inline;
+}
+
+.hidden {
+  display: none;
+}
+
+// 溢出处理
+.overflow-auto {
+  overflow: auto;
+}
+
+.overflow-hidden {
+  overflow: hidden;
+}
+
+.overflow-visible {
+  overflow: visible;
+}
+
+.overflow-scroll {
+  overflow: scroll;
+}
+
+.overflow-x-auto {
+  overflow-x: auto;
+}
+
+.overflow-y-auto {
+  overflow-y: auto;
+}
+
+.overflow-x-hidden {
+  overflow-x: hidden;
+}
+
+.overflow-y-hidden {
+  overflow-y: hidden;
+}
+
+// 动画
+.fade-in {
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.fade-out {
+  animation: fadeOut 0.3s ease-in-out;
+}
+
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+.slide-up {
+  animation: slideUp 0.3s ease-in-out;
+}
+
+@keyframes slideUp {
+  from {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.slide-down {
+  animation: slideDown 0.3s ease-in-out;
+}
+
+@keyframes slideDown {
+  from {
+    transform: translateY(-20px);
+    opacity: 0;
+  }
+
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+// 按钮基础样式
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-weight: 400;
+  font-size: 14px;
+  padding: 0 16px;
+  height: 36px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+
+  &:hover {
+    opacity: 0.9;
+  }
+
+  &:active {
+    opacity: 0.8;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+// 主按钮 - 蓝色渐变
+.btn-primary {
+  background: @primary-gradient;
+  color: white;
+  width: 130px;
+  height: 36px;
+}
+
+.btn-primary:hover {
+  color: white;
+}
+
+// 次按钮 - 白底蓝边
+.btn-secondary {
+  background: white;
+  border: 1px solid @primary-color;
+  color: @primary-color;
+  width: 130px;
+  height: 36px;
+}
+
+// 禁用按钮 - 蓝色渐变半透明
+.btn-disabled {
+  background: @primary-gradient;
+  opacity: 0.5;
+  color: white;
+  width: 130px;
+  height: 36px;
+  cursor: not-allowed;
+}
+
+// 禁用按钮 - 白色
+.btn-disabled-white {
+  background: #ffffff;
+  border: 1px solid #afb1b6;
+  color: #afb1b6;
+  width: 130px;
+  height: 36px;
+  cursor: not-allowed;
+}
+
+// 危险按钮
+.btn-danger {
+  background: white;
+  border: 1px solid @auxiliary-red;
+  color: @auxiliary-red;
+  width: 130px;
+  height: 36px;
+}
+
+// 表单操作按钮 - 取消
+.btn-cancel {
+  width: 130px;
+  height: 44px;
+  background: #ffffff;
+  border-radius: 6px;
+  border: 1px solid @primary-color;
+  color: @primary-color;
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 14px;
+  text-align: center;
+}
+
+// 表单操作按钮 - 确认
+.btn-confirm {
+  width: 130px;
+  height: 44px;
+  background: @primary-gradient;
+  border-radius: 6px;
+  color: #ffffff;
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 14px;
+  text-align: center;
+}
+
+// 文本按钮
+.btn-text {
+  background: transparent;
+  color: @primary-color;
+  border: none;
+
+  &:hover {
+    background: rgba(51, 108, 251, 0.05);
+  }
+}
+
+// 导航标题
+.navigation_title {
+  font-weight: 400;
+  font-size: 20px;
+  color: #1f2022;
+  font-style: normal;
+}
+
+// 表单元素通用样式
+// 输入框
+.form-control {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid @border-color;
+  border-radius: 6px;
+  font-size: 14px;
+  background: #f6f8fb;
+  transition: all 0.3s ease;
+
+  &:focus {
+    border-color: @border-focus;
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(80, 136, 255, 0.2);
+  }
+
+  &:disabled {
+    background-color: @bg-disabled;
+    cursor: not-allowed;
+  }
+}
+
+// 输入框状态
+.input-default {
+  border: 1px solid @border-color;
+  background: #f6f8fb;
+}
+
+.input-focus {
+  border: 1px solid @border-focus;
+  background: #f6f8fb;
+}
+
+.input-disabled {
+  border: 1px solid @border-disabled;
+  background: @bg-disabled;
+  color: @text-disabled;
+}
+
+.input-error {
+  border: 1px solid @error-color;
+  background: #f6f8fb;
+}
+
+// 搜索框
+.search-input {
+  width: 340px;
+  height: 36px;
+  // background: #f6f8fb;
+  border-radius: 23px;
+  border: 1px solid #eeeeee;
+  padding: 0 12px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.search-input :v-deep .ant-input {
+  // background: #f6f8fb;
+  /* 确保外层输入框容器背景 */
+  padding-left: 12px;
+  background: rgba(0, 0, 0, 0);
+  /* 调整内边距，让图标与文字间距合理 */
+  .ant-input:focus{
+    border:none;
+    box-shadow: none;
+  }
+}
+// 单选框
+.radio-group {
+  display: flex;
+
+  gap: 16px;
+}
+
+.radio-item {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.radio-default {
+  border: 1px solid @border-color;
+}
+
+.radio-checked {
+  border: 1px solid @primary-color;
+}
+
+.radio-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+// 多选框
+.checkbox-group {
+  display: flex;
+  gap: 16px;
+}
+
+.checkbox-item {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.checkbox-default {
+  border: 1px solid @border-color;
+}
+
+.checkbox-checked {
+  background: @primary-color;
+  border: 1px solid @primary-color;
+}
+
+.checkbox-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+// 标签
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 4px;
+  background-color: @bg-secondary;
+  color: @text-secondary;
+}
+
+.tag-primary {
+  background-color: rgba(51, 108, 251, 0.1);
+  color: @primary-color;
+}
+
+.tag-success {
+  background-color: rgba(82, 196, 26, 0.1);
+  color: @success-color;
+}
+
+.tag-warning {
+  background-color: rgba(250, 173, 20, 0.1);
+  color: @warning-color;
+}
+
+.tag-error {
+  background-color: rgba(245, 34, 45, 0.1);
+  color: @error-color;
+}
+
+// 徽标
+.badge {
+  display: inline-block;
+  min-width: 20px;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 6px;
+  font-size: 12px;
+  text-align: center;
+  border-radius: 10px;
+  background-color: @error-color;
+  color: white;
+}
+
+.badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  background-color: @error-color;
+}
+
+// 底部渐变边框
+.border-bottom-gradient {
+  position: relative;
+  display: inline-block;
+  padding: 3px 0;
+
+  &::before {
+    content: "";
+    position: absolute;
+    top: 21px;
+    right: -3px;
+    bottom: 4px;
+    left: -2px;
+    z-index: -2;
+    border-radius: inherit;
+    background: @primary-gradient;
+  }
+}
+
+// 底部渐变边框-从左到右渐变
+.border-bottom-gradient-lr {
+  .border-bottom-gradient();
+
+  &::before {
+    background: @primary-gradient;
+  }
+}
+
+// 底部渐变边框-从上到下渐变
+.border-bottom-gradient-tb {
+  .border-bottom-gradient();
+
+  &::before {
+    background: @primary-gradient-toBottom;
+  }
+}
+
+// 常用组合类
+.center-flex {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.between-flex {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.card {
+  background-color: @bg-primary;
+  border-radius: 6px;
+  padding: 20px;
+  box-shadow: 0 4px 12px rgba(200, 200, 200, 0.5);
+}
+
+.divider {
+  height: 1px;
+  background-color: @border-color;
+  width: 100%;
+  margin: 16px 0;
+}
+
+.divider-vertical {
+  width: 1px;
+  background-color: @border-color;
+  height: 100%;
+  margin: 0 16px;
+}
+
+.dialog-top-gradient {
+  width: 100%;
+  height: 50px;
+  line-height: 50px;
+  padding: 0 20px;
+  background: linear-gradient(to bottom, #c9ddff 0%, #fff 100%);
+  box-sizing: border-box;
+  z-index: -1;
+}
+
+// 通用弹框
+.common-popup {
+  display: flex;
+  flex-direction: column;
+
+  /* height: 756px; */
+  background: #ffffff;
+  border-radius: 6px;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+}
+
+.input-container {
+  margin-top: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+// 弹框底部
+.footer {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin-top: auto;
+}
+
+// 遮罩层
+.mask-layer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 999; // 与弹窗保持层级关系
+}
+
+// 添加全局消息样式
+:global(.ant-message) {
+  z-index: 9999 !important;
+  position: fixed; // 添加固定定位
+  top: 20px; // 确保定位有效
+  left: 50%;
+  transform: translateX(-50%); // 只保留水平居中
+}
+
+// 放大消息提示框
+.ant-message-notice {
+  transform: scale(1.3);
+  transform-origin: center top;
+  /* 强制取消动画 */
+  transition: none !important;
+  animation: none !important;
+}
+
+// 悬浮样式
+.card-hover {
+  transition: all 0.2s;
+}
+
+.card-hover:hover {
+  background-color: @bg-hover;
+  color: @primary-color;
+  cursor: pointer;
+}
+
+/* textcomplete依赖样式 */
+.textcomplete-dropdown {
+  border: 1px solid @border-color !important;
+  box-shadow: 0 4px 6px 1px rgba(0, 0, 0, 0.1) !important;
+  padding: 2px 6px !important;
+  border-radius: 6px !important;
+  background: @bg-primary !important;
+  width: 200px !important;
+  max-height: 30vh;
+  overflow-y: auto;
+
+  .textcomplete-item.active {
+    background: @bg-think;
+  }
+}
+
+.textcomplete-item {
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  transition: background 0.2s ease;
+
+  &:hover {
+    background: @bg-think;
+  }
+}
+
+.textcomplete-item.active .textcomplete {
+  background: @bg-think;
+}
+
+.excel-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+}
+
+.excel-preview-table th,
+.excel-preview-table td {
+  border: 1px solid #ddd;
+  padding: 8px;
+  text-align: left;
+}
+
+.excel-preview-table th {
+  background-color: #f2f2f2;
+}
+
+//错误提示框
+.custom-message-error {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.custom-message-error .ant-message-notice-content {
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-width: 50%;
+  max-height: 100px;
+}
+
+.tagify {
+  border: none !important;
+  min-height: 80px !important;
+  --input-color: @text-secondary;
+  --tag-bg: #e0f2fe;
+  --tag-text-color: @primary-color;
+  --tag-remove-btn-color: @auxiliary-red;
+
+  .tagify__tag>div {
+    border-radius: 12px;
+    margin-left: 4px;
+    padding: 2px;
+  }
+}
+
+.tagify__dropdown {
+  max-width: 240px !important;
+  width: auto !important;
+}
+
+//tab组件关闭控制台后出现蓝框处理
+:deep(.ant-tabs-tab-btn:focus-visible) {
+  outline: none;
+}
+
+// :deep(.ant-tabs-tab-remove:focus-visible){
+//   outline:none;
+// }
+
+.ant-collapse-content-box {
+  padding-left: 40px !important;
+}
+
+.full-modal {
+  .ant-modal {
+    max-width: 100%;
+    top: 0;
+    padding-bottom: 0;
+    margin: 0;
+  }
+
+  .ant-modal-content {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh);
+    overflow: auto;
+  }
+
+  .ant-modal-body {
+    flex: 1;
+  }
+}
+
+//layout-sider样式
+.nav-sider {
+  font-size: 16px;
+  line-height: 3;
+
+  .nav-title,
+  .nav-title-bg {
+    // padding-left: 20px;
+    cursor: pointer;
+    font-weight: 500;
+
+    span {
+      margin-left: 10px;
+    }
+  }
+
+  .nav-title:hover,
+  .nav-title-active {
+    color: rgba(62, 120, 235, 1);
+  }
+
+  .nav-title-bg:hover,
+  .nav-title-active-bg {
+    background: #DDE7FB;
+    color: rgba(62, 120, 235, 1);
+  }
+}
+
+.button-icon {
+  height: 20px;
+  width: 20px;
+  padding: 3px 6px 3px 0;
+}

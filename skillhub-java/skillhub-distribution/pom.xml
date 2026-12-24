@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.openjiuwen</groupId>
+        <artifactId>skillhub</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>skillhub-distribution</artifactId>
+    <name>skillhub-distribution</name>
+    <description>资产开放服务模块（对外）：检索查询、召回/排序/RRF、下载与预签名 URL、Milvus 索引（1 张私有表 download_events，使用 common 共享实体）。自带 Controller。</description>
+
+    <properties>
+        <!-- 日常构建不访问真实服务；IDEA直接运行测试类或Maven -Psearch-live 显式执行。 -->
+        <search.test.excluded-groups>live</search.test.excluded-groups>
+    </properties>
+
+    <dependencies>
+        <!-- 测试：隔离数据库执行下载只读聚合SQL，不访问现有业务库 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 管理员重建和索引事件共用ShedLock，防止多实例同时写派生索引 -->
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-provider-redis-spring</artifactId>
+        </dependency>
+        <!-- 真实 BM25 排序及中文/英文混合分词 -->
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-analysis-smartcn</artifactId>
+        </dependency>
+        <!-- 测试：下载限流与 HTTP 传输 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- 公共技术能力与共享实体契约 -->
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>skillhub-common</artifactId>
+        </dependency>
+        <!-- Lombok：简化实体/服务类样板代码 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <!-- Milvus Java SDK：检索向量索引 -->
+        <dependency>
+            <groupId>io.milvus</groupId>
+            <artifactId>milvus-sdk-java</artifactId>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludedGroups>${search.test.excluded-groups}</excludedGroups>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <profile>
+            <id>search-live</id>
+            <properties>
+                <search.test.excluded-groups></search.test.excluded-groups>
+            </properties>
+        </profile>
+    </profiles>
+</project>
