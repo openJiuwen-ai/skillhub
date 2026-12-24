@@ -1759,5 +1759,56 @@ class UserTokenExchangeTest(unittest.TestCase):
         self.assertEqual(m.call_args.kwargs["provider"], "agentos")
 
 
+class PluginYamlTypeHintTest(unittest.TestCase):
+    def _plugin_root_with_yaml(self, tmp: str, old: str, new: str) -> Path:
+        plugin_root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+        plugin_yaml = plugin_root / "plugin.yaml"
+        text = plugin_yaml.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        plugin_yaml.write_text(text.replace(old, new, 1), encoding='utf-8')
+        return plugin_root
+
+    def test_numeric_version_suggests_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._plugin_root_with_yaml(tmp, "version: 0.0.1", "version: 1.0")
+            result = plugin_validate(root)
+        self.assertFalse(result.ok)
+        joined = ' '.join(result.errors)
+        self.assertIn("got YAML number 1.0", joined)
+        self.assertIn('version: "1.2.3"', joined)
+
+    def test_numeric_author_suggests_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._plugin_root_with_yaml(tmp, "  author: 'TODO: your name'", '  author: 12345')
+            result = plugin_validate(root)
+        self.assertFalse(result.ok)
+        joined = ' '.join(result.errors)
+        self.assertIn("got YAML number 12345", joined)
+        self.assertIn('author: "your-name"', joined)
+
+    def test_string_tags_suggests_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._plugin_root_with_yaml(tmp, "  tags:" + chr(10) + "  - demo", "  tags: demo")
+            result = plugin_validate(root)
+        self.assertFalse(result.ok)
+        joined = ' '.join(result.errors)
+        self.assertIn("got YAML string; use a list", joined)
+        self.assertIn('tags: ["demo", "tool"]', joined)
+
+    def test_numeric_frontmatter_description_suggests_quotes(self) -> None:
+        nl = chr(10)
+        content = nl.join(
+            ["---", "name: demo-skill", "description: 123", "---", "body", ""]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "demo-skill"
+            root.mkdir()
+            (root / "SKILL.md").write_text(content, encoding="utf-8")
+            result = plugin_validate(root)
+        self.assertFalse(result.ok)
+        joined = ' '.join(result.errors)
+        self.assertIn("got YAML number 123", joined)
+        self.assertIn('description: "what this skill does"', joined)
+
 if __name__ == "__main__":
     unittest.main()

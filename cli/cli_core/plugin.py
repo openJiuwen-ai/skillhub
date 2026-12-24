@@ -241,6 +241,23 @@ def _validate_skill_slug(value: str, *, field: str = "name") -> str | None:
     return None
 
 
+def _yaml_scalar_hint(value: Any, example: str) -> str:
+    """Explain a YAML scalar type mismatch with a copy-pasteable quoted example."""
+    if value is None:
+        return f" (got null; provide a quoted string, e.g. {example})"
+    if isinstance(value, bool):
+        got = "boolean"
+    elif isinstance(value, (int, float)):
+        got = f"number {value!r}"
+    elif isinstance(value, list):
+        got = "list"
+    elif isinstance(value, dict):
+        got = "mapping"
+    else:
+        got = type(value).__name__
+    return f" (got YAML {got}; wrap the value in quotes, e.g. {example})"
+
+
 def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
         raw = skill_md.read_bytes()
@@ -273,7 +290,10 @@ def _validate_skill_frontmatter_fields(
     errors: list[str] = []
     name_val = fm.get("name")
     if not isinstance(name_val, str):
-        errors.append("SKILL.md frontmatter name is required and must be a string")
+        errors.append(
+            "SKILL.md frontmatter name is required and must be a string"
+            + _yaml_scalar_hint(name_val, 'name: "demo-skill"')
+        )
     else:
         nm = name_val.strip()
         skill_nm_err = _validate_skill_slug(nm, field="SKILL.md frontmatter name")
@@ -289,7 +309,10 @@ def _validate_skill_frontmatter_fields(
 
     desc_val = fm.get("description")
     if not isinstance(desc_val, str):
-        errors.append("SKILL.md frontmatter description is required and must be a string")
+        errors.append(
+            "SKILL.md frontmatter description is required and must be a string"
+            + _yaml_scalar_hint(desc_val, 'description: "what this skill does"')
+        )
     else:
         stripped = desc_val.strip()
         if not stripped:
@@ -1708,28 +1731,37 @@ def _validate_plugin_yaml(
             errors.append(
                 "plugin.yaml name must match ^[a-z][a-z0-9.-]*$ without '..' or trailing '.'"
             )
-    elif not isinstance(name, str) or not NAME_PATTERN.match(name):
+    elif not isinstance(name, str):
+        errors.append(
+            "plugin.yaml name must match ^[a-z][a-z0-9-]*$"
+            + _yaml_scalar_hint(name, 'name: "my-plugin"')
+        )
+    elif not NAME_PATTERN.match(name):
         errors.append("plugin.yaml name must match ^[a-z][a-z0-9-]*$")
 
     version = plugin_data.get("version")
     if runtime_type in APP_RUNTIME_TYPES:
         if not isinstance(version, str) or not _is_valid_app_version(version):
+            hint = "" if isinstance(version, str) else _yaml_scalar_hint(version, 'version: "1.2.3"')
             errors.append(
                 "plugin.yaml version must start with digits, use at most three dots "
-                "and an optional -/+ suffix (max 32 characters)"
+                "and an optional -/+ suffix (max 32 characters)" + hint
             )
     elif not isinstance(version, str) or not is_valid_marketplace_version(version):
+        hint = "" if isinstance(version, str) else _yaml_scalar_hint(version, 'version: "1.2.3"')
         errors.append(
-            "plugin.yaml version must be x.y.z (e.g. 1.2.3) or a git commit (7 lowercase hex digits)"
+            "plugin.yaml version must be x.y.z (e.g. 1.2.3) or a git commit (7 lowercase hex digits)" + hint
         )
 
     display_name = plugin_data.get("display_name")
     if not isinstance(display_name, str) or not display_name.strip():
-        errors.append("plugin.yaml display_name must be non-empty string")
+        hint = "" if isinstance(display_name, str) else _yaml_scalar_hint(display_name, 'display_name: "My Plugin"')
+        errors.append("plugin.yaml display_name must be non-empty string" + hint)
 
     description = plugin_data.get("description")
     if not isinstance(description, str) or not description.strip():
-        errors.append("plugin.yaml description must be non-empty string")
+        hint = "" if isinstance(description, str) else _yaml_scalar_hint(description, 'description: "what it does"')
+        errors.append("plugin.yaml description must be non-empty string" + hint)
 
     runtime = plugin_data.get("runtime")
     if not isinstance(runtime, dict):
@@ -1744,10 +1776,22 @@ def _validate_plugin_yaml(
     else:
         author = metadata.get("author")
         if not isinstance(author, str) or not author.strip():
-            errors.append("metadata.author must be non-empty string")
+            hint = "" if isinstance(author, str) else _yaml_scalar_hint(author, 'author: "your-name"')
+            errors.append("metadata.author must be non-empty string" + hint)
         tags = metadata.get("tags")
-        if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
-            errors.append("metadata.tags must be array of non-empty strings")
+        if not isinstance(tags, list):
+            hint = ""
+            if tags is not None:
+                got = "string" if isinstance(tags, str) else type(tags).__name__
+                hint = f' (got YAML {got}; use a list, e.g. tags: ["demo", "tool"])'
+            errors.append("metadata.tags must be array of non-empty strings" + hint)
+        else:
+            for index, tag in enumerate(tags):
+                if not isinstance(tag, str) or not tag.strip():
+                    hint = ""
+                    if not isinstance(tag, str):
+                        hint = _yaml_scalar_hint(tag, f'tags[{index}]: "demo"')
+                    errors.append(f"metadata.tags[{index}] must be a non-empty string" + hint)
 
 
 def _default_plugin_yaml(plugin_name: str, plugin_type: str) -> dict[str, Any]:
