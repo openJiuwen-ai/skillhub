@@ -1778,6 +1778,19 @@ class PluginUtf8BomTest(unittest.TestCase):
             result = plugin_validate(plugin_root)
         self.assertTrue(result.ok, msg=f'errors: {result.errors}')
 
+    def test_plugin_validate_pack_install_accept_bom_plugin_yaml(self) -> None:
+        bom = bytes([0xEF, 0xBB, 0xBF])
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            plugin_yaml = plugin_root / "plugin.yaml"
+            plugin_yaml.write_bytes(bom + plugin_yaml.read_bytes())
+            result = plugin_validate(plugin_root)
+            self.assertTrue(result.ok, msg=f'errors: {result.errors}')
+            zip_path = plugin_pack(plugin_root, Path(tmp) / "out")
+            self.assertTrue(zip_path.is_file())
+            described = plugin_describe_local(plugin_root)
+            self.assertEqual(described["name"], "demo-plugin")
+
     def test_load_json_and_yaml_accept_bom(self) -> None:
         from cli_core.plugin import _load_json, _load_yaml
 
