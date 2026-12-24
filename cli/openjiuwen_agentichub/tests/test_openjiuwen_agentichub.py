@@ -1759,5 +1759,73 @@ class UserTokenExchangeTest(unittest.TestCase):
         self.assertEqual(m.call_args.kwargs["provider"], "agentos")
 
 
+class PluginYamlStrictnessTest(unittest.TestCase):
+    def test_parse_skill_frontmatter_rejects_duplicate_keys(self) -> None:
+        from cli_core.plugin import _parse_skill_frontmatter
+
+        nl = chr(10)
+        content = nl.join(
+            ["---", "name: demo-skill", "description: 第一份", "description: 第二份", "---", "body", ""]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_md = Path(tmp) / "SKILL.md"
+            skill_md.write_text(content, encoding="utf-8")
+            fm, err = _parse_skill_frontmatter(skill_md)
+        self.assertIsNone(fm)
+        self.assertIsNotNone(err)
+        self.assertIn("duplicate key 'description'", err)
+        self.assertIn("line 3", err)
+
+    def test_load_yaml_rejects_duplicate_keys(self) -> None:
+        from cli_core.plugin import _load_yaml
+
+        nl = chr(10)
+        content = nl.join(
+            ["name: demo", 'version: "1.0.0"', "display_name: 甲", "display_name: 乙", ""]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plugin.yaml"
+            path.write_text(content, encoding="utf-8")
+            errors: list[str] = []
+            data = _load_yaml(path, errors)
+        self.assertIsNone(data)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("duplicate key 'display_name'", errors[0])
+
+    def test_plugin_validate_rejects_duplicate_frontmatter_keys(self) -> None:
+        nl = chr(10)
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-skill", Path(tmp), plugin_type="skill")
+            skill_md = plugin_root / "SKILL.md"
+            original = skill_md.read_text(encoding="utf-8")
+            closing = nl + "---" + nl
+            extra = nl + "version: 1.0" + nl + "version: 2.0" + nl + "---" + nl
+            skill_md.write_text(original.replace(closing, extra, 1), encoding="utf-8")
+            result = plugin_validate(plugin_root)
+        self.assertFalse(result.ok)
+        self.assertTrue(any("duplicate key 'version'" in e for e in result.errors), msg=result.errors)
+
+    def test_plugin_validate_allows_yaml_merge_overrides(self) -> None:
+        nl = chr(10)
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            plugin_yaml = plugin_root / "plugin.yaml"
+            text = plugin_yaml.read_text(encoding="utf-8")
+            text += nl.join(
+                [
+                    "",
+                    "_x_defaults: &defaults",
+                    "  owner: base",
+                    "_meta_merged:",
+                    "  <<: *defaults",
+                    "  owner: override",
+                    "",
+                ]
+            )
+            plugin_yaml.write_text(text, encoding="utf-8")
+            result = plugin_validate(plugin_root)
+        self.assertTrue(result.ok, msg=f"errors: {result.errors}")
+
+
 if __name__ == "__main__":
     unittest.main()
