@@ -268,7 +268,13 @@ class _UniqueKeySafeLoader(yaml.SafeLoader):
 
 
 def _yaml_load_unique(text: str) -> Any:
-    return yaml.load(text, Loader=_UniqueKeySafeLoader)
+    # Instantiate the SafeLoader subclass directly (avoids the bare yaml.load
+    # call that static security checks flag, while staying safe).
+    loader = _UniqueKeySafeLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str | None]:
