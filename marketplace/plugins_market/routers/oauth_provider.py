@@ -40,6 +40,7 @@ from plugins_market.core.oauth_flow import (
 )
 from plugins_market.core.oauth_session_store import get_oauth_str_store
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
+from plugins_market.core.rate_limit import allow_provider_token_verify, client_ip_from_scope
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
     SessionStoreUnavailableError,
@@ -49,7 +50,9 @@ from plugins_market.core.session_store import (
     find_session_by_provider_token,
     get_session,
     is_provider_token_revoked,
+    is_provider_token_verify_failed,
     is_session_token,
+    mark_provider_token_verify_failed,
     revoke_provider_token,
     session_key,
 )
@@ -1014,8 +1017,12 @@ async def oauth_session_exchange(
 ):
     """前端用 oauth_session 一次性兑换出 skillhub 会话 Cookie。
 
-    第三方 access_token 只保存在服务端会话里（加密），不再返回浏览器（bug02）；
+    第三方 access_token 只保存在服务端会话里（加密），不再返回客户端（bug02）；
     登出时删除服务端会话即可立即失效（bug03）。
+
+    浏览器请求带 Origin，响应体仍只给用户信息。旧版 jiuwenswarm 服务端兑换
+    不带 Origin，且只读取 body ``access_token``，因此对该类请求额外返回
+    skillhub 会话 token（``skhub_sess_...``），不是厂商 token。
     """
     provider = resolve_oauth_provider(provider)
     with oauth_operation_context(
@@ -1124,19 +1131,20 @@ async def oauth_session_exchange(
                 provider=provider.value,
             ),
         )
-        return ResponseModel(
-            code=200,
-            message="ok",
-            data={
-                "provider": provider.value,
-                "user": {
-                    "id": user_id,
-                    "name": name,
-                    "login": login,
-                    "avatar_url": avatar,
-                },
+        data = {
+            "provider": provider.value,
+            "user": {
+                "id": user_id,
+                "name": name,
+                "login": login,
+                "avatar_url": avatar,
             },
-        )
+        }
+        if not (request.headers.get("origin") or "").strip():
+            data["access_token"] = session_token
+            data["token"] = session_token
+            data["token_type"] = "Bearer"
+        return ResponseModel(code=200, message="ok", data=data)
 
 
 @router.post("/logout", response_model=ResponseModel[dict])
@@ -1149,11 +1157,23 @@ async def oauth_logout(
 
     - Cookie 会话与 skillhub 会话 Bearer 同时存在时两者都删除（R5）；
     - 会话内保存的第三方 token 写入吊销表，``/auth/token`` 不再接受它换票（R3）；
+    - 旧客户端直接带厂商 token 登出时同样吊销该 token：即使它已没有活跃会话
+      （空闲超时过期、索引丢失），也不会在登出后立刻重新映射成会话；
     - legacy 第三方 token 的厂商侧吊销仍依赖 AgentOS，skillhub 只能保证本服务拒绝。
     """
     cookie_token = session_cookie_token(request)
     bearer = extract_bearer_token(authorization)
     bearer_token = bearer if bearer and is_session_token(bearer) else None
+    if bearer and not bearer_token:
+        try:
+            bearer_token = find_session_by_provider_token(bearer)
+            if not bearer_token:
+                # 没有可撤销的活跃会话，仍吊销厂商 token 本身，否则同一 token 可以
+                # 立刻重新映射成会话，登出形同未登出。
+                revoke_provider_token({"provider_token": bearer})
+        except Exception as exc:
+            logger.warning(_oauth_store_outage_message(exc))
+            raise _oauth_store_unavailable_error() from exc
     # 登出不校验 CSRF：它只降低权限，且必须保证任何情况下都能清掉服务端会话。
     tokens = [t for t in (cookie_token, bearer_token) if t]
     # 撤销必须落地才算登出成功：读会话（strict，区分「存储故障」与「会话不存在」）、
@@ -1194,6 +1214,7 @@ async def oauth_logout(
 
 @router.post("/token", response_model=ResponseModel[dict])
 async def exchange_session_token(
+    request: Request,
     authorization: str | None = Header(None),
     x_oauth_provider: str | None = Header(None, alias="X-OAuth-Provider"),
 ):
@@ -1209,7 +1230,9 @@ async def exchange_session_token(
     安全边界：
     - 登出时写吊销表（sha256(token)，TTL 取厂商剩余有效期并受配置上限约束），
       命中吊销的 token 拒绝换票；
-    - 同一第三方 token 的活跃会话幂等复用，避免重复换票堆积会话。
+    - 同一第三方 token 的活跃会话幂等复用，避免重复换票堆积会话；
+    - 厂商 userinfo 外呼受短时负缓存与按客户端 IP 的预算约束，伪造 token 不会逐请求外呼
+      （与兼容 Bearer 映射共用，见 ``MARKET_SESSION_PROVIDER_TOKEN_VERIFY_PER_MINUTE``）。
     """
     raw_token = extract_bearer_token(authorization)
     if not raw_token:
@@ -1279,8 +1302,28 @@ async def exchange_session_token(
                 },
             )
     prov = normalize_oauth_provider_header(x_oauth_provider)
+    # 与兼容 Bearer 映射（core/auth.py）共用同一道外呼护栏：负缓存 + 来源预算。
+    if is_provider_token_verify_failed(raw_token):
+        raise _oauth_api_error(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            message="Invalid or expired token",
+            error="auth_token_invalid",
+            error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        )
+    verify_limit = int(settings.session_provider_token_verify_per_minute)
+    verify_client = client_ip_from_scope(
+        request.scope, trust_forwarded=settings.rate_limit_trust_forwarded
+    )
+    if not allow_provider_token_verify(verify_client, limit_per_minute=verify_limit):
+        raise _oauth_api_error(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            message="请求过于频繁，请稍后再试",
+            error="rate_limited",
+            error_code="SKILLHUB_AUTH_RATE_LIMITED",
+        )
     profile = await fetch_oauth_user_profile(prov, raw_token)
     if not profile:
+        mark_provider_token_verify_failed(raw_token)
         raise _oauth_api_error(
             status_code=status.HTTP_401_UNAUTHORIZED,
             message="Invalid or expired token",
@@ -1351,7 +1394,12 @@ async def auth_me(
     """返回当前登录用户信息：优先服务端会话 Cookie / 会话 Bearer，兼容 legacy Bearer。"""
     cookie_token = session_cookie_token(request)
     bearer = extract_bearer_token(authorization) or ""
-    if cookie_token or is_session_token(bearer):
+    compat_provider_bearer = bool(
+        bearer
+        and not is_session_token(bearer)
+        and not settings.legacy_oauth_bearer_enabled
+    )
+    if cookie_token or is_session_token(bearer) or compat_provider_bearer:
         identity = await resolve_oauth_identity(
             request, authorization, x_oauth_provider, enforce_csrf=False
         )

@@ -16,10 +16,17 @@ from plugins_market.core.errors import auth_error_payload, http_error_payload
 from plugins_market.core.logging import get_logger
 from plugins_market.core.context import set_user_id, set_user_name
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
+from plugins_market.core.rate_limit import allow_provider_token_verify, client_ip_from_scope
 from plugins_market.core.review_admins import is_market_moderation_username
+from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
+    create_session,
+    find_session_by_provider_token,
     get_session,
+    is_provider_token_revoked,
+    is_provider_token_verify_failed,
     is_session_token,
+    mark_provider_token_verify_failed,
 )
 from plugins_market.core.viewer_context import ViewerContext
 
@@ -147,13 +154,13 @@ async def resolve_oauth_identity(
     """解析调用者身份，优先级：显式 Bearer > 会话 Cookie。
 
     - ``Authorization: Bearer skhub_sess_...``：供 CLI/API 使用，不校验 CSRF。
-    - legacy 第三方 Bearer：仅在 ``MARKET_LEGACY_OAUTH_BEARER_ENABLED=true`` 时放行，
-      保持旧行为（实时调用厂商 userinfo）。
+    - 旧客户端第三方 Bearer：开关关闭时映射为服务端会话；开关打开时保持旧
+      的实时厂商 userinfo 行为。
     - 会话 Cookie：浏览器使用，必须存在且未过期；写请求校验 CSRF。
 
-    显式会话 Bearer 优先；legacy 第三方 Bearer 被拒（开关关闭或 token 无效）时，
+    显式会话 Bearer 优先；第三方 Bearer 被拒（token 无效，或外呼校验预算超限）时，
     若请求同时带有会话 Cookie，则回退到 Cookie 分支，避免旧客户端带着无效 Bearer
-    把合法浏览器会话一起拖成 401。无 Cookie 才返回 Bearer 的 401。
+    把合法浏览器会话一起拖成 401。无 Cookie 才返回 Bearer 自己的错误。
     """
     bearer = extract_bearer_token(authorization)
     cookie_token = session_cookie_token(request)
@@ -169,17 +176,10 @@ async def resolve_oauth_identity(
                 )
             return _identity_from_session_record(record)
 
-        # legacy 第三方 Bearer：被拒时记录错误，供无 Cookie 场景抛出。
+        # 第三方 Bearer：被拒时记录错误，供无 Cookie 场景抛出。
         legacy_error: HTTPException | None = None
-        if not settings.legacy_oauth_bearer_enabled:
-            legacy_error = _http_exception(
-                status.HTTP_401_UNAUTHORIZED,
-                "Invalid or expired access token",
-                error="auth_token_invalid",
-                auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
-            )
-        else:
-            try:
+        try:
+            if settings.legacy_oauth_bearer_enabled:
                 prov = normalize_oauth_provider_header(x_oauth_provider)
                 uid, login = await get_oauth_user_id_and_login(bearer, prov)
                 return OAuthIdentity(
@@ -189,8 +189,11 @@ async def resolve_oauth_identity(
                     provider_token=bearer,
                     name=login,
                 )
-            except HTTPException as exc:
-                legacy_error = exc
+            return await resolve_provider_bearer_identity(
+                bearer, x_oauth_provider, client_key=_provider_verify_client_key(request)
+            )
+        except HTTPException as exc:
+            legacy_error = exc
         if not cookie_token:
             if legacy_error is not None:
                 raise legacy_error
@@ -201,6 +204,14 @@ async def resolve_oauth_identity(
                 error="auth_token_invalid",
                 auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
             )
+        # 无效 token（401）与外呼校验预算超限（429）都按「Bearer 不可用」回退 Cookie；
+        # 其余错误（非法 X-OAuth-Provider、存储故障）如实抛出，不伪装成会话失效。
+        if (
+            legacy_error is not None
+            and legacy_error.status_code
+            not in (status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS)
+        ):
+            raise legacy_error
 
     # 会话 Cookie 分支（显式会话 Bearer 已在上方返回；legacy Bearer 无效时也回退到这里）。
     if cookie_token:
@@ -292,6 +303,112 @@ async def get_oauth_user_id(token: str, provider: str) -> str:
     return uid
 
 
+def _provider_verify_client_key(request: Optional[Request]) -> str:
+    """厂商 token 外呼预算的来源维度：客户端 IP（与限流中间件同一取法）。"""
+    if request is None:
+        return "unknown"
+    return client_ip_from_scope(
+        request.scope, trust_forwarded=settings.rate_limit_trust_forwarded
+    )
+
+
+def _ensure_provider_token_verifiable(token: str, client_key: str) -> None:
+    """外呼厂商 userinfo 前的护栏：命中负缓存或来源预算耗尽时直接拒绝，不再外呼。"""
+    if is_provider_token_verify_failed(token):
+        raise _http_exception(
+            status.HTTP_401_UNAUTHORIZED,
+            "Invalid or expired access token",
+            error="auth_token_invalid",
+            auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        )
+    limit = int(settings.session_provider_token_verify_per_minute)
+    if not allow_provider_token_verify(client_key, limit_per_minute=limit):
+        logger.info(
+            "provider token verify budget exhausted client=%s limit=%s", client_key[:64], limit
+        )
+        raise _http_exception(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "请求过于频繁，请稍后再试",
+            error="rate_limited",
+        )
+
+
+async def resolve_provider_bearer_identity(
+    token: str,
+    x_oauth_provider: Optional[str],
+    *,
+    client_key: str = "unknown",
+) -> OAuthIdentity:
+    """把旧客户端的第三方 Bearer 映射成 skillhub 会话身份。
+
+    不打开 ``MARKET_LEGACY_OAUTH_BEARER_ENABLED``：厂商 token 只用于定位/创建
+    服务端会话，后续鉴权走会话 TTL、空闲超时和登出吊销。``client_key`` 是厂商
+    外呼校验预算的来源维度（客户端 IP）；已吊销或已有会话的请求不消耗预算。
+    """
+    try:
+        revoked = is_provider_token_revoked(token)
+        existing = None if revoked else find_session_by_provider_token(token)
+    except Exception as exc:
+        logger.warning("compat provider bearer store unavailable: %s", exc)
+        raise _http_exception(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "会话存储暂不可用",
+            error="session_store_unavailable",
+        ) from exc
+    if revoked:
+        raise _http_exception(
+            status.HTTP_401_UNAUTHORIZED,
+            "Invalid or expired access token",
+            error="auth_token_invalid",
+            auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        )
+    if existing:
+        record = get_session(existing)
+        if record:
+            return _identity_from_session_record(record)
+
+    prov = normalize_oauth_provider_header(x_oauth_provider)
+    _ensure_provider_token_verifiable(token, client_key)
+    try:
+        uid, login = await get_oauth_user_id_and_login(token, prov)
+    except HTTPException as exc:
+        # 厂商判定无效：记入短时负缓存，同一伪造 Bearer 在 TTL 内不再外呼。
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            mark_provider_token_verify_failed(token)
+        raise
+    try:
+        session_token, _csrf = create_session(
+            user_id=uid,
+            login=login,
+            name=login,
+            provider=prov,
+            provider_token=token,
+        )
+    except SessionCryptoError as exc:
+        logger.error("session crypto unavailable during compat bearer mapping: %s", exc)
+        raise _http_exception(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "会话加密不可用",
+            error="session_crypto_unavailable",
+        ) from exc
+    except Exception as exc:
+        logger.warning("compat provider bearer session create failed: %s", exc)
+        raise _http_exception(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "会话存储暂不可用",
+            error="session_store_unavailable",
+        ) from exc
+    record = get_session(session_token)
+    if not record:
+        raise _http_exception(
+            status.HTTP_401_UNAUTHORIZED,
+            "Invalid or expired access token",
+            error="auth_token_invalid",
+            auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        )
+    return _identity_from_session_record(record)
+
+
 async def require_auth(
     request: Request,
     authorization: Optional[str] = Header(None),
@@ -304,7 +421,7 @@ async def require_auth(
     - ``Authorization: Bearer skhub_sess_...``（CLI/API）；
     - ``X-System-Token``（系统管理员）。
 
-    legacy 第三方 Bearer 仅在 ``MARKET_LEGACY_OAUTH_BEARER_ENABLED=true`` 时接受；
+    旧客户端第三方 Bearer 在开关关闭时映射为服务端会话；开关打开时保持旧行为。
     会话请求不再需要 ``X-OAuth-Provider``。
     """
     has_bearer = _has_bearer(authorization)
@@ -402,16 +519,21 @@ async def resolve_viewer_context(
                 set_user_name(login)
                 return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
             return anonymous
-        if settings.legacy_oauth_bearer_enabled:
-            try:
+        try:
+            if settings.legacy_oauth_bearer_enabled:
                 prov = normalize_oauth_provider_header(x_oauth_provider)
                 uid, login = await get_oauth_user_id_and_login(token, prov)
-                set_user_id(uid)
-                set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
-            except HTTPException:
-                # legacy Bearer 被拒（开关关闭/无效）：回退 Cookie 分支（R4）。
-                pass
+            else:
+                identity = await resolve_provider_bearer_identity(
+                    token, x_oauth_provider, client_key=_provider_verify_client_key(request)
+                )
+                uid, login = identity.user_id, identity.login
+            set_user_id(uid)
+            set_user_name(login)
+            return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+        except HTTPException:
+            # 第三方 Bearer 被拒（无效/吊销）：回退 Cookie 分支（R4）。
+            pass
 
     cookie_token = session_cookie_token(request)
     if cookie_token:
@@ -451,15 +573,20 @@ async def optional_auth(
                 if uid:
                     set_user_id(uid)
             return
-        if settings.legacy_oauth_bearer_enabled:
-            try:
+        try:
+            if settings.legacy_oauth_bearer_enabled:
                 prov = normalize_oauth_provider_header(x_oauth_provider)
                 oauth_user_id = await get_oauth_user_id(token, prov)
-                set_user_id(oauth_user_id)
-                return
-            except HTTPException:
-                # legacy Bearer 被拒（开关关闭/无效）：回退 Cookie 分支（R4）。
-                pass
+            else:
+                identity = await resolve_provider_bearer_identity(
+                    token, x_oauth_provider, client_key=_provider_verify_client_key(request)
+                )
+                oauth_user_id = identity.user_id
+            set_user_id(oauth_user_id)
+            return
+        except HTTPException:
+            # 第三方 Bearer 被拒（无效/吊销）：回退 Cookie 分支（R4）。
+            pass
 
     cookie_token = session_cookie_token(request)
     if cookie_token:

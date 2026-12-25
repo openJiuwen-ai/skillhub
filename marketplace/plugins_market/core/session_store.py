@@ -62,6 +62,11 @@ SESSION_TOKEN_PREFIX = "skhub_sess_"
 PROVIDER_TOKEN_INDEX_PREFIX = "skillhub_provider_token_session:"
 # 登出后吊销的第三方 token（值为 "1"），TTL 覆盖厂商 token 剩余有效期。
 REVOKED_PROVIDER_TOKEN_PREFIX = "skillhub_revoked_provider_token:"
+# 厂商 userinfo 校验失败的第三方 token 的短时负缓存（值为 "1"）：同一伪造 Bearer
+# 在 TTL 内不再逐请求外呼厂商。
+NEGATIVE_PROVIDER_TOKEN_PREFIX = "skillhub_invalid_provider_token:"
+# 负缓存 TTL 取短值：厂商侧瞬时故障同样表现为校验失败，不能把可能有效的 token 长期判死。
+NEGATIVE_PROVIDER_TOKEN_TTL_SECONDS = 60
 _SESSION_TOKEN_BYTES = 32
 _CSRF_TOKEN_BYTES = 24
 # 滑动续期节流：避免每个请求都写一次 Redis。
@@ -139,6 +144,36 @@ def is_provider_token_revoked(token: str) -> bool:
     if not token:
         return False
     return get_oauth_str_store().get(_revoked_provider_token_key(token)) is not None
+
+
+def _negative_provider_token_key(token: str) -> str:
+    return f"{NEGATIVE_PROVIDER_TOKEN_PREFIX}{_provider_token_digest(token)}"
+
+
+def is_provider_token_verify_failed(token: str) -> bool:
+    """该第三方 token 近期是否已校验失败（命中则不必再外呼厂商 userinfo）。
+
+    纯优化项：存储读故障时按未命中处理并告警，不阻断后续校验。
+    """
+    if not token:
+        return False
+    key = _negative_provider_token_key(token)
+    try:
+        return get_oauth_str_store().get(key) is not None
+    except Exception as e:
+        _warn_store_outage("read", key, e)
+        return False
+
+
+def mark_provider_token_verify_failed(token: str) -> None:
+    """记录一次厂商 userinfo 校验失败（短时负缓存）；写入失败不改变本次拒绝结果。"""
+    if not token:
+        return
+    key = _negative_provider_token_key(token)
+    try:
+        get_oauth_str_store().set_ex(key, "1", NEGATIVE_PROVIDER_TOKEN_TTL_SECONDS)
+    except Exception as e:
+        _warn_store_outage("write", key, e)
 
 
 def revoke_provider_token(record: dict[str, Any], *, now: Optional[int] = None) -> None:
