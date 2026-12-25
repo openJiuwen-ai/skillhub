@@ -24,14 +24,15 @@ class _Echo(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def do_POST(self):
+    def _echo_request(self):
         size = int(self.headers.get("Content-Length", 0))
         data = {"headers": dict(self.headers), "path": self.path, "size": len(self.rfile.read(size))}
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps(data).encode("utf-8"))
 
-    do_GET = do_POST
+    do_GET = _echo_request
+    do_POST = _echo_request
 
 
 def _render(tmp_path, profile, manager, upstream, port):

@@ -3,7 +3,7 @@
 """共用前端端口时，只有 AgentOS 授权的 start 和 callback 识别入口。"""
 
 from ipaddress import ip_address
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 import pytest
@@ -21,8 +21,11 @@ from plugins_market.routers import oauth_provider as oauth
 PEER = ("192.0.2.4", 31212)
 HEADER = "X-Forwarded-Proto"
 PREFIX = "/api/v1/auth/oauth/agentos"
-CALLBACK = PREFIX + "/callback"
+START = f"{PREFIX}/start"
+CALLBACK = f"{PREFIX}/callback"
+SESSION = f"{PREFIX}/session"
 ORIGINS = {"http": "http://hub.example:8098", "https": "https://hub.example:8097"}
+CALLBACKS = {scheme: urljoin(origin, CALLBACK) for scheme, origin in ORIGINS.items()}
 LOOPBACK = "http://127.0.0.1:12345/publish/oauth/callback"
 
 
@@ -36,9 +39,9 @@ def appliance(monkeypatch):
     monkeypatch.setattr(settings, "legacy_client_http_enabled", True)
     monkeypatch.setattr(settings, "agentos_oauth_enabled", True)
     monkeypatch.setattr(settings, "agentos_oauth_client_id", "skillhub")
-    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", ORIGINS["https"] + CALLBACK)
-    monkeypatch.setattr(settings, "agentos_oauth_legacy_redirect_uri", ORIGINS["http"] + CALLBACK)
-    monkeypatch.setattr(settings, "oauth_frontend_origin", ORIGINS["https"] + "/hub")
+    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", CALLBACKS["https"])
+    monkeypatch.setattr(settings, "agentos_oauth_legacy_redirect_uri", CALLBACKS["http"])
+    monkeypatch.setattr(settings, "oauth_frontend_origin", urljoin(ORIGINS["https"], "/hub"))
     monkeypatch.setattr(settings, "agentos_oauth_authorize_url", "https://manager.example/authorize")
     monkeypatch.setattr(settings, "agentos_oauth_token_url", "https://manager.example/token")
     monkeypatch.setattr(settings, "agentos_auth_user_api_url", "https://manager.example/userinfo")
@@ -67,13 +70,13 @@ def exchanges(monkeypatch):
 
 def _start(client, scheme):
     response = client.get(
-        PREFIX + "/start",
+        START,
         headers={HEADER: scheme, "Host": "ignored.example"},
         params={"redirect_to": LOOPBACK, "redirect_uri": "https://ignored.example/callback"},
     )
     assert response.status_code == 302
     params = parse_qs(urlsplit(response.headers["location"]).query)
-    assert params["redirect_uri"] == [ORIGINS[scheme] + CALLBACK]
+    assert params["redirect_uri"] == [CALLBACKS[scheme]]
     return params["state"][0]
 
 
@@ -90,15 +93,15 @@ def test_interleaved_grants_and_original_session_exchange(appliance, exchanges):
     for scheme in ("https", "http"):
         url = urlsplit(_callback(client, states[scheme], scheme))
         assert url._replace(query="").geturl() == LOOPBACK
-        assert exchanges[-1] == ORIGINS[scheme] + CALLBACK
+        assert exchanges[-1] == CALLBACKS[scheme]
         assert "SKILLHUB_OAUTH_STATE_INVALID" in _callback(client, states[scheme], scheme)
         ticket = parse_qs(url.query)["oauth_session"][0]
         # 兑换、身份恢复与登出继续使用原接口，无入口标记要求。
         body = {"session": ticket}
-        result = client.post(PREFIX + "/session", json=body)
+        result = client.post(SESSION, json=body)
         assert result.status_code == 200
         assert "from-idp" not in result.text
-        assert client.post(PREFIX + "/session", json=body).status_code == 400
+        assert client.post(SESSION, json=body).status_code == 400
         token = result.json()["data"]["access_token"]
         client.cookies.clear()
         auth = {"Authorization": "Bearer " + token}
@@ -129,7 +132,7 @@ def test_unconfirmed_frontend_or_protocol_is_rejected(appliance, exchanges, peer
     trusted = TestClient(appliance, client=PEER, follow_redirects=False)
     state = _start(trusted, "https")
     client = TestClient(appliance, client=peer, follow_redirects=False)
-    assert client.get(PREFIX + "/start", headers=headers).status_code == 403
+    assert client.get(START, headers=headers).status_code == 403
     result = client.get(CALLBACK, params={"code": "test", "state": state}, headers=headers)
     assert result.status_code == 403
     assert not exchanges
@@ -141,13 +144,13 @@ def test_disable_http_keeps_https_and_existing_sessions(appliance, exchanges, mo
     https_state = _start(client, "https")
     token, _ = session_store.create_session(user_id="1", login="a", name="A", provider="agentos")
     monkeypatch.setattr(settings, "legacy_client_http_enabled", False)
-    assert client.get(PREFIX + "/start", headers={HEADER: "http"}).status_code == 403
+    assert client.get(START, headers={HEADER: "http"}).status_code == 403
     result = client.get(CALLBACK, params={"state": http_state, "code": "one-use"}, headers={HEADER: "http"})
     assert result.status_code == 403
     assert "SKILLHUB_OAUTH_STATE_INVALID" in _callback(client, http_state, "https")
     assert "oauth_session=" in _callback(client, https_state, "https")
     assert "oauth_session=" in _callback(client, _start(client, "https"), "https")
-    assert exchanges == [ORIGINS["https"] + CALLBACK] * 2
+    assert exchanges == [CALLBACKS["https"]] * 2
     assert client.get("/api/v1/auth/me", headers={"Authorization": "Bearer " + token}).status_code == 200
 
 
@@ -157,7 +160,7 @@ def test_unbound_or_changed_callback_cannot_exchange(appliance, exchanges, monke
         old.setattr(settings, "mindagent_frontend_ip", None)
         before = _start(client, "https")
     changed = _start(client, "https")
-    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", "https://hub.example:9443" + CALLBACK)
+    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", urljoin("https://hub.example:9443", CALLBACK))
     for state in (before, changed):
         assert "SKILLHUB_OAUTH_STATE_INVALID" in _callback(client, state, "https")
     assert not exchanges
@@ -165,34 +168,38 @@ def test_unbound_or_changed_callback_cannot_exchange(appliance, exchanges, monke
 
 def test_standalone_uses_original_callback_and_browser_target(appliance, exchanges, monkeypatch):
     monkeypatch.setattr(settings, "mindagent_frontend_ip", None)
-    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", ORIGINS["http"] + CALLBACK)
+    monkeypatch.setattr(settings, "agentos_oauth_redirect_uri", CALLBACKS["http"])
     client = TestClient(appliance, follow_redirects=False)
-    result = client.get(PREFIX + "/start", headers={HEADER: "https"})
+    result = client.get(START, headers={HEADER: "https"})
     params = parse_qs(urlsplit(result.headers["location"]).query)
-    assert params["redirect_uri"] == [ORIGINS["http"] + CALLBACK]
+    assert params["redirect_uri"] == [CALLBACKS["http"]]
     result = client.get(CALLBACK, params={"state": params["state"][0], "code": "one-use"})
-    assert result.headers["location"].startswith(settings.oauth_frontend_origin + "/login?")
-    assert exchanges == [ORIGINS["http"] + CALLBACK]
+    assert result.headers["location"].startswith(f"{settings.oauth_frontend_origin}/login?")
+    assert exchanges == [CALLBACKS["http"]]
 
 
 def test_deployment_validates_only_appliance_callbacks(monkeypatch):
     monkeypatch.setenv("MARKET_AGENTOS_OAUTH_ENABLED", "true")
-    monkeypatch.setenv("MARKET_AGENTOS_OAUTH_REDIRECT_URI", "https://hub.example:9443" + CALLBACK)
+    monkeypatch.setenv("MARKET_AGENTOS_OAUTH_REDIRECT_URI", urljoin("https://hub.example:9443", CALLBACK))
     legacy = "MARKET_AGENTOS_OAUTH_LEGACY_REDIRECT_URI"
-    monkeypatch.setenv(legacy, ORIGINS["http"] + CALLBACK)
+    monkeypatch.setenv(legacy, CALLBACKS["http"])
     with pytest.raises(ValidationError, match="MARKET_MINDAGENT_FRONTEND_IP"):
         Settings(_env_file=None)
     monkeypatch.setenv("MARKET_MINDAGENT_FRONTEND_IP", PEER[0])
     assert Settings(_env_file=None).legacy_client_http_enabled
-    for invalid in ("", "http://other.example" + CALLBACK, "http://*.example" + CALLBACK,
-                    ORIGINS["http"] + "/other", ORIGINS["https"] + CALLBACK, ORIGINS["http"] + CALLBACK + "?x=y"):
+    for invalid in (
+        "", urljoin("http://other.example", CALLBACK), urljoin("http://*.example", CALLBACK),
+        urljoin(ORIGINS["http"], "/other"), CALLBACKS["https"], f"{CALLBACKS['http']}?x=y",
+        urljoin("http://name@hub.example", CALLBACK), urljoin("http://hub.example:0", CALLBACK),
+        urljoin("http://hub.example:", CALLBACK),
+    ):
         monkeypatch.setenv(legacy, invalid)
         with pytest.raises(ValidationError):
             Settings(_env_file=None)
     monkeypatch.delenv(legacy)
     monkeypatch.setenv("LEGACY_CLIENT_HTTP_ENABLED", "false")
     assert not Settings(_env_file=None).legacy_client_http_enabled
-    monkeypatch.setenv("MARKET_AGENTOS_OAUTH_REDIRECT_URI", ORIGINS["http"] + CALLBACK)
+    monkeypatch.setenv("MARKET_AGENTOS_OAUTH_REDIRECT_URI", CALLBACKS["http"])
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 

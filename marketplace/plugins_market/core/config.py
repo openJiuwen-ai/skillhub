@@ -19,14 +19,13 @@ DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
 
 def _agentos_callback_host(value: str, scheme: str) -> str:
     """一体机只允许部署登记的精确回调，原值用于授权和换令牌。"""
+    if any(c.isspace() or ord(c) < 32 or c in "*?#\\" for c in value):
+        raise ValueError("AgentOS 回调地址包含非法字符、查询参数或片段")
     url = urlsplit(value)
-    if (
-        url.scheme != scheme or not url.hostname or url.port == 0 or url.netloc.endswith(":")
-        or url.path != "/api/v1/auth/oauth/agentos/callback"
-        or url.username is not None or any(c in value for c in "*?#\\")
-        or any(c.isspace() or ord(c) < 32 for c in value)
-    ):
+    if url.scheme != scheme or not url.hostname or url.path != "/api/v1/auth/oauth/agentos/callback":
         raise ValueError(f"AgentOS 必须配置精确的 {scheme} 回调地址")
+    if url.username is not None or url.port == 0 or url.netloc.endswith(":"):
+        raise ValueError("AgentOS 回调地址不能包含凭据或无效端口")
     return url.hostname
 
 
