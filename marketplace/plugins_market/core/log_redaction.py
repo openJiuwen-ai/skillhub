@@ -11,7 +11,8 @@ _log = logging.getLogger(__name__)
 
 # query 参数名（不区分大小写）
 _SENSITIVE_QUERY_PARAM = re.compile(
-    r"([?&](?:access_token|token|password|client_secret|api_key|secret|refresh_token)=)([^&\s\"']+)",
+    r"([?&](?:access_token|token|password|client_secret|api_key|secret|refresh_token|"
+    r"code|state|oauth_session|x-amz-[\w-]+)=)([^&\s\"']+)",
     re.IGNORECASE,
 )
 

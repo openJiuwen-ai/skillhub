@@ -27,6 +27,9 @@ from plugins_market.core.auth import (
 from plugins_market.core.config import settings
 from plugins_market.core.errors import BusinessError
 from plugins_market.core.logging import get_logger
+from plugins_market.core.mindagent_transport import (
+    agentos_http_options, agentos_redirect_uri, current_transport, frontend_origin,
+)
 from plugins_market.core.oauth_flow import (
     PENDING_TTL_SECONDS,
     STATE_TTL_SECONDS,
@@ -44,6 +47,7 @@ from plugins_market.core.rate_limit import allow_provider_token_verify, client_i
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
     SessionStoreUnavailableError,
+    SessionTransportMismatch,
     create_session,
     delete_provider_token_index,
     delete_session,
@@ -84,6 +88,8 @@ router = APIRouter(route_class=ExtensionOAuthRoute)
 
 def _session_cookie_secure(request: Request) -> bool:
     """Secure 标志：auto 按请求 scheme；显式 true/false 覆盖（如 TLS 终止在代理）。"""
+    if current_transport() == "https":
+        return True
     mode = settings.session_cookie_secure
     if mode == "true":
         return True
@@ -163,8 +169,8 @@ def pending_key(provider: OAuthChannel, pending_id: str) -> str:
     return oauth_pending_key(provider.value, pending_id)
 
 
-def _frontend_login_url() -> str:
-    base = settings.oauth_frontend_origin.rstrip("/")
+def _frontend_login_url(provider: OAuthChannel | None = None) -> str:
+    base = frontend_origin(agentos=provider == OAuthProvider.agentos)
     return f"{base}/login"
 
 
@@ -209,12 +215,12 @@ def _append_query_params(url: str, extra: dict[str, str]) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment))
 
 
-def _login_redirect_target(state_record: dict[str, Any] | None) -> str:
+def _login_redirect_target(state_record: dict[str, Any] | None, provider: OAuthChannel | None = None) -> str:
     """state 记录中的合法 redirect_to，缺省回退前端 /login。"""
     redirect_to = _validate_loopback_redirect(
         state_record.get("redirect_to") if isinstance(state_record, dict) else None
     )
-    return redirect_to or _frontend_login_url()
+    return redirect_to or _frontend_login_url(provider)
 
 
 def _load_state_record(raw: str | None) -> dict[str, Any] | None:
@@ -231,6 +237,7 @@ def _load_state_record(raw: str | None) -> dict[str, Any] | None:
 def _redirect_error(
     message: str,
     *,
+    provider: OAuthChannel | None = None,
     status_code: int | None = None,
     error_code: str | None = None,
     error_class: str | None = None,
@@ -247,7 +254,7 @@ def _redirect_error(
     if error_name:
         params["oauth_error_name"] = error_name
     # redirect_to 为空时回退默认前端 /login；目标若非法由 _validate_loopback_redirect 拦下
-    target = _validate_loopback_redirect(redirect_to) or _frontend_login_url()
+    target = _validate_loopback_redirect(redirect_to) or _frontend_login_url(provider)
     return RedirectResponse(
         url=_append_query_params(target, params),
         status_code=302,
@@ -387,6 +394,7 @@ def _redirect_from_publish_error(
         )
     return _redirect_error(
         exc.detail.get("message") or "登录处理失败",
+        provider=provider,
         status_code=exc.status_code,
         error_code=exc.detail.get("error_code"),
         error_class=exc.detail.get("error_class"),
@@ -455,13 +463,16 @@ def _oauth_redirect_error(
     return _redirect_from_publish_error(exc, provider=provider, redirect_to=redirect_to)
 
 
-async def _exchange_code_for_token_json(client: httpx.AsyncClient, provider: OAuthProvider, code: str) -> dict:
+async def _exchange_code_for_token_json(
+    client: httpx.AsyncClient, provider: OAuthProvider, code: str, *, redirect_uri: str | None = None
+) -> dict:
     if provider == OAuthProvider.agentos:
+        redirect_uri = redirect_uri or agentos_redirect_uri()
         logger.info(
             "oauth token exchange request",
             url=settings.agentos_oauth_token_url,
             client_id=settings.agentos_oauth_client_id,
-            redirect_uri=settings.agentos_oauth_redirect_uri,
+            redirect_uri=redirect_uri,
             code_len=len(code),
         )
         token_res = await client.post(
@@ -471,7 +482,7 @@ async def _exchange_code_for_token_json(client: httpx.AsyncClient, provider: OAu
                 "code": code,
                 "client_id": settings.agentos_oauth_client_id,
                 "client_secret": settings.agentos_oauth_client_secret,
-                "redirect_uri": settings.agentos_oauth_redirect_uri,
+                "redirect_uri": redirect_uri,
             },
         )
         # 注意：响应头可能含 Set-Cookie 等敏感信息，响应正文可能含 access_token 等敏感字段，均不打印
@@ -550,7 +561,7 @@ def _builtin_authorization_url(provider: OAuthProvider, state: str) -> str:
     if provider == OAuthProvider.agentos:
         params = {
             "client_id": settings.agentos_oauth_client_id,
-            "redirect_uri": settings.agentos_oauth_redirect_uri,
+            "redirect_uri": agentos_redirect_uri(),
             "response_type": "code",
             "state": state,
         }
@@ -616,8 +627,11 @@ async def _complete_provider_authorization(
         }
     label = _provider_label(provider)
     code = callback_params.get("code")
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        token_json = await _exchange_code_for_token_json(client, provider, code)
+    options = agentos_http_options() if provider == OAuthProvider.agentos else {}
+    async with httpx.AsyncClient(timeout=30.0, **options) as client:
+        token_json = await _exchange_code_for_token_json(
+            client, provider, code, redirect_uri=(state_record or {}).get("agentos_redirect_uri")
+        )
         access_token = token_json.get("access_token")
         if not access_token:
             return _oauth_redirect_error(
@@ -715,6 +729,8 @@ async def oauth_start(provider: str, request: Request, redirect_to: str | None =
             )
         state = secrets.token_urlsafe(32)
         record = {"redirect_to": validated_redirect_to}
+        if provider == OAuthProvider.agentos and current_transport() is not None:
+            record["agentos_redirect_uri"] = agentos_redirect_uri()
         binding = None
         try:
             authorization = await _provider_authorization(provider, state)
@@ -835,6 +851,11 @@ async def _oauth_callback_response(
             provider=provider,
         )
     state_record = _load_state_record(raw_state)
+    if (provider == OAuthProvider.agentos and current_transport() is not None
+            and (state_record or {}).get("agentos_redirect_uri") != agentos_redirect_uri()):
+        return _oauth_redirect_error(
+            "登录入口不一致，请重新登录", "SKILLHUB_OAUTH_STATE_INVALID", provider=provider,
+        )
     if extension and not browser_binding_valid(request, state, state_record):
         return _oauth_redirect_error(
             "Invalid or expired login state",
@@ -858,6 +879,8 @@ async def _oauth_callback_response(
             actor_type="oauth_user",
         )
         pending = secrets.token_urlsafe(24)
+        if provider == OAuthProvider.agentos and current_transport() is not None:
+            result["agentos_redirect_uri"] = state_record["agentos_redirect_uri"]
         store.set_ex(
             pending_key(provider, pending),
             json.dumps(result, ensure_ascii=False),
@@ -873,7 +896,7 @@ async def _oauth_callback_response(
         )
         return RedirectResponse(
             url=_append_query_params(
-                _login_redirect_target({"redirect_to": redirect_to}),
+                _login_redirect_target({"redirect_to": redirect_to}, provider),
                 {"oauth_session": pending, "oauth_provider": provider.value},
             ),
             status_code=302,
@@ -893,7 +916,7 @@ async def _oauth_callback_response(
         )
     except httpx.RequestError:
         if not extension:
-            logger.exception(
+            logger.warning(
                 "oauth request failed",
                 **_oauth_log_fields(
                     provider,
@@ -957,6 +980,7 @@ async def _oauth_callback_response(
         )
         return _redirect_error(
             "登录处理失败",
+            provider=provider,
             status_code=500,
             error_code="SKILLHUB_INTERNAL_UNEXPECTED",
             error_class="internal",
@@ -1069,6 +1093,12 @@ async def oauth_session_exchange(
                 error_code="SKILLHUB_OAUTH_SESSION_INVALID",
                 error_class="validation",
             )
+        if (provider == OAuthProvider.agentos and current_transport() is not None
+                and data.get("agentos_redirect_uri") != agentos_redirect_uri()):
+            raise _oauth_api_error(
+                status_code=400, message="登录入口不一致，请重新登录", error="oauth_session_invalid",
+                error_code="SKILLHUB_OAUTH_SESSION_INVALID", error_class="auth",
+            )
         if data.get("provider") != provider.value:
             raise _oauth_api_error(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1171,6 +1201,11 @@ async def oauth_logout(
                 # 没有可撤销的活跃会话，仍吊销厂商 token 本身，否则同一 token 可以
                 # 立刻重新映射成会话，登出形同未登出。
                 revoke_provider_token({"provider_token": bearer})
+        except SessionTransportMismatch:
+            raise _oauth_api_error(
+                status_code=401, message="登录入口不一致，请重新登录", error="auth_token_invalid",
+                error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+            ) from None
         except Exception as exc:
             logger.warning(_oauth_store_outage_message(exc))
             raise _oauth_store_unavailable_error() from exc
@@ -1187,6 +1222,8 @@ async def oauth_logout(
             if record:
                 revoke_provider_token(record)
                 delete_provider_token_index(record.get("provider_token"))
+        except SessionTransportMismatch:
+            continue
         except Exception as exc:
             logger.warning(
                 "oauth logout revoke incomplete key=%s: %s", session_key(token), exc
@@ -1265,6 +1302,11 @@ async def exchange_session_token(
         )
     try:
         existing = find_session_by_provider_token(raw_token)
+    except SessionTransportMismatch:
+        raise _oauth_api_error(
+            status_code=401, message="登录入口不一致，请重新登录", error="auth_token_invalid",
+            error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        ) from None
     except Exception as exc:
         # 幂等索引查找走 strict 读（区分故障与不存在）：故障同样 fail-closed 503，
         # 不能当「无既有会话」走新交换（那会在故障窗口绕过会话复用约束）。

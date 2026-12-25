@@ -8,9 +8,28 @@ upstream backend {
     server ${BACKEND_URL}:${BACKEND_PORT};
 }
 
+# 9002 沿用原映射。9003 只信任部署指定的直接对端，不读取外部协议头。
+map "$server_port:$remote_addr" $market_transport {
+    "9003:${MINDAGENT_MANAGER_IP}" https;
+    ~^9002:                     http;
+    default                     deny;
+}
+
 server {
     listen 9002;
+    listen 9003;
     server_name _;
+    if ($market_transport = deny) { return 403; }
+    absolute_redirect off;
+
+    # 所有 API 路径（包括嵌套的插件上传 location）统一继承。
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Port $external_port;
+    proxy_set_header X-Forwarded-Proto $market_transport;
+    proxy_set_header X-MindAgent-Legacy-Transport $market_transport;
 
     charset utf-8;
 
@@ -31,10 +50,6 @@ server {
     location /hub/api {
         rewrite ^/hub(/api.*)$ $1 break;
         proxy_pass http://backend;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
 
         location ~ ^/hub/api/v1/plugins/?$ {
             client_max_body_size 512M;
@@ -65,10 +80,6 @@ server {
 
     location /api/ {
         proxy_pass http://backend;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
 
         location ~ ^/api/v1/plugins/?$ {
             client_max_body_size 512M;

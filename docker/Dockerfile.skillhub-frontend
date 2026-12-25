@@ -61,6 +61,8 @@ RUN mkdir -p /etc/nginx/templates \
 # 默认值：无后端时仍可启动；访问宿主机上的 API 请改为 host.docker.internal 等
 ENV BACKEND_URL=localhost
 ENV BACKEND_PORT=8100
+# 不发布 9003。仅一体机显式指定外层 Nginx 的 IP 后才接受其转发。
+ENV MINDAGENT_MANAGER_IP=""
 
 EXPOSE 9002
 

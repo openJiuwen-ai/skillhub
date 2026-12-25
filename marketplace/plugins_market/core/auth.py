@@ -20,6 +20,7 @@ from plugins_market.core.rate_limit import allow_provider_token_verify, client_i
 from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
+    SessionTransportMismatch,
     create_session,
     find_session_by_provider_token,
     get_session,
@@ -348,6 +349,13 @@ async def resolve_provider_bearer_identity(
     try:
         revoked = is_provider_token_revoked(token)
         existing = None if revoked else find_session_by_provider_token(token)
+    except SessionTransportMismatch:
+        raise _http_exception(
+            status.HTTP_401_UNAUTHORIZED,
+            "登录入口不一致，请重新登录",
+            error="auth_token_invalid",
+            auth_error_code="SKILLHUB_AUTH_TOKEN_INVALID",
+        ) from None
     except Exception as exc:
         logger.warning("compat provider bearer store unavailable: %s", exc)
         raise _http_exception(

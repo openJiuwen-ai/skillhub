@@ -29,7 +29,11 @@ class DownloadResult:
 
 
 def create_s3_client(storage: StorageConfig):
-    return boto3.client(
+    factory = boto3.client
+    if storage.use_market_transport:
+        from plugins_market.core.s3_storage_client import create_market_s3_client
+        factory = create_market_s3_client
+    return factory(
         "s3",
         endpoint_url=storage.endpoint,
         aws_access_key_id=storage.access_key,

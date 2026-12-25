@@ -46,6 +46,7 @@ from plugins_market.core.http_error_logging import register_exception_handlers, 
 from plugins_market.core.logging import setup_logging
 from plugins_market.core.middleware.rate_limit import RateLimitMiddleware
 from plugins_market.core.middleware.request_id import RequestIDMiddleware
+from plugins_market.core.mindagent_transport import MindAgentTransportMiddleware
 from plugins_market.models.base import Base
 import plugins_market.models.site_notifications  # noqa: F401  # register table for create_all
 import plugins_market.models.git_sources  # noqa: F401  # register git_sources for create_all
@@ -839,6 +840,9 @@ def create_app() -> FastAPI:
                         payload=payload,
                     )
         return await call_next(request)
+
+    if settings.mindagent_frontend_ip is not None:
+        fastapi_app.add_middleware(MindAgentTransportMiddleware)
 
     @fastapi_app.get("/api/health")
     async def health():

@@ -226,6 +226,10 @@ def create_s3_client(
         kwargs["aws_access_key_id"] = access_key
     if secret_key:
         kwargs["aws_secret_access_key"] = secret_key
+    # 独立 SDK 不依赖 marketplace。仅一体机内复用市场的 S3 传输配置。
+    if _first_env("MARKET_MINDAGENT_FRONTEND_IP", "MARKET_S3_CA_BUNDLE"):
+        from plugins_market.core.s3_storage_client import create_market_s3_client
+        return create_market_s3_client(**kwargs)
     return boto3.client(**kwargs)
 
 

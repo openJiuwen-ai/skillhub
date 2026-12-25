@@ -3,9 +3,10 @@
 import json
 import logging
 from pathlib import Path
+from urllib.parse import SplitResult, urlsplit
 
 from common.redis_namespace import normalize_redis_key_prefix
-from pydantic import AliasChoices, Field, ValidationInfo, field_validator
+from pydantic import AliasChoices, Field, IPvAnyAddress, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,18 @@ PACKAGE_SCAN_PLUGIN_TYPES = frozenset({"agent-mcp"})
 
 DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
 DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
+
+
+def _deployment_url(value: str, scheme: str, field: str) -> SplitResult:
+    """部署给出的固定地址，拒绝凭据、通配符及可能改变 URL 解析结果的字符。"""
+    url = urlsplit(value)
+    if (
+        url.scheme != scheme or not url.hostname or url.port == 0 or url.netloc.endswith(":")
+        or url.username is not None or any(c in value for c in "*?#\\")
+        or any(c.isspace() or ord(c) < 32 for c in value)
+    ):
+        raise ValueError(f"{field} 必须是固定的 {scheme} 地址")
+    return url
 
 
 def _default_marketplace_markdown(filename: str) -> str:
@@ -341,6 +354,43 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("MARKET_AGENTOS_AUTH_USER_API_URL", "AGENTOS_AUTH_USER_API_URL"),
     )
+
+    # 一体机配置仅注入市场实例，独立部署和复用镜像的 skill-installer 保持原行为。
+    mindagent_frontend_ip: IPvAnyAddress | None = None
+    legacy_client_http_enabled: bool = Field(default=True, validation_alias="LEGACY_CLIENT_HTTP_ENABLED")
+    agentos_oauth_legacy_redirect_uri: str = ""
+    s3_public_https_endpoint: str = ""
+    s3_ca_bundle: str = ""
+    ssl_cert_file: str = Field(default="", validation_alias="SSL_CERT_FILE")
+
+    @model_validator(mode="after")
+    def validate_mindagent_deployment(self) -> "Settings":
+        if self.mindagent_frontend_ip is None:
+            if (self.s3_public_https_endpoint or self.agentos_oauth_legacy_redirect_uri
+                    or "legacy_client_http_enabled" in self.model_fields_set):
+                raise ValueError("一体机必须配置 MARKET_MINDAGENT_FRONTEND_IP")
+            return self
+        if self.s3_public_https_endpoint:
+            storage = _deployment_url(self.s3_public_https_endpoint, "https", "MARKET_S3_PUBLIC_HTTPS_ENDPOINT")
+            if storage.path not in ("", "/"):
+                raise ValueError("MARKET_S3_PUBLIC_HTTPS_ENDPOINT 不应包含路径")
+        if self.agentos_oauth_enabled:
+            for field in (
+                "agentos_oauth_authorize_url", "agentos_oauth_token_url",
+                "agentos_auth_user_api_url", "oauth_frontend_origin",
+            ):
+                _deployment_url(getattr(self, field), "https", field)
+            path = "/api/v1/auth/oauth/agentos/callback"
+            current = _deployment_url(self.agentos_oauth_redirect_uri, "https", "agentos_oauth_redirect_uri")
+            if current.path != path:
+                raise ValueError("AgentOS HTTPS 回调路径不匹配")
+            if self.legacy_client_http_enabled:
+                legacy = _deployment_url(
+                    self.agentos_oauth_legacy_redirect_uri, "http", "agentos_oauth_legacy_redirect_uri"
+                )
+                if legacy.hostname != current.hostname or legacy.path != path:
+                    raise ValueError("AgentOS 兼容回调必须使用同一主机及精确的回调路径")
+        return self
 
     # 发布页「下载模板」zip：桶内对象 Key（私有桶）；为空则 GET /plugins/publish-template 返回 503
     # 仅读取环境变量 MARKET_PLUGIN_TEMPLATE_OBJECT_KEY（与类上 env_prefix 拼接字段名）
