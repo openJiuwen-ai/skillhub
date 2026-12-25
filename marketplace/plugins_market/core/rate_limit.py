@@ -326,3 +326,26 @@ def check_clawhub_compat_rate_limit(client_key: str, *, limit_per_minute: int) -
         limit=limit_per_minute,
         window_sec=60.0,
     )
+
+
+_provider_token_verify_limiter = SlidingWindowRateLimiter()
+
+
+def allow_provider_token_verify(client_key: str, *, limit_per_minute: int) -> bool:
+    """判断本次厂商 token 外呼校验是否在来源预算内（在预算内返回 True）。
+
+    独立于 ``RATE_LIMITING_ENABLED``：伪造的第三方 Bearer 会让 Hub 逐请求外呼厂商，
+    该预算始终生效，避免 Hub 出口 IP 被厂商限流而连累正常登录。
+    """
+    # 来源 key 取哈希：客户端 IP 来自可伪造的转发头，定长避免超长 key 占用内存。
+    source = hashlib.sha256(client_key.encode("utf-8")).hexdigest()[:32]
+    return _provider_token_verify_limiter.allow(
+        f"provider-token-verify:{source}",
+        limit=limit_per_minute,
+        window_sec=60.0,
+    )
+
+
+def reset_provider_token_verify_budget() -> None:
+    """清空厂商 token 外呼校验预算的计数（测试隔离或运维重置用）。"""
+    _provider_token_verify_limiter.reset()

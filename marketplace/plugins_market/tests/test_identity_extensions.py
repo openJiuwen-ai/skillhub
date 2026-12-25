@@ -791,9 +791,11 @@ def test_builtin_full_oauth_contract_stays_compatible(provider, monkeypatch, ext
         ][0]
         assert store.get(f"market_oauth_pending:{provider}:{pending}")
         response = client.post(
-            f"/api/v1/auth/oauth/{provider}/session", json={"session": pending}
+            f"/api/v1/auth/oauth/{provider}/session",
+            json={"session": pending},
+            headers={"Origin": "https://hub.test"},
         )
-        # 会话层改造后：响应不再下发第三方 access_token，改为 HttpOnly 会话 Cookie。
+        # 浏览器兑换仍只下发 HttpOnly 会话 Cookie，不把会话 token 放进 body。
         body = response.json()
         assert body["code"] == 200
         assert body["message"] == "ok"
@@ -1365,7 +1367,9 @@ def test_global_off_blocks_cached_providers_pending_login_and_existing_token(
         callback = finish(client, begin(client, state))
         session = parse_qs(urlsplit(callback.headers["location"]).query)["oauth_session"][0]
         exchanged = client.post(
-            "/api/v1/auth/oauth/keycloak/session", json={"session": session}
+            "/api/v1/auth/oauth/keycloak/session",
+            json={"session": session},
+            headers={"Origin": "https://hub.example.test"},
         )
         assert exchanged.json()["data"]["user"]["id"] == "keycloak-user"
         assert "access_token" not in exchanged.json()["data"]

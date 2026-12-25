@@ -159,6 +159,16 @@ class Settings(BaseSettings):
             "SESSION_REVOKED_PROVIDER_TOKEN_MAX_TTL_SECONDS",
         ),
     )
+    # 每个客户端 IP 每分钟允许的厂商 token 外呼校验次数（兼容 Bearer 映射、/auth/token 换票）。
+    # 0 = 关闭。不受 RATE_LIMITING_ENABLED 影响：用于限制伪造 Bearer 触发的厂商 userinfo 外呼。
+    session_provider_token_verify_per_minute: int = Field(
+        default=30,
+        ge=0,
+        validation_alias=AliasChoices(
+            "MARKET_SESSION_PROVIDER_TOKEN_VERIFY_PER_MINUTE",
+            "SESSION_PROVIDER_TOKEN_VERIFY_PER_MINUTE",
+        ),
+    )
     # 是否继续接受「第三方原始 OAuth access_token」作为 Bearer。默认关闭（安全），
     # 关闭后旧 CLI / 手工脚本需改用 skillhub 会话 token；过渡期可显式打开。
     legacy_oauth_bearer_enabled: bool = Field(
