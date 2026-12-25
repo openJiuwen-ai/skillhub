@@ -147,9 +147,37 @@ def test_session_bearer_does_not_require_csrf(monkeypatch):
 
 def test_legacy_third_party_bearer_disabled_by_default(monkeypatch):
     _memory_store(monkeypatch)
+
+    async def _reject(token, provider):
+        raise HTTPException(status_code=401, detail={"message": "invalid"})
+
+    import plugins_market.core.auth as auth_module
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _reject)
     client = TestClient(_auth_app())
     res = client.get("/protected", headers={"Authorization": "Bearer raw-provider-token"})
     assert res.status_code == 401
+
+
+def test_compat_provider_bearer_maps_to_session_when_legacy_disabled(monkeypatch):
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", False)
+
+    async def _fake_identity(token, provider):
+        assert token == "raw-provider-token"
+        assert provider == "gitcode"
+        return ("compat-user", "compat-login")
+
+    import plugins_market.core.auth as auth_module
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _fake_identity)
+    client = TestClient(_auth_app())
+    res = client.get("/protected", headers={"Authorization": "Bearer raw-provider-token"})
+    assert res.status_code == 200
+    assert res.json()["user_id"] == "compat-user"
+    reused = client.get("/protected", headers={"Authorization": "Bearer raw-provider-token"})
+    assert reused.status_code == 200
+    assert reused.json()["user_id"] == "compat-user"
 
 
 def test_legacy_third_party_bearer_can_be_enabled(monkeypatch):
@@ -194,7 +222,10 @@ def test_session_exchange_sets_http_only_cookie_without_access_token(monkeypatch
     body = res.json()
     assert body["data"]["provider"] == "agentos"
     assert body["data"]["user"]["id"] == "u-1"
-    assert "access_token" not in body["data"]
+    session_token = body["data"]["access_token"]
+    assert session_token.startswith("skhub_sess_")
+    assert body["data"]["token"] == session_token
+    assert session_store.get_session(session_token)["user_id"] == "u-1"
 
     set_cookie = res.headers.get_list("set-cookie")
     joined = "\n".join(set_cookie).lower()
@@ -202,8 +233,30 @@ def test_session_exchange_sets_http_only_cookie_without_access_token(monkeypatch
     assert "httponly" in joined
     assert "samesite=lax" in joined
     assert settings.session_csrf_cookie_name in joined
-    # 会话 token 不应出现在响应 body。
+    # 厂商 token 不得出现在响应 body。
     assert "third-party-token" not in res.text
+
+
+def test_browser_session_exchange_omits_body_token_when_origin_present(monkeypatch):
+    store = _memory_store(monkeypatch)
+    monkeypatch.setattr(oauth_routes, "_assert_oauth_ready", lambda provider: None)
+    provider = oauth_routes.resolve_oauth_provider("agentos")
+    store.set_ex(
+        oauth_routes.pending_key(provider, "pending-origin"),
+        '{"provider":"agentos","access_token":"third-party-token",'
+        '"token_type":"bearer","user":{"id":"u-1","name":"Alice","login":"alice"}}',
+        60,
+    )
+    client = TestClient(_auth_router_app())
+    res = client.post(
+        "/api/v1/auth/oauth/agentos/session",
+        json={"session": "pending-origin"},
+        headers={"Origin": "https://agentichub.openjiuwen.com"},
+    )
+    assert res.status_code == 200
+    assert "access_token" not in res.json()["data"]
+    assert "third-party-token" not in res.text
+    assert "skhub_sess_" not in res.text
 
 
 def test_me_returns_session_user_and_provider(monkeypatch):
@@ -577,6 +630,39 @@ def test_logout_revokes_provider_token_and_blocks_exchange(monkeypatch):
     assert res.json()["detail"]["error_code"] == "SKILLHUB_PROVIDER_TOKEN_REVOKED"
 
 
+def test_logout_accepts_compat_provider_bearer(monkeypatch):
+    token, _ = _create(monkeypatch)
+    client = TestClient(_auth_router_app())
+    res = client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": "Bearer third-party-token"},
+    )
+    assert res.status_code == 200
+    assert session_store.get_session(token) is None
+    assert session_store.is_provider_token_revoked("third-party-token")
+
+
+def test_me_accepts_compat_provider_bearer_when_legacy_disabled(monkeypatch):
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", False)
+
+    async def _fake_identity(provider_token, provider):
+        assert provider_token == "raw-provider-token"
+        return ("compat-user", "compat-login")
+
+    import plugins_market.core.auth as auth_module
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _fake_identity)
+    client = TestClient(_auth_router_app())
+    res = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": "Bearer raw-provider-token"},
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["id"] == "compat-user"
+    assert res.json()["data"]["login"] == "compat-login"
+
+
 def test_logout_deletes_cookie_and_bearer_sessions_and_matches_cookie_flags(
     monkeypatch,
 ):
@@ -615,6 +701,13 @@ def test_logout_deletes_cookie_and_bearer_sessions_and_matches_cookie_flags(
 def test_rejected_legacy_bearer_falls_back_to_valid_cookie(monkeypatch):
     token, _ = _create(monkeypatch)
     monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", False)
+
+    async def _reject(provider_token, provider):
+        raise HTTPException(status_code=401, detail={"message": "invalid"})
+
+    import plugins_market.core.auth as auth_module
+
+    monkeypatch.setattr(auth_module, "get_oauth_user_id_and_login", _reject)
     client = TestClient(_auth_app())
     client.cookies.set(settings.session_cookie_name, token)
 

@@ -1014,8 +1014,12 @@ async def oauth_session_exchange(
 ):
     """前端用 oauth_session 一次性兑换出 skillhub 会话 Cookie。
 
-    第三方 access_token 只保存在服务端会话里（加密），不再返回浏览器（bug02）；
+    第三方 access_token 只保存在服务端会话里（加密），不再返回客户端（bug02）；
     登出时删除服务端会话即可立即失效（bug03）。
+
+    浏览器请求带 Origin，响应体仍只给用户信息。旧版 jiuwenswarm 服务端兑换
+    不带 Origin，且只读取 body ``access_token``，因此对该类请求额外返回
+    skillhub 会话 token（``skhub_sess_...``），不是厂商 token。
     """
     provider = resolve_oauth_provider(provider)
     with oauth_operation_context(
@@ -1124,19 +1128,20 @@ async def oauth_session_exchange(
                 provider=provider.value,
             ),
         )
-        return ResponseModel(
-            code=200,
-            message="ok",
-            data={
-                "provider": provider.value,
-                "user": {
-                    "id": user_id,
-                    "name": name,
-                    "login": login,
-                    "avatar_url": avatar,
-                },
+        data = {
+            "provider": provider.value,
+            "user": {
+                "id": user_id,
+                "name": name,
+                "login": login,
+                "avatar_url": avatar,
             },
-        )
+        }
+        if not (request.headers.get("origin") or "").strip():
+            data["access_token"] = session_token
+            data["token"] = session_token
+            data["token_type"] = "Bearer"
+        return ResponseModel(code=200, message="ok", data=data)
 
 
 @router.post("/logout", response_model=ResponseModel[dict])
@@ -1154,6 +1159,12 @@ async def oauth_logout(
     cookie_token = session_cookie_token(request)
     bearer = extract_bearer_token(authorization)
     bearer_token = bearer if bearer and is_session_token(bearer) else None
+    if bearer and not bearer_token:
+        try:
+            bearer_token = find_session_by_provider_token(bearer)
+        except Exception as exc:
+            logger.warning(_oauth_store_outage_message(exc))
+            raise _oauth_store_unavailable_error() from exc
     # 登出不校验 CSRF：它只降低权限，且必须保证任何情况下都能清掉服务端会话。
     tokens = [t for t in (cookie_token, bearer_token) if t]
     # 撤销必须落地才算登出成功：读会话（strict，区分「存储故障」与「会话不存在」）、
@@ -1351,7 +1362,12 @@ async def auth_me(
     """返回当前登录用户信息：优先服务端会话 Cookie / 会话 Bearer，兼容 legacy Bearer。"""
     cookie_token = session_cookie_token(request)
     bearer = extract_bearer_token(authorization) or ""
-    if cookie_token or is_session_token(bearer):
+    compat_provider_bearer = bool(
+        bearer
+        and not is_session_token(bearer)
+        and not settings.legacy_oauth_bearer_enabled
+    )
+    if cookie_token or is_session_token(bearer) or compat_provider_bearer:
         identity = await resolve_oauth_identity(
             request, authorization, x_oauth_provider, enforce_csrf=False
         )
