@@ -324,7 +324,7 @@ def _ensure_provider_token_verifiable(token: str, client_key: str) -> None:
     limit = int(settings.session_provider_token_verify_per_minute)
     if not allow_provider_token_verify(client_key, limit_per_minute=limit):
         logger.info(
-            "provider token verify budget exhausted client=%s limit=%s", client_key, limit
+            "provider token verify budget exhausted client=%s limit=%s", client_key[:64], limit
         )
         raise _http_exception(
             status.HTTP_429_TOO_MANY_REQUESTS,
