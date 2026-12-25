@@ -49,7 +49,6 @@ class StorageConfig:
     addressing_style: str
     storage_type: str = "MinIO"  # MinIO | OBS
     verify_ssl: bool = True
-    use_market_transport: bool = False
 
 
 @dataclass(frozen=True)
@@ -216,7 +215,6 @@ def load_config() -> AppConfig:
             addressing_style=_resolve_addressing_style(storage_type),
             storage_type=storage_type,
             verify_ssl=_resolve_storage_ssl_verify(),
-            use_market_transport=bool(_env("MARKET_MINDAGENT_FRONTEND_IP", "MARKET_S3_CA_BUNDLE")),
         ),
         redis=RedisConfig(
             host=_env("REDIS_HOST", "MARKET_REDIS_HOST", default="127.0.0.1"),

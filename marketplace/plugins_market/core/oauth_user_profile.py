@@ -11,7 +11,6 @@ from plugins_market.core.config import settings
 from plugins_market.core.gitcode_user import fetch_gitcode_profile
 from plugins_market.core.github_user import fetch_github_profile
 from plugins_market.core.logging import get_logger
-from plugins_market.core.mindagent_transport import agentos_http_options
 
 logger = get_logger(__name__)
 
@@ -28,7 +27,7 @@ async def _fetch_agentos_profile(access_token: str) -> dict[str, Any] | None:
         return None
     try:
         logger.info("_fetch_agentos_profile: calling %s", url)
-        async with httpx.AsyncClient(timeout=15.0, **agentos_http_options()) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.get(
                 url,
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
@@ -44,10 +43,6 @@ async def _fetch_agentos_profile(access_token: str) -> dict[str, Any] | None:
             return None
         logger.info("_fetch_agentos_profile: ok user_id=%s", data.get("id"))
         return data
-    except httpx.RequestError as exc:
-        # 异常回溯可能携带 Authorization，连接失败只记录类型。
-        logger.warning("_fetch_agentos_profile: request failed (%s)", type(exc).__name__)
-        return None
     except Exception:
         logger.exception("_fetch_agentos_profile: request failed")
         return None

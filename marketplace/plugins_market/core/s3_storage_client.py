@@ -2,7 +2,6 @@
 
 import os
 import hashlib
-import ssl
 import threading
 import time
 from datetime import datetime
@@ -13,9 +12,7 @@ import boto3
 from botocore.config import Config
 from common.huaweicloud.huaweicloud_iam import HuaweiCloudIAM
 from common.security.security_utils import SecurityUtils
-from plugins_market.core.config import settings
 from plugins_market.core.logging import get_logger
-from plugins_market.core.mindagent_transport import current_transport
 
 STORAGE_TYPES = ("MinIO", "OBS")
 logger = get_logger(__name__)
@@ -90,31 +87,6 @@ def _new_botocore_config(*, s3_subconfig: Dict[str, Any]) -> Config:
         return Config(signature_version="s3v4", s3=s3_subconfig)
 
 
-def create_market_s3_client(service_name="s3", **kwargs):
-    """所有市场内实际连接 S3 的客户端使用同一份信任配置。"""
-    managed = settings.mindagent_frontend_ip is not None
-    if managed and kwargs.get("verify") is False:
-        raise ValueError("一体机禁止关闭 MARKET_S3_SSL_VERIFY")
-    bundle = settings.s3_ca_bundle or (settings.ssl_cert_file if managed else "")
-    if bundle:
-        kwargs["verify"] = bundle
-    if not managed or not (kwargs.get("endpoint_url") or "").lower().startswith("https://"):
-        return boto3.client(service_name, **kwargs)
-
-    # boto3 的 verify 只接收布尔值或 CA 路径。仅收紧一体机直连池，避免环境
-    # 代理另建带有 CN 回退的连接池。必须在首次连接前完成配置。
-    kwargs["config"] = kwargs["config"].merge(Config(proxies={}))
-    client = boto3.client(service_name, **kwargs)
-    try:
-        context = client._endpoint.http_session._manager.connection_pool_kw["ssl_context"]
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.hostname_checks_common_name = False
-    except (AttributeError, KeyError, TypeError) as exc:
-        client.close()
-        raise RuntimeError("当前 botocore 无法启用 SAN 校验，请检查交付镜像版本") from exc
-    return client
-
-
 class S3StorageConfig:
     """S3-compatible storage config. STORAGE_TYPE must be MinIO or OBS."""
 
@@ -173,16 +145,6 @@ class S3StorageConfig:
 
         # verify_ssl 与 use_ssl 独立：use_ssl 决定是否走 https，verify_ssl 决定是否校验证书。
         self.verify_ssl = _resolve_s3_ssl_verify()
-        self.public_https_endpoint = ""
-        if settings.mindagent_frontend_ip is not None:
-            if not self.verify_ssl:
-                raise ValueError("一体机禁止关闭 MARKET_S3_SSL_VERIFY")
-            if self.storage_type == "MinIO":
-                if not settings.s3_public_https_endpoint:
-                    raise ValueError("一体机 MinIO 必须配置 MARKET_S3_PUBLIC_HTTPS_ENDPOINT")
-                self.public_https_endpoint = settings.s3_public_https_endpoint.rstrip("/")
-            elif not self.endpoint_url.startswith("https://"):
-                raise ValueError("一体机 OBS 必须使用 HTTPS")
         if not self.verify_ssl:
             logger.warning(
                 "MARKET_S3_SSL_VERIFY is disabled; boto3 will not verify TLS certificates "
@@ -212,7 +174,6 @@ class S3StorageClient:
             config.storage_type == "OBS" and config.credentials_mode == "dynamic"
         )
         self._static_s3_client: Optional[Any] = None
-        self._https_signer: Optional[Any] = None
         self._obs_iam_client: Optional[Any] = None
         # OBS dynamic：按临时凭证缓存复用的 boto3 client（凭证不变则不重建）
         self._dyn_s3_client: Optional[Any] = None
@@ -235,19 +196,11 @@ class S3StorageClient:
             self._static_s3_client = self._new_boto3_s3_client(
                 config.access_key, config.secret_key, config.session_token
             )
-            # 仅生成签名，不连接外部地址或探桶。并发请求不修改内部客户端。
-            if config.public_https_endpoint:
-                self._https_signer = self._new_boto3_s3_client(
-                    config.access_key, config.secret_key, config.session_token,
-                    endpoint_url=config.public_https_endpoint,
-                )
 
         self._ensure_bucket_exists()
 
     def close(self) -> None:
         """释放可关闭的底层资源（httpx 连接池等）。"""
-        if self._https_signer is not None:
-            self._https_signer.close()
         if self._obs_iam_client is not None:
             try:
                 self._obs_iam_client.close()
@@ -262,23 +215,20 @@ class S3StorageClient:
         return s3_cfg
 
     def _new_boto3_s3_client(
-        self, access_key: str, secret_key: str, session_token: Optional[str], *, endpoint_url: str | None = None
+        self, access_key: str, secret_key: str, session_token: Optional[str]
     ):
         kwargs: Dict[str, Any] = {
-            "endpoint_url": endpoint_url or self.config.endpoint_url,
+            "endpoint_url": self.config.endpoint_url,
             "aws_access_key_id": access_key,
             "aws_secret_access_key": secret_key,
             "region_name": self.config.region_name,
-            "use_ssl": True if endpoint_url else self.config.use_ssl,
+            "use_ssl": self.config.use_ssl,
             "verify": self.config.verify_ssl,
             "config": _new_botocore_config(s3_subconfig=self._s3_botocore_subconfig()),
         }
         if session_token:
             kwargs["aws_session_token"] = session_token
-        # 签名专用客户端不发起网络请求，无需建立到外部入口的连接池。
-        if endpoint_url:
-            return boto3.client("s3", **kwargs)
-        return create_market_s3_client(**kwargs)
+        return boto3.client("s3", **kwargs)
 
     def _s3_client_for_sts(self, sts: Dict[str, Any]):
         """OBS dynamic：按临时凭证缓存复用 boto3 client，仅凭证变化时重建。"""
@@ -400,10 +350,7 @@ class S3StorageClient:
             client = self._s3_client_for_sts(sts)
         else:
             exp = desired
-            if self._https_signer is not None and current_transport() != "http":
-                client = self._https_signer
-            else:
-                client = self.s3_client
+            client = self.s3_client
         params: Dict[str, Any] = {"Bucket": self.config.bucket_name, "Key": key}
         if download_filename:
             params["ResponseContentDisposition"] = (

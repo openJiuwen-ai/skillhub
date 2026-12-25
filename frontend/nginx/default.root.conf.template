@@ -6,28 +6,28 @@ upstream backend {
     server ${BACKEND_URL}:${BACKEND_PORT};
 }
 
-# 9002 沿用原映射。9003 只信任部署指定的直接对端，不读取外部协议头。
-map "$server_port:$remote_addr" $market_transport {
-    "9003:${MINDAGENT_MANAGER_IP}" https;
-    ~^9002:                     http;
-    default                     deny;
+# 未配置 Manager 时不发授权标记，独立部署的后端仍使用原单回调。
+map "${MINDAGENT_MANAGER_IP}" $direct_proto {
+    "" "";
+    default http;
+}
+
+# 仅当 TCP 对端与 Manager 的固定 IP 完全相同时才读取入口协议。
+map $remote_addr $agentos_proto {
+    "${MINDAGENT_MANAGER_IP}" $manager_proto;
+    default $direct_proto;
 }
 
 server {
     listen 9002;
-    listen 9003;
     server_name _;
-    if ($market_transport = deny) { return 403; }
     absolute_redirect off;
 
     # 所有 API 路径（包括嵌套的插件上传 location）统一继承。
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Host $http_host;
-    proxy_set_header X-Forwarded-Port $external_port;
-    proxy_set_header X-Forwarded-Proto $market_transport;
-    proxy_set_header X-MindAgent-Legacy-Transport $market_transport;
+    proxy_set_header X-Forwarded-Proto $market_proto;
 
     charset utf-8;
 

@@ -21,7 +21,6 @@ from typing import Any, Optional
 
 from plugins_market.core.config import settings
 from plugins_market.core.logging import get_logger
-from plugins_market.core.mindagent_transport import current_transport
 from plugins_market.core.oauth_session_store import get_oauth_str_store
 from plugins_market.core.session_crypto import (
     SessionCryptoError,
@@ -30,10 +29,6 @@ from plugins_market.core.session_crypto import (
 )
 
 logger = get_logger(__name__)
-
-
-class SessionTransportMismatch(Exception):
-    """跨入口访问时不得撤销或覆盖另一入口的有效会话。"""
 
 
 class SessionStoreUnavailableError(Exception):
@@ -234,8 +229,6 @@ def create_session(
         "created_at": now,
         "last_seen": now,
     }
-    if provider == "agentos" and current_transport() is not None:
-        record["transport"] = current_transport()
     ttl = max(1, int(settings.session_ttl_seconds))
     store = get_oauth_str_store()
     store.set_ex(session_key(token), json.dumps(record, ensure_ascii=False), ttl)
@@ -288,14 +281,6 @@ def get_session(
     """
     record = _load_record(token, strict=strict)
     if not record:
-        return None
-
-    # 升级前保留的 AgentOS 会话只属于原 HTTP 入口，不可在新入口恢复。
-    transport = current_transport()
-    if (transport is not None and record.get("provider") == "agentos"
-            and record.get("transport", "http") != transport):
-        if strict:
-            raise SessionTransportMismatch()
         return None
 
     now = _now()

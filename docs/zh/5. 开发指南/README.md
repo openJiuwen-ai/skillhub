@@ -6,7 +6,7 @@
 
 | 文档 | 说明 |
 |---|---|
-| [一体机 SkillHub HTTPS 接入需求](./一体机SkillHub-HTTPS接入需求.md) | 新旧入口、OAuth、对象下载、证书与交付验收 |
+| [一体机 SkillHub HTTPS 接入需求](./一体机SkillHub-HTTPS接入需求.md) | 共用前端端口、AgentOS 双回调、兼容开关与交付验收 |
 | [Agent资产](./Agent资产.md) | Skill、SwarmSkill、插件、连接器、专家、专家团的包格式与校验 |
 | [Agent资产审核机制](./Agent资产审核机制.md) | 审查只覆盖 Skill / SwarmSkill；审核覆盖七类 Agent 资产 |
 | [在线体验运行时](./在线体验运行时.md) | 在线体验会话编排和运行时架构 |
