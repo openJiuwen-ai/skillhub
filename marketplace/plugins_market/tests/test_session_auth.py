@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from plugins_market.core import session_crypto, session_store
+from plugins_market.core import auth as core_auth
 from plugins_market.core.auth import (
     AuthContext,
     require_auth,
@@ -23,8 +24,15 @@ from plugins_market.core.auth import (
 from plugins_market.core.config import Settings, settings
 from plugins_market.core.http_error_logging import register_exception_handlers
 from plugins_market.core.oauth_session_store import _MemoryOAuthStore
+from plugins_market.core.rate_limit import reset_provider_token_verify_budget
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.routers import oauth_provider as oauth_routes
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_token_verify_budget():
+    """厂商 token 外呼预算是进程级计数，逐用例清零避免相互影响。"""
+    reset_provider_token_verify_budget()
 
 
 def _memory_store(monkeypatch):
@@ -180,6 +188,51 @@ def test_compat_provider_bearer_maps_to_session_when_legacy_disabled(monkeypatch
     assert reused.json()["user_id"] == "compat-user"
 
 
+async def _compat_identity(token, provider):
+    return ("compat-user", "compat-login")
+
+
+def _rejecting_vendor(calls: list):
+    """返回记录调用次数并判定 token 无效的厂商 userinfo 桩。"""
+
+    async def _reject(token, provider):
+        calls.append(token)
+        raise HTTPException(status_code=401, detail={"message": "invalid"})
+
+    return _reject
+
+
+def test_repeated_forged_provider_bearer_calls_vendor_once(monkeypatch):
+    """同一伪造厂商 Bearer 反复请求只外呼厂商一次（短时负缓存）。"""
+    _memory_store(monkeypatch)
+    vendor_calls: list = []
+    monkeypatch.setattr(core_auth, "get_oauth_user_id_and_login", _rejecting_vendor(vendor_calls))
+    client = TestClient(_auth_app())
+    for _ in range(5):
+        res = client.get("/protected", headers={"Authorization": "Bearer forged-token"})
+        assert res.status_code == 401
+    assert len(vendor_calls) == 1
+
+
+def test_provider_token_verify_budget_returns_429(monkeypatch):
+    """来源的外呼预算耗尽后返回 429 且不再外呼厂商，兼容映射与 /auth/token 共用预算。"""
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(settings, "session_provider_token_verify_per_minute", 2)
+    vendor_calls: list = []
+    monkeypatch.setattr(core_auth, "get_oauth_user_id_and_login", _rejecting_vendor(vendor_calls))
+    client = TestClient(_auth_app())
+    headers = [{"Authorization": f"Bearer forged-{index}"} for index in range(3)]
+    assert client.get("/protected", headers=headers[0]).status_code == 401
+    assert client.get("/protected", headers=headers[1]).status_code == 401
+
+    over_budget = client.get("/protected", headers=headers[2])
+    assert over_budget.status_code == 429
+    assert over_budget.json()["detail"]["error"] == "rate_limited"
+    exchange = TestClient(_auth_router_app()).post("/api/v1/auth/token", headers=headers[2])
+    assert exchange.status_code == 429
+    assert len(vendor_calls) == 2
+
+
 def test_legacy_third_party_bearer_can_be_enabled(monkeypatch):
     _memory_store(monkeypatch)
     monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)
@@ -200,7 +253,9 @@ def test_legacy_third_party_bearer_can_be_enabled(monkeypatch):
     assert res.json()["user_id"] == "legacy-user"
 
 
-def test_session_exchange_sets_http_only_cookie_without_access_token(monkeypatch):
+def test_session_exchange_sets_http_only_cookie_and_returns_session_token_without_origin(
+    monkeypatch,
+):
     store = _memory_store(monkeypatch)
     monkeypatch.setattr(oauth_routes, "_assert_oauth_ready", lambda provider: None)
     provider = oauth_routes.resolve_oauth_provider("agentos")
@@ -642,6 +697,28 @@ def test_logout_accepts_compat_provider_bearer(monkeypatch):
     assert session_store.is_provider_token_revoked("third-party-token")
 
 
+def test_logout_revokes_compat_provider_bearer_without_live_session(monkeypatch):
+    """厂商 Bearer 的会话已空闲过期后登出：仍吊销厂商 token，且不能立刻重新映射。"""
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(core_auth, "get_oauth_user_id_and_login", _compat_identity)
+    clock = [1_000_000]
+    monkeypatch.setattr(session_store, "_now", lambda: clock[0])
+    app = _auth_router_app()
+
+    @app.get("/protected")
+    async def protected(auth: AuthContext = Depends(require_auth)):
+        return {"user_id": auth.acting_user_id}
+
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer expired-vendor-token"}
+    assert client.get("/protected", headers=headers).status_code == 200
+
+    clock[0] += int(settings.session_idle_seconds) + 1
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 200
+    assert session_store.is_provider_token_revoked("expired-vendor-token")
+    assert client.get("/protected", headers=headers).status_code == 401
+
+
 def test_me_accepts_compat_provider_bearer_when_legacy_disabled(monkeypatch):
     _memory_store(monkeypatch)
     monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", False)
@@ -763,6 +840,28 @@ def test_viewer_context_falls_back_to_valid_cookie_for_expired_bearer(monkeypatc
     )
     assert res.status_code == 200
     assert res.json()["user_id"] == "u-1"
+
+
+def test_viewer_context_accepts_compat_provider_bearer(monkeypatch):
+    """可选鉴权的兼容分支：有效厂商 Bearer 识别为登录用户，吊销后回退有效 Cookie。"""
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(core_auth, "get_oauth_user_id_and_login", _compat_identity)
+    app = _auth_router_app()
+
+    @app.get("/viewer")
+    async def viewer(ctx=Depends(resolve_viewer_context)):
+        return {"user_id": ctx.user_id}
+
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer viewer-vendor-token"}
+    assert client.get("/viewer", headers=headers).json()["user_id"] == "compat-user"
+
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 200
+    cookie_token, _ = session_store.create_session(
+        user_id="u-1", login="alice", name="Alice", provider="agentos"
+    )
+    client.cookies.set(settings.session_cookie_name, cookie_token)
+    assert client.get("/viewer", headers=headers).json()["user_id"] == "u-1"
 
 
 class _OutageStore:
