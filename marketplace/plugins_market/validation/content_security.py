@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from typing import Any
@@ -56,9 +57,7 @@ _EVAL_RE = re.compile(r"\beval\s*\(")
 _EXEC_RE = re.compile(r"\bexec\s*\(")
 _NEW_FUNCTION_RE = re.compile(r"\bnew\s+Function\s*\(")
 # 只拦 exec 族，避免误伤 nodemailer 等打包进未使用的 sendmail spawn
-_CHILD_PROCESS_RE = re.compile(
-    r"""['"](?:node:)?child_process['"]\s*\)\s*\.\s*exec(?:Sync|File)?\s*\("""
-)
+_CHILD_PROCESS_RE = re.compile(r"""['"](?:node:)?child_process['"]\s*\)\s*\.\s*exec(?:Sync|File)?\s*\(""")
 
 _OS_SYSTEM_RE = re.compile(r"\bos\.system\s*\(")
 _OS_POPEN_RE = re.compile(r"\bos\.popen\s*\(")
@@ -82,6 +81,19 @@ _PY_SCRIPT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 _JS_SCRIPT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (_NEW_FUNCTION_RE, "Function 动态代码执行"),
     (_CHILD_PROCESS_RE, "child_process 进程执行入口"),
+)
+_PY_FALLBACK_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_EVAL_RE, "eval 动态代码执行"),
+    *_PY_SCRIPT_RULES,
+)
+_SUBPROCESS_SHELL_CALLS: frozenset[str] = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+_SUBPROCESS_DIRECT_SHELL_CALLS: frozenset[str] = frozenset({"getoutput", "getstatusoutput"})
+_PY_HIT_PRIORITY: tuple[tuple[str, str], ...] = (
+    ("eval", "eval 动态代码执行"),
+    ("exec", "exec 动态代码执行"),
+    ("os_system", "os.system Shell 执行入口"),
+    ("os_popen", "os.popen Shell 执行入口"),
+    ("subprocess_shell", "subprocess shell=True 执行入口"),
 )
 
 
@@ -113,15 +125,262 @@ def _rules_for_kind(kind: str) -> tuple[tuple[re.Pattern[str], str], ...]:
     return rules
 
 
+def _match_rules(
+    text: str,
+    rules: tuple[tuple[re.Pattern[str], str], ...],
+) -> str | None:
+    for pattern, reason in rules:
+        if pattern.search(text):
+            return reason
+    return None
+
+
+def _const_str(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _is_truthy_const(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and bool(node.value)
+
+
+def _is_truthy_shell_arg(node: ast.AST, truthy_vars: set[str]) -> bool:
+    if _is_truthy_const(node):
+        return True
+    return isinstance(node, ast.Name) and node.id in truthy_vars
+
+
+def _call_has_shell_true(call: ast.Call, truthy_vars: set[str]) -> bool:
+    for kw in call.keywords:
+        if kw.arg == "shell" and _is_truthy_shell_arg(kw.value, truthy_vars):
+            return True
+        if kw.arg is None and isinstance(kw.value, ast.Dict):
+            for key_node, val_node in zip(kw.value.keys, kw.value.values):
+                if _const_str(key_node) == "shell" and _is_truthy_shell_arg(val_node, truthy_vars):
+                    return True
+    return False
+
+
+_IMPORT_MODULE_BUCKETS: dict[str, str] = {
+    "builtins": "builtins_mods",
+    "os": "os_mods",
+    "subprocess": "subprocess_mods",
+}
+_IMPORT_FROM_BUCKETS: dict[tuple[str, str], str] = {
+    ("builtins", "eval"): "eval",
+    ("builtins", "exec"): "exec",
+    ("os", "system"): "os_system",
+    ("os", "popen"): "os_popen",
+    **{("subprocess", name): "subprocess_shell" for name in _SUBPROCESS_SHELL_CALLS},
+    **{("subprocess", name): "subprocess_direct_shell" for name in _SUBPROCESS_DIRECT_SHELL_CALLS},
+}
+
+
+def _collect_py_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
+    aliases: dict[str, set[str]] = {
+        "builtins_mods": {"builtins", "__builtins__"},
+        "os_mods": {"os"},
+        "subprocess_mods": {"subprocess"},
+        "eval": {"eval"},
+        "exec": {"exec"},
+        "os_system": set(),
+        "os_popen": set(),
+        "subprocess_shell": set(),
+        "subprocess_direct_shell": set(),
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bucket = _IMPORT_MODULE_BUCKETS.get(alias.name)
+                if bucket:
+                    aliases[bucket].add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                bucket = _IMPORT_FROM_BUCKETS.get((mod, alias.name))
+                if bucket:
+                    aliases[bucket].add(alias.asname or alias.name)
+    return aliases
+
+
+def _named_call_args(
+    expr: ast.AST,
+    func_name: str,
+    min_args: int = 0,
+) -> list[ast.expr] | None:
+    if not isinstance(expr, ast.Call):
+        return None
+    if not isinstance(expr.func, ast.Name):
+        return None
+    if expr.func.id != func_name or len(expr.args) < min_args:
+        return None
+    return expr.args
+
+
+def _resolve_module_kind(expr: ast.AST, aliases: dict[str, set[str]]) -> str | None:
+    if isinstance(expr, ast.Name):
+        if expr.id in aliases["builtins_mods"]:
+            return "builtins"
+        if expr.id in aliases["os_mods"]:
+            return "os"
+        if expr.id in aliases["subprocess_mods"]:
+            return "subprocess"
+    else:
+        call_args = _named_call_args(expr, "__import__", min_args=1)
+        if call_args is not None:
+            imported = _const_str(call_args[0])
+            if imported in ("builtins", "os", "subprocess"):
+                return imported
+    return None
+
+
+def _match_module_member(mod_kind: str | None, attr: str | None) -> str | None:
+    hit: str | None = None
+    if mod_kind == "builtins" and attr in ("eval", "exec"):
+        hit = attr
+    elif mod_kind == "os" and attr in ("system", "popen"):
+        hit = f"os_{attr}"
+    elif mod_kind == "subprocess":
+        if attr in _SUBPROCESS_SHELL_CALLS:
+            hit = "subprocess_shell"
+        elif attr in _SUBPROCESS_DIRECT_SHELL_CALLS:
+            hit = "subprocess_direct_shell"
+    return hit
+
+
+def _resolve_py_dangerous_ref(
+    expr: ast.AST,
+    aliases: dict[str, set[str]],
+) -> str | None:
+    hit: str | None = None
+    if isinstance(expr, ast.Name):
+        for kind in (
+            "eval",
+            "exec",
+            "os_system",
+            "os_popen",
+            "subprocess_shell",
+            "subprocess_direct_shell",
+        ):
+            if expr.id in aliases[kind]:
+                hit = kind
+                break
+    elif isinstance(expr, ast.Attribute):
+        hit = _match_module_member(_resolve_module_kind(expr.value, aliases), expr.attr)
+    elif isinstance(expr, ast.Subscript):
+        if _resolve_module_kind(expr.value, aliases) == "builtins":
+            key = _const_str(expr.slice)
+            if key in ("eval", "exec"):
+                hit = key
+    else:
+        call_args = _named_call_args(expr, "getattr", min_args=2)
+        if call_args is not None:
+            hit = _match_module_member(
+                _resolve_module_kind(call_args[0], aliases),
+                _const_str(call_args[1]),
+            )
+    return hit
+
+
+def _extract_assign_pairs(tree: ast.AST) -> list[tuple[str, ast.AST]]:
+    pairs: list[tuple[str, ast.AST]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            pairs.extend((t.id, node.value) for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.value is not None:
+                pairs.append((node.target.id, node.value))
+        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            pairs.append((node.target.id, node.value))
+    return pairs
+
+
+def _propagate_alias_step(
+    assign_pairs: list[tuple[str, ast.AST]],
+    aliases: dict[str, set[str]],
+) -> bool:
+    changed = False
+    for var_name, val in assign_pairs:
+        mod_kind = _resolve_module_kind(val, aliases)
+        if mod_kind and var_name not in aliases[f"{mod_kind}_mods"]:
+            aliases[f"{mod_kind}_mods"].add(var_name)
+            changed = True
+        kind = _resolve_py_dangerous_ref(val, aliases)
+        if kind and var_name not in aliases[kind]:
+            aliases[kind].add(var_name)
+            changed = True
+    return changed
+
+
+def _collect_py_local_bindings(
+    tree: ast.AST,
+    aliases: dict[str, set[str]],
+) -> set[str]:
+    assign_pairs = _extract_assign_pairs(tree)
+    bool_assignments: dict[str, set[bool]] = {}
+    for var_name, val in assign_pairs:
+        flag = bool(val.value) if isinstance(val, ast.Constant) else False
+        bool_assignments.setdefault(var_name, set()).add(flag)
+
+    # Propagate simple variable/module aliases (e.g. fn = eval; o = os) up to 3 hops.
+    for _ in range(3):
+        if not _propagate_alias_step(assign_pairs, aliases):
+            break
+
+    return {name for name, vals in bool_assignments.items() if vals == {True}}
+
+
+def _classify_py_call(
+    node: ast.Call,
+    aliases: dict[str, set[str]],
+    truthy_vars: set[str],
+) -> str | None:
+    kind = _resolve_py_dangerous_ref(node.func, aliases)
+    if kind in ("eval", "exec", "os_system", "os_popen"):
+        return kind
+    if kind == "subprocess_direct_shell":
+        return "subprocess_shell"
+    if kind == "subprocess_shell" and _call_has_shell_true(node, truthy_vars):
+        return "subprocess_shell"
+    return None
+
+
+def _scan_python_script_content(text: str) -> str | None:
+    """对 .py 文件执行 AST 语义扫描，避免误伤字符串/正则/注释和 model.eval() 等方法调用。
+
+    下载即执行命令链仍在原始文本层检查（它们常位于字符串参数中）；
+    语法错误或无法解析时保守回退到原始正则规则（fail-closed）。
+    """
+    cmd_reason = _match_rules(text, _COMMAND_RULES)
+    if cmd_reason:
+        return cmd_reason
+
+    try:
+        tree = ast.parse(text.lstrip("\ufeff"))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
+        return _match_rules(text, _PY_FALLBACK_RULES)
+
+    aliases = _collect_py_import_aliases(tree)
+    truthy_vars = _collect_py_local_bindings(tree, aliases)
+    hits: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            hit = _classify_py_call(node, aliases, truthy_vars)
+            if hit is not None:
+                hits.add(hit)
+    return next((reason for key, reason in _PY_HIT_PRIORITY if key in hits), None)
+
+
 def find_dangerous_script_content(text: str, *, filename: str = "") -> str | None:
     """脚本内容命中危险模式时返回原因描述，否则返回 None。
 
     filename 用于按语言选规则。缺省时套用全部语言规则（偏严）。
     """
-    for pattern, reason in _rules_for_kind(_script_kind(filename)):
-        if pattern.search(text):
-            return reason
-    return None
+    kind = _script_kind(filename)
+    if kind == "py":
+        return _scan_python_script_content(text)
+    return _match_rules(text, _rules_for_kind(kind))
 
 
 def scan_mcp_servers_payload(servers: Any, *, label: str) -> str | None:
@@ -151,9 +410,7 @@ def scan_mcp_servers_payload(servers: Any, *, label: str) -> str | None:
                 if isinstance(item, str):
                     reason = find_dangerous_command(item)
                     if reason:
-                        return (
-                            f"{label}.mcpServers.{server_name}.{map_label}.{key}（{reason}）"
-                        )
+                        return f"{label}.mcpServers.{server_name}.{map_label}.{key}（{reason}）"
     return None
 
 
