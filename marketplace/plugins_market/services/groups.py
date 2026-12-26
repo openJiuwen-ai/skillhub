@@ -109,6 +109,20 @@ def _is_privileged(auth: AuthContext) -> bool:
     return auth.is_admin or auth.is_market_moderation_admin
 
 
+def viewer_context_for_auth(auth: AuthContext, *, privileged: bool) -> ViewerContext:
+    """由鉴权上下文构造访问者上下文。
+
+    必须带上登录渠道：审核权限按渠道与登录名共同判断，缺少渠道时会退回只比对登录名，
+    其它渠道的同名账号就会被误认为审核员。
+    """
+    return ViewerContext(
+        user_id=auth.acting_user_id,
+        user_login=auth.acting_user_name,
+        is_system_admin=privileged,
+        user_provider=auth.acting_user_provider,
+    )
+
+
 def _require_group(db: Session, group_id: str) -> MarketGroupDB:
     group = MarketGroupRepository(db).get_by_group_id(group_id)
     if not group or group.status != "active":
@@ -902,9 +916,7 @@ def list_group_grants_service(
     # 非群主（含特权用户视作 owner）只能看 active 授权
     if safe_status != GRANT_STATUS_ACTIVE and not access.can_manage:
         safe_status = GRANT_STATUS_ACTIVE
-    viewer = ViewerContext(
-        user_id=auth.acting_user_id, user_login=auth.acting_user_name, is_system_admin=access.is_privileged
-    )
+    viewer = viewer_context_for_auth(auth, privileged=access.is_privileged)
     grant_repo = MarketGroupSkillGrantRepository(db)
     if safe_status == GRANT_STATUS_ACTIVE:
         rows, total = grant_repo.list_for_group_with_available_assets(
@@ -951,9 +963,7 @@ def list_my_group_skills_service(
 ) -> MyGroupSkillListResponse:
     safe_page = _page(page)
     safe_size = _page_size(page_size)
-    viewer = ViewerContext(
-        user_id=auth.acting_user_id, user_login=auth.acting_user_name, is_system_admin=_is_privileged(auth)
-    )
+    viewer = viewer_context_for_auth(auth, privileged=_is_privileged(auth))
     grant_rows, total = MarketGroupSkillGrantRepository(db).list_grants_for_user(
         user_id=auth.acting_user_id,
         page=safe_page,

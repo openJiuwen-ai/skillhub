@@ -10,7 +10,10 @@ from typing import List
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from plugins_market.core.review_admins import get_review_admin_usernames
+from plugins_market.core.review_admins import (
+    get_review_admin_github_usernames,
+    get_review_admin_usernames,
+)
 from plugins_market.core.auth import AuthContext
 from plugins_market.core.logging import get_logger
 from plugins_market.repositories.site_notification_repository import (
@@ -128,7 +131,8 @@ def notify_review_admins_new_skill_submission(db: Session) -> None:
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     any_ins = False
     try:
-        for login in get_review_admin_usernames():
+        # GitHub 渠道的审核员配置在单独的名单里，新提交通知同样要发给他们。
+        for login in get_review_admin_usernames() | get_review_admin_github_usernames():
             lg = (login or "").strip()
             if not lg:
                 continue

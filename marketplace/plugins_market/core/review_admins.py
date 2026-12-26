@@ -1,6 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""从环境变量 MARKET_REVIEW_ADMIN_USERNAMES 或列表文件加载「市场审核管理员」用户名（与 GitCode login 精确匹配）。"""
+"""加载「市场审核管理员」用户名并判断审核权限。
+
+MARKET_REVIEW_ADMIN_USERNAMES（或列表文件）与 GitCode 等渠道的 login 精确匹配；GitHub 登录的
+审核员单独配置在 MARKET_REVIEW_ADMIN_GITHUB_USERNAMES。
+"""
 
 from __future__ import annotations
 
@@ -71,6 +75,26 @@ def is_market_moderation_username(login: str | None) -> bool:
     if not login or not str(login).strip():
         return False
     return str(login).strip() in get_review_admin_usernames()
+
+
+def get_review_admin_github_usernames() -> FrozenSet[str]:
+    """返回 GitHub 渠道的审核管理员登录名集合（来自 MARKET_REVIEW_ADMIN_GITHUB_USERNAMES）。"""
+    return frozenset(parse_review_admin_usernames_value(settings.review_admin_github_usernames))
+
+
+def is_market_moderation_admin_login(provider: str | None, login: str | None) -> bool:
+    """判断某个登录渠道的登录名是否为市场审核管理员。
+
+    ``MARKET_REVIEW_ADMIN_USERNAMES``（或列表文件）对 GitCode 及企业自有登录渠道生效。
+    GitHub 账号任何人都可以注册，同名不代表同一个人，所以 GitHub 登录只认
+    ``MARKET_REVIEW_ADMIN_GITHUB_USERNAMES``。判断权限时应同时传入渠道与登录名。
+    """
+    name = str(login or "").strip()
+    if not name:
+        return False
+    if str(provider or "").strip().lower() == "github":
+        return name in get_review_admin_github_usernames()
+    return name in get_review_admin_usernames()
 
 
 def bump_review_admin_cache_for_tests() -> None:

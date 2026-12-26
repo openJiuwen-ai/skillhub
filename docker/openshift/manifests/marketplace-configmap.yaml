@@ -32,6 +32,7 @@ data:
   # 插件正文由独立 skillhub-identity-extensions ConfigMap 通过 envFrom 注入。
   # 本 ConfigMap 不重复设置 MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML。
   MARKET_REVIEW_ADMIN_USERNAMES: "REPLACE_WITH_REVIEWER_GITCODE_LOGIN" # 与已启用渠道的审核员 login 精确匹配。
+  MARKET_REVIEW_ADMIN_GITHUB_USERNAMES: "" # GitHub 登录的审核员 login；上面名单中的名字对 GitHub 登录不生效。
   # 启用 Keycloak 的步骤及可选挂载见 docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md（仓库根目录下）；总开关默认保持 false。
   # 仅在已挂载包含公共 CA 和企业根 CA 的证书包后启用；路径必须与 mountPath 一致。
   # SSL_CERT_FILE: "/app/certs/ca-bundle.pem" # HTTPX 进程级信任配置，不是关闭证书校验。

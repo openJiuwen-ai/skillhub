@@ -17,7 +17,7 @@ from plugins_market.core.logging import get_logger
 from plugins_market.core.context import set_user_id, set_user_name
 from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.rate_limit import allow_provider_token_verify, client_ip_from_scope
-from plugins_market.core.review_admins import is_market_moderation_username
+from plugins_market.core.review_admins import is_market_moderation_admin_login
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
     create_session,
@@ -57,10 +57,12 @@ def _http_exception(
     return HTTPException(status_code=status_code, detail=payload)
 
 
-def _is_market_moderation_admin(*, is_system_admin: bool, acting_user_name: Optional[str]) -> bool:
+def _is_market_moderation_admin(
+    *, is_system_admin: bool, acting_user_name: Optional[str], acting_user_provider: Optional[str]
+) -> bool:
     if is_system_admin:
         return True
-    return is_market_moderation_username(acting_user_name)
+    return is_market_moderation_admin_login(acting_user_provider, acting_user_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,7 @@ class AuthContext:
     is_market_moderation_admin: bool = False
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
+    acting_user_provider: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,9 +480,19 @@ async def require_auth(
         is_market_moderation_admin=_is_market_moderation_admin(
             is_system_admin=False,
             acting_user_name=identity.login,
+            acting_user_provider=identity.provider,
         ),
         ip_address=client_ip,
         user_agent=ua,
+        acting_user_provider=identity.provider,
+    )
+
+
+def _viewer_from_session_record(record: dict, uid: str, login: str) -> ViewerContext:
+    """由会话记录构造访问者上下文；判断审核权限需要会话记录里的登录渠道。"""
+    provider = str(record.get("provider") or "").strip() or None
+    return ViewerContext(
+        user_id=uid, user_login=login, is_system_admin=False, user_provider=provider
     )
 
 
@@ -517,7 +530,7 @@ async def resolve_viewer_context(
                 login = str(record.get("login") or "").strip() or uid
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return _viewer_from_session_record(record, uid, login)
             return anonymous
         try:
             if settings.legacy_oauth_bearer_enabled:
@@ -528,9 +541,12 @@ async def resolve_viewer_context(
                     token, x_oauth_provider, client_key=_provider_verify_client_key(request)
                 )
                 uid, login = identity.user_id, identity.login
+                prov = identity.provider
             set_user_id(uid)
             set_user_name(login)
-            return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+            return ViewerContext(
+                user_id=uid, user_login=login, is_system_admin=False, user_provider=prov
+            )
         except HTTPException:
             # 第三方 Bearer 被拒（无效/吊销）：回退 Cookie 分支（R4）。
             pass
@@ -545,7 +561,7 @@ async def resolve_viewer_context(
                 login = str(record.get("login") or "").strip() or uid
                 set_user_id(uid)
                 set_user_name(login)
-                return ViewerContext(user_id=uid, user_login=login, is_system_admin=False)
+                return _viewer_from_session_record(record, uid, login)
     return anonymous
 
 
