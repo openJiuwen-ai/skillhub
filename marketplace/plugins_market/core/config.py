@@ -913,6 +913,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    # 审核待办批量处置（POST /plugins/moderation/batch 与 /versions/batch-delete）
+    # 单次请求数量上限。批量逐条串行执行（逐条独立事务），过大批次长时间占用
+    # 请求线程；更大的待办量应分页多次调用。
+    pending_batch_max_items: int = Field(
+        default=50,
+        ge=1,
+        validation_alias=AliasChoices(
+            "MARKET_PENDING_BATCH_MAX_ITEMS", "PENDING_BATCH_MAX_ITEMS"
+        ),
+    )
+
     # Recommender（个性化推荐：Milvus + Redis 历史 / 下载量兜底）。默认关闭，本地部署按需开启。
     recommender_enabled: bool = Field(
         default=False,

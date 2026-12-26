@@ -41,6 +41,10 @@ export const API_ENDPOINTS = {
     PUBLISH_TEMPLATE: '/plugins/publish-template',
     /** GET /api/v1/plugins/audit/skill-moderation — 仅审核管理员，本人审核审计记录 */
     MODERATION_AUDIT: '/plugins/audit/skill-moderation',
+    /** POST /api/v1/plugins/moderation/batch — 审核待办批量通过/驳回（仅审核管理员） */
+    moderationBatch: '/plugins/moderation/batch',
+    /** POST /api/v1/plugins/versions/batch-delete — 审核待办批量删除待审版本（仅审核管理员） */
+    versionsBatchDelete: '/plugins/versions/batch-delete',
     versionDetail: (assetId: string, version: string) =>
       `/plugins/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}`,
     versionFiles: (assetId: string, version: string) =>
