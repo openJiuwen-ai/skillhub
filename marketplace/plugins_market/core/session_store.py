@@ -58,7 +58,7 @@ SESSION_KEY_PREFIX = "skillhub_session:"
 # 会话 token 带固定前缀，便于在 Authorization 头中与「第三方原始 Bearer」区分。
 SESSION_TOKEN_PREFIX = "skhub_sess_"
 # 第三方 token -> 会话 token 的幂等索引（值为加密后的会话 token，避免 Redis 泄露
-# 直接可用）。
+# 直接可用）。TTL 不短于吊销记录上限，会话失效后由下一次查找清理。
 PROVIDER_TOKEN_INDEX_PREFIX = "skillhub_provider_token_session:"
 # 登出后吊销的第三方 token（值为 "1"），TTL 覆盖厂商 token 剩余有效期。
 REVOKED_PROVIDER_TOKEN_PREFIX = "skillhub_revoked_provider_token:"
@@ -137,6 +137,17 @@ def find_session_by_provider_token(token: str) -> Optional[str]:
         store.delete(index_key)
         return None
     return session_token
+
+
+def has_provider_token_index(token: str) -> bool:
+    """该第三方 token 是否留有幂等索引（即在本 Hub 建立过会话）。
+
+    只读、不清理索引：登出用它判断能否吊销厂商 token，须在
+    ``find_session_by_provider_token`` 之前调用（后者会清掉已失效的索引）。
+    """
+    if not token:
+        return False
+    return get_oauth_str_store().get(_provider_token_index_key(token)) is not None
 
 
 def is_provider_token_revoked(token: str) -> bool:
@@ -235,10 +246,13 @@ def create_session(
     store.set_ex(session_key(token), json.dumps(record, ensure_ascii=False), ttl)
     if provider_token:
         # 幂等索引：同一第三方 token 重复换票复用同一会话（值加密存储）。
+        # 索引比会话活得久：登出靠它判断厂商 token 是否建立过会话；会话失效后
+        # 索引会在下一次查找时被清理，不会让已失效的会话复活。
+        index_ttl = max(ttl, int(settings.session_revoked_provider_token_max_ttl_seconds))
         store.set_ex(
             _provider_token_index_key(provider_token),
             encrypt_session_value(token),
-            ttl,
+            index_ttl,
         )
     return token, csrf
 
