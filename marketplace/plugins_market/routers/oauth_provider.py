@@ -49,6 +49,7 @@ from plugins_market.core.session_store import (
     delete_session,
     find_session_by_provider_token,
     get_session,
+    has_provider_token_index,
     is_provider_token_revoked,
     is_provider_token_verify_failed,
     is_session_token,
@@ -1157,8 +1158,9 @@ async def oauth_logout(
 
     - Cookie 会话与 skillhub 会话 Bearer 同时存在时两者都删除（R5）；
     - 会话内保存的第三方 token 写入吊销表，``/auth/token`` 不再接受它换票（R3）；
-    - 旧客户端直接带厂商 token 登出时同样吊销该 token：即使它已没有活跃会话
-      （空闲超时过期、索引丢失），也不会在登出后立刻重新映射成会话；
+    - 旧客户端直接带厂商 token 登出时，若该 token 在本 Hub 建立过会话，即使会话已
+      过期也吊销它，避免登出后立刻重新映射成会话；本 Hub 没见过的 token 不写吊销记录
+      （登出不鉴权，否则匿名请求可以用任意字符串写入）；
     - legacy 第三方 token 的厂商侧吊销仍依赖 AgentOS，skillhub 只能保证本服务拒绝。
     """
     cookie_token = session_cookie_token(request)
@@ -1166,10 +1168,13 @@ async def oauth_logout(
     bearer_token = bearer if bearer and is_session_token(bearer) else None
     if bearer and not bearer_token:
         try:
+            # 先看索引再找会话：查找会顺手清掉已失效的索引。索引存在才说明该厂商
+            # token 在本 Hub 建立过会话。
+            mapped_before = has_provider_token_index(bearer)
             bearer_token = find_session_by_provider_token(bearer)
-            if not bearer_token:
-                # 没有可撤销的活跃会话，仍吊销厂商 token 本身，否则同一 token 可以
-                # 立刻重新映射成会话，登出形同未登出。
+            if not bearer_token and mapped_before:
+                # 会话已过期：仍吊销厂商 token 本身，否则同一 token 可以立刻重新
+                # 映射成会话，登出形同未登出。
                 revoke_provider_token({"provider_token": bearer})
         except Exception as exc:
             logger.warning(_oauth_store_outage_message(exc))
