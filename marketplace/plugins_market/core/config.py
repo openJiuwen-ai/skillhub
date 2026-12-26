@@ -3,9 +3,10 @@
 import json
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from common.redis_namespace import normalize_redis_key_prefix
-from pydantic import AliasChoices, Field, ValidationInfo, field_validator
+from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
@@ -124,8 +125,7 @@ class Settings(BaseSettings):
         default="/",
         validation_alias=AliasChoices("MARKET_SESSION_COOKIE_PATH", "SESSION_COOKIE_PATH"),
     )
-    # 会话 Cookie 是否带 Secure：auto（默认）= 按请求 scheme 判断（https 才加），
-    # 反向代理终止 TLS 等场景可显式 true/false 覆盖。
+    # auto 同时考虑请求和部署配置的外部前端协议，显式 true/false 优先。
     session_cookie_secure: str = Field(
         default="auto",
         validation_alias=AliasChoices(
@@ -341,6 +341,25 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("MARKET_AGENTOS_AUTH_USER_API_URL", "AGENTOS_AUTH_USER_API_URL"),
     )
+
+    @property
+    def oauth_frontend_https(self) -> bool:
+        """TLS 在外层代理终止时，使用部署配置判断浏览器访问协议。"""
+        return urlsplit(self.oauth_frontend_origin).scheme == "https"
+
+    @model_validator(mode="after")
+    def validate_agentos_callback(self) -> "Settings":
+        if not self.agentos_oauth_enabled or not self.oauth_frontend_https:
+            return self
+        value = self.agentos_oauth_redirect_uri
+        url = urlsplit(value)
+        if url.scheme != "https" or not url.hostname or not url.path:
+            raise ValueError("HTTPS 前端必须配置完整的 HTTPS AgentOS 回调地址")
+        if any(c.isspace() or ord(c) < 32 or c in "*#\\" for c in value):
+            raise ValueError("AgentOS 回调地址不能包含非法字符或片段")
+        if url.username is not None or url.port == 0 or url.netloc.endswith(":"):
+            raise ValueError("AgentOS 回调地址不能包含凭据或无效端口")
+        return self
 
     # 发布页「下载模板」zip：桶内对象 Key（私有桶）；为空则 GET /plugins/publish-template 返回 503
     # 仅读取环境变量 MARKET_PLUGIN_TEMPLATE_OBJECT_KEY（与类上 env_prefix 拼接字段名）

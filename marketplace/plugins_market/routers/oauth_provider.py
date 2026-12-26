@@ -43,7 +43,6 @@ from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.rate_limit import allow_provider_token_verify, client_ip_from_scope
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
-    SessionStoreUnavailableError,
     create_session,
     delete_provider_token_index,
     delete_session,
@@ -84,13 +83,13 @@ router = APIRouter(route_class=ExtensionOAuthRoute)
 
 
 def _session_cookie_secure(request: Request) -> bool:
-    """Secure 标志：auto 按请求 scheme；显式 true/false 覆盖（如 TLS 终止在代理）。"""
+    """TLS 可在外层代理终止，auto 同时检查请求和配置的外部前端地址。"""
     mode = settings.session_cookie_secure
     if mode == "true":
         return True
     if mode == "false":
         return False
-    return request.url.scheme == "https"
+    return request.url.scheme == "https" or settings.oauth_frontend_https
 
 
 def _session_cookie_kwargs(request: Request) -> dict[str, Any]:
@@ -894,7 +893,7 @@ async def _oauth_callback_response(
         )
     except httpx.RequestError:
         if not extension:
-            logger.exception(
+            logger.warning(
                 "oauth request failed",
                 **_oauth_log_fields(
                     provider,
