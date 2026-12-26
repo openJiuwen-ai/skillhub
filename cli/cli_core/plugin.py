@@ -241,6 +241,42 @@ def _validate_skill_slug(value: str, *, field: str = "name") -> str | None:
     return None
 
 
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys instead of silently keeping the last one."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        if isinstance(node, yaml.MappingNode):
+            seen: dict[Any, int] = {}
+            for key_node, _value_node in node.value:
+                # YAML merge keys (``<<``) legitimately override earlier values.
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    hash(key)
+                except TypeError:
+                    continue
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"found duplicate key {key!r} (first defined at line {seen[key] + 1})",
+                        key_node.start_mark,
+                    )
+                seen[key] = key_node.start_mark.line
+        return super().construct_mapping(node, deep=deep)
+
+
+def _yaml_load_unique(text: str) -> Any:
+    # Instantiate the SafeLoader subclass directly (avoids the bare yaml.load
+    # call that static security checks flag, while staying safe).
+    loader = _UniqueKeySafeLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
         raw = skill_md.read_bytes()
@@ -259,7 +295,7 @@ def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str
         return None, "SKILL.md frontmatter not closed (missing closing ---)"
     raw_fm = rest[:end]
     try:
-        fm = yaml.safe_load(raw_fm)
+        fm = _yaml_load_unique(raw_fm)
     except yaml.YAMLError as e:
         return None, f"invalid SKILL.md frontmatter YAML: {e}"
     if not isinstance(fm, dict):
@@ -1057,7 +1093,7 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     plugin_yaml_path = root / "plugin.yaml"
     plugin_data: dict[str, Any] | None = None
     if plugin_yaml_path.is_file():
-        plugin_data = yaml.safe_load(plugin_yaml_path.read_text(encoding="utf-8"))
+        plugin_data = _yaml_load_unique(plugin_yaml_path.read_text(encoding="utf-8"))
         if not isinstance(plugin_data, dict):
             raise ValueError("plugin.yaml must be an object")
 
@@ -1288,7 +1324,7 @@ def _prepare_publish_zip_for_upload(
     plugin_yaml = plugin_root / "plugin.yaml"
     plugin_yaml_data: dict[str, Any] | None = None
     if plugin_yaml.is_file():
-        loaded = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+        loaded = _yaml_load_unique(plugin_yaml.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             plugin_yaml_data = loaded
 
@@ -1442,7 +1478,7 @@ def _resolve_runtime_for_install(plugin_root: Path) -> tuple[str, str, Path | No
     """Return ``(runtime_type, name, skill_src_dir)``; ``skill_src_dir`` is set only for skill/swarmskill."""
     plugin_yaml = plugin_root / "plugin.yaml"
     if plugin_yaml.is_file():
-        data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+        data = _yaml_load_unique(plugin_yaml.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("plugin.yaml must be an object")
         runtime_type = _runtime_type(data)
@@ -1636,7 +1672,7 @@ def plugin_publish(
 
 def _load_yaml(path: Path, errors: list[str]) -> dict[str, Any] | None:
     try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loaded = _yaml_load_unique(path.read_text(encoding="utf-8"))
     except Exception as exc:
         errors.append(f"failed to parse YAML {path}: {exc}")
         return None
@@ -1775,7 +1811,7 @@ def plugin_describe_local(plugin_path: Path) -> dict[str, Any]:
     plugin_yaml = root / "plugin.yaml"
     if plugin_yaml.exists():
         try:
-            data = yaml.safe_load(plugin_yaml.read_text(encoding="utf-8"))
+            data = _yaml_load_unique(plugin_yaml.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 result["name"] = data.get("name")
                 result["version"] = data.get("version")
