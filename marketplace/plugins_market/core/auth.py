@@ -312,9 +312,9 @@ def _provider_verify_client_key(request: Optional[Request]) -> str:
     )
 
 
-def _ensure_provider_token_verifiable(token: str, client_key: str) -> None:
+def _ensure_provider_token_verifiable(token: str, provider: str, client_key: str) -> None:
     """外呼厂商 userinfo 前的护栏：命中负缓存或来源预算耗尽时直接拒绝，不再外呼。"""
-    if is_provider_token_verify_failed(token):
+    if is_provider_token_verify_failed(token, provider):
         raise _http_exception(
             status.HTTP_401_UNAUTHORIZED,
             "Invalid or expired access token",
@@ -368,13 +368,13 @@ async def resolve_provider_bearer_identity(
             return _identity_from_session_record(record)
 
     prov = normalize_oauth_provider_header(x_oauth_provider)
-    _ensure_provider_token_verifiable(token, client_key)
+    _ensure_provider_token_verifiable(token, prov, client_key)
     try:
         uid, login = await get_oauth_user_id_and_login(token, prov)
     except HTTPException as exc:
         # 厂商判定无效：记入短时负缓存，同一伪造 Bearer 在 TTL 内不再外呼。
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-            mark_provider_token_verify_failed(token)
+            mark_provider_token_verify_failed(token, prov)
         raise
     try:
         session_token, _csrf = create_session(
