@@ -716,8 +716,9 @@ def test_logout_accepts_compat_provider_bearer(monkeypatch):
     assert session_store.is_provider_token_revoked("third-party-token")
 
 
-def test_logout_revokes_compat_provider_bearer_without_live_session(monkeypatch):
-    """厂商 Bearer 的会话已空闲过期后登出：仍吊销厂商 token，且不能立刻重新映射。"""
+@pytest.mark.parametrize("expired_by", ["idle", "absolute_ttl"])
+def test_logout_revokes_compat_provider_bearer_without_live_session(monkeypatch, expired_by):
+    """厂商 Bearer 的会话已过期（空闲或到达绝对寿命）后登出：仍吊销厂商 token。"""
     _memory_store(monkeypatch)
     monkeypatch.setattr(core_auth, "get_oauth_user_id_and_login", _compat_identity)
     clock = [1_000_000]
@@ -732,10 +733,22 @@ def test_logout_revokes_compat_provider_bearer_without_live_session(monkeypatch)
     headers = {"Authorization": "Bearer expired-vendor-token"}
     assert client.get("/protected", headers=headers).status_code == 200
 
-    clock[0] += int(settings.session_idle_seconds) + 1
+    lifetime = settings.session_idle_seconds if expired_by == "idle" else settings.session_ttl_seconds
+    clock[0] += int(lifetime) + 1
     assert client.post("/api/v1/auth/logout", headers=headers).status_code == 200
     assert session_store.is_provider_token_revoked("expired-vendor-token")
     assert client.get("/protected", headers=headers).status_code == 401
+
+
+def test_logout_ignores_provider_bearer_never_mapped(monkeypatch):
+    """本 Hub 没见过的厂商 Bearer 登出：返回成功但不写吊销记录（登出不鉴权，不能被匿名写入）。"""
+    _memory_store(monkeypatch)
+    client = TestClient(_auth_router_app())
+    for index in range(20):
+        res = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer junk-{index}"})
+        assert res.status_code == 200
+    assert not session_store.is_provider_token_revoked("junk-0")
+    assert not session_store.is_provider_token_revoked("junk-19")
 
 
 def test_me_accepts_compat_provider_bearer_when_legacy_disabled(monkeypatch):
