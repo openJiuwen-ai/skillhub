@@ -65,10 +65,20 @@ class Settings(BaseSettings):
     # YAML body injected by the optional identity ConfigMap; no file loading.
     identity_extensions_config_yaml: str = ""
 
-    # Skill 审核管理员：env 中逗号分隔或 JSON 数组（如 ["a","b"]），须为 str 以便 pydantic-settings 不作 JSON 预解析
+    # Skill 审核管理员：env 中逗号分隔或 JSON 数组（如 ["a","b"]），须为 str 以便 pydantic-settings 不作 JSON 预解析。
+    # 与 GitCode 及企业自有登录渠道的 login 精确匹配；对 GitHub 登录不生效（见 review_admin_github_usernames）。
     review_admin_usernames: str = Field(
         default="",
         validation_alias=AliasChoices("MARKET_REVIEW_ADMIN_USERNAMES", "REVIEW_ADMIN_USERNAMES"),
+    )
+    # GitHub 登录的 Skill 审核管理员：写法同上。GitHub 账号任何人都可以注册，同名不代表同一个人，
+    # 因此 GitHub 登录只认这份名单，避免有人注册与审核员同名的 GitHub 账号获得审核权限。
+    review_admin_github_usernames: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "MARKET_REVIEW_ADMIN_GITHUB_USERNAMES",
+            "REVIEW_ADMIN_GITHUB_USERNAMES",
+        ),
     )
     # 备选：从文件每行一个用户名（UTF-8；# 行为注释）。仅当 review_admin_usernames 为空时使用
     review_admin_usernames_file: str = Field(

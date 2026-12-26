@@ -759,6 +759,45 @@ def test_me_accepts_compat_provider_bearer_when_legacy_disabled(monkeypatch):
     assert res.json()["data"]["login"] == "compat-login"
 
 
+def test_reviewer_role_is_scoped_to_login_provider(monkeypatch):
+    """GitHub 登录的用户与 GitCode 审核员同名时不是审核员；列入 GitHub 名单后才是。"""
+    _memory_store(monkeypatch)
+    monkeypatch.setattr(settings, "review_admin_usernames", "alice")
+    monkeypatch.setattr(settings, "review_admin_github_usernames", "")
+    gitcode_token, _ = session_store.create_session(
+        user_id="gc-1", login="alice", name="Alice", provider="gitcode"
+    )
+    github_token, _ = session_store.create_session(
+        user_id="gh-1", login="alice", name="Alice", provider="github"
+    )
+    app = _auth_router_app()
+
+    @app.get("/protected")
+    async def protected(auth: AuthContext = Depends(require_auth)):
+        return {"admin": auth.is_market_moderation_admin}
+
+    @app.get("/viewer")
+    async def viewer(ctx=Depends(resolve_viewer_context)):
+        return {"admin": ctx.is_market_moderation_admin}
+
+    client = TestClient(app)
+
+    def reviewer_flags(token):
+        headers = {"Authorization": f"Bearer {token}"}
+        me = client.get("/api/v1/auth/me", headers=headers)
+        return (
+            me.json()["data"]["is_market_moderation_admin"],
+            client.get("/protected", headers=headers).json()["admin"],
+            client.get("/viewer", headers=headers).json()["admin"],
+        )
+
+    assert reviewer_flags(gitcode_token) == (True, True, True)
+    assert reviewer_flags(github_token) == (False, False, False)
+
+    monkeypatch.setattr(settings, "review_admin_github_usernames", "alice")
+    assert reviewer_flags(github_token) == (True, True, True)
+
+
 def test_logout_deletes_cookie_and_bearer_sessions_and_matches_cookie_flags(
     monkeypatch,
 ):

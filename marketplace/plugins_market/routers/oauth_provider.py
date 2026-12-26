@@ -63,7 +63,7 @@ from plugins_market.core.operation_log import (
     operation_log_fields,
     safe_error_summary,
 )
-from plugins_market.core.review_admins import is_market_moderation_username
+from plugins_market.core.review_admins import is_market_moderation_admin_login
 from plugins_market.identity_extensions.contracts import (
     AuthorizationStart,
     IdentityError,
@@ -1424,7 +1424,7 @@ async def auth_me(
                     "login": login,
                     "avatar_url": identity.avatar_url,
                     "provider": prov,
-                    "is_market_moderation_admin": is_market_moderation_username(login),
+                    "is_market_moderation_admin": is_market_moderation_admin_login(prov, login),
                     # 前端从 /auth/me 获取 CSRF Cookie 名，不再硬编码（R5）。
                     "csrf_cookie_name": settings.session_csrf_cookie_name,
                 },
@@ -1480,7 +1480,7 @@ async def auth_me(
                 "login": login,
                 "avatar_url": profile.get("avatar_url") or profile.get("avatar"),
                 "provider": prov,
-                "is_market_moderation_admin": is_market_moderation_username(login),
+                "is_market_moderation_admin": is_market_moderation_admin_login(prov, login),
                 # 前端从 /auth/me 获取 CSRF Cookie 名，不再硬编码（R5）。
                 "csrf_cookie_name": settings.session_csrf_cookie_name,
             },
