@@ -1402,6 +1402,42 @@ class PluginCommandsTest(unittest.TestCase):
             self.assertTrue(result.ok, msg=f"errors: {result.errors}")
             self.assertEqual(result.runtime_type, "skill")
 
+    def test_wrapped_skill_runtime_checks_swarm_roles_before_pack(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "wrapped-team"
+            root.mkdir()
+            fields = {
+                "name": root.name, "version": "1.0.0", "display_name": "Wrapped Team",
+                "description": "demo", "runtime": {"type": "skill"},
+                "metadata": {"author": "tester", "tags": ["demo"]},
+            }
+            (root / "plugin.yaml").write_text(yaml.safe_dump(fields), encoding="utf-8")
+            skill = root / root.name
+            skill.mkdir()
+            header = f"---\nname: {root.name}\ndescription: demo\n"
+            md = skill / "SKILL.md"
+            for kind in ("team-skill", "swarm-skill"):
+                for roles, message in (
+                    ("[{name: first}, {id: second}]", "missing required field"),
+                    ("[{id: first}, {id: first}]", "must not repeat"),
+                    ("[{id: first}]", "at least 2"),
+                ):
+                    with self.subTest(kind=kind, roles=roles):
+                        md.write_text(header + f"kind: {kind}\nroles: {roles}\n---\n", encoding="utf-8")
+                        result = plugin_validate(root)
+                        self.assertFalse(result.ok)
+                        self.assertTrue(any(message in e for e in result.errors), result.errors)
+                        with self.assertRaises(ValueError):
+                            plugin_pack(root, output_dir=Path(tmp) / "out")
+                md.write_text(
+                    header + f"kind: {kind}\nroles: [{{id: first}}, {{id: second}}]\n---\n", encoding="utf-8"
+                )
+                result = plugin_validate(root)
+                self.assertTrue(result.ok, result.errors)
+                self.assertEqual(result.runtime_type, "skill")
+            md.write_text(header + "---\n", encoding="utf-8")
+            self.assertTrue(plugin_validate(root).ok)
+
     def _skill_import_ok_response(self) -> SkillImportResponse:
         return SkillImportResponse(
             summary=SkillImportSummary(total=1, ok=1, failed=0),
