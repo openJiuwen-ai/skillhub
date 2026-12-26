@@ -930,10 +930,30 @@ def plugin_init(plugin_name: str, base_path: Path, force: bool = False, plugin_t
     raise ValueError(f"plugin type must be one of: {supported}")
 
 
-def _validate_market_outer_entries(root: Path, name: str, errors: list[str]) -> None:
+def _pack_outputs(root: Path, archive: Path) -> tuple[Path, ...]:
+    """Exclude a dedicated output subtree, or just the generated pair when writing beside sources."""
+    if root in archive.parent.parents:
+        return (archive.parent,)
+    return archive, archive.with_suffix(".zip.sha256")
+
+
+def _is_output_entry(entry: Path, outputs: tuple[Path, ...]) -> bool:
+    """For -o build/releases, allow build only when it contains no unrelated entries."""
+    if entry in outputs:
+        return True
+    if any(entry in target.parents for target in outputs) and entry.is_dir():
+        return all(_is_output_entry(child, outputs) for child in entry.iterdir())
+    return False
+
+
+def _validate_market_outer_entries(
+    root: Path, name: str, errors: list[str], outputs: tuple[Path, ...] = ()
+) -> None:
     allowed_outer = PACK_IGNORE_DIR_NAMES | {name, "plugin.yaml", "icon.png", "README.md", ".DS_Store"}
     for entry in sorted(root.iterdir()):
         if entry.name in allowed_outer or entry.name.endswith(PACK_IGNORE_SUFFIXES) or entry.is_symlink():
+            continue
+        if _is_output_entry(entry, outputs):
             continue
         errors.append(f"unexpected market outer entry: {entry.name}; move payload files into {name}/")
 
@@ -1048,7 +1068,8 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
     if not root.exists() or not root.is_dir():
         raise ValueError(f"plugin path not found or not a directory: {root}")
 
-    result = plugin_validate(root)
+    # Check the outer layout below, once the exact output paths are known.
+    result = plugin_validate(root, check_market_layout=False)
     for w in result.warnings:
         logger.warning("%s", w)
     if result.errors:
@@ -1093,17 +1114,24 @@ def plugin_pack(plugin_path: Path, output_dir: Path | None = None) -> Path:
             raise ValueError("plugin.yaml runtime.type is missing or not supported")
 
     out = (output_dir or (root / "out")).resolve()
-    out.mkdir(parents=True, exist_ok=True)
     zip_name = f"{name}-{version}.zip" if version else f"{name}.zip"
     zip_path = out / zip_name
     prefix = f"{name}-{version}" if version else name
+    # The payload directory itself can be the destination. Never exclude its manifest.
+    outputs = _pack_outputs(root / name if out == root / name else root, zip_path)
+    if runtime_type in AGENT_ASSET_RUNTIME_TYPES:
+        errors: list[str] = []
+        _validate_market_outer_entries(root, name, errors, outputs)
+        if errors:
+            raise ValueError("plugin validation failed: " + "; ".join(errors))
 
+    out.mkdir(parents=True, exist_ok=True)
     if runtime_type in SKILL_LIKE_RUNTIME_TYPES:
         _pack_plugin_skill(root, name, prefix, zip_path)
     elif runtime_type in APP_RUNTIME_TYPES:
         _pack_plugin_app(root, name, prefix, zip_path)
     else:
-        _pack_plugin_directory(root, prefix, zip_path)
+        _pack_plugin_directory(root, prefix, zip_path, outputs)
 
     digest = sha256_file_hex(zip_path)
     sha256_path = zip_path.with_suffix(zip_path.suffix + ".sha256")
@@ -1131,7 +1159,9 @@ def _pack_plugin_skill(root: Path, name: str, prefix: str, zip_path: Path) -> No
         if readme.is_file():
             zf.write(readme, f"{prefix}/README.md".replace("\\", "/"))
         arc_prefix = f"{prefix}/{name}".replace("\\", "/")
-        n_files = plugin_zip_write_directory_tree(zf, skill_dir, arcname_prefix=arc_prefix)
+        n_files = plugin_zip_write_directory_tree(
+            zf, skill_dir, arcname_prefix=arc_prefix, outputs=_pack_outputs(skill_dir, zip_path)
+        )
         if n_files == 0:
             raise ValueError(f"no files packed under skill directory: {skill_dir}")
 
@@ -1147,6 +1177,7 @@ def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None
     inner_prefix = f"{name}/"
     data_prefix = f"{name}/data/"
     ignored_dirs = PACK_IGNORE_DIR_NAMES - {"dist", "out"}
+    outputs = _pack_outputs(base / name, zip_path)
     written = 0
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(base.rglob("*")):
@@ -1159,7 +1190,7 @@ def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None
             rel = path.relative_to(base).as_posix()
             if not rel.startswith(inner_prefix) and rel not in {"plugin.yaml", "icon.png"}:
                 continue
-            if path in (zip_path, zip_path.with_suffix(".zip.sha256")):
+            if any(path.is_relative_to(target) for target in outputs):
                 continue
             parts = rel.split("/")
             if any(p in ignored_dirs or p.endswith(".egg-info") for p in parts):
@@ -1183,7 +1214,7 @@ def _pack_plugin_app(root: Path, name: str, prefix: str, zip_path: Path) -> None
         raise ValueError(f"no application files packed under {base / name}")
 
 
-def _pack_plugin_directory(root: Path, prefix: str, zip_path: Path) -> None:
+def _pack_plugin_directory(root: Path, prefix: str, zip_path: Path, outputs: tuple[Path, ...]) -> None:
     """Pack a wrapped Agent asset. The market outer layer is plugin.yaml, optional icon.png, and one inner directory."""
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         plugin_zip_write_directory_tree(
@@ -1191,6 +1222,7 @@ def _pack_plugin_directory(root: Path, prefix: str, zip_path: Path) -> None:
             root,
             arcname_prefix=prefix,
             skip_relative=frozenset({"README.md"}),
+            outputs=outputs,
         )
 
 
@@ -1200,12 +1232,15 @@ def plugin_zip_write_directory_tree(
     *,
     arcname_prefix: str = "",
     skip_relative: frozenset[str] = frozenset(),
+    outputs: tuple[Path, ...] = (),
 ) -> int:
     """Append files under ``root`` to ``zf``; return number of files written."""
     base = root.resolve()
     prefix = arcname_prefix.strip().replace("\\", "/").strip("/")
     n = 0
     for path in sorted(base.rglob("*")):
+        if any(path.is_relative_to(target) for target in outputs):
+            continue
         if path.is_symlink():
             continue
         if not path.is_file():
