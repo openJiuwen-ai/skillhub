@@ -115,9 +115,12 @@ def file_endpoint(monkeypatch):
     def override_storage():
         return storage
 
+    def override_viewer():
+        return ANONYMOUS_VIEWER
+
     app.dependency_overrides[plugin.get_db] = override_db
     app.dependency_overrides[plugin.get_storage_client] = override_storage
-    app.dependency_overrides[plugin.resolve_viewer_context] = lambda: ANONYMOUS_VIEWER
+    app.dependency_overrides[plugin.resolve_viewer_context] = override_viewer
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_storage_client] = override_storage
     with TestClient(app, follow_redirects=False) as client:
