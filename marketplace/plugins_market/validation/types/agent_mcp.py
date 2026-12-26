@@ -41,6 +41,8 @@ _TRANSPORTS = {
     "stdio",
 }
 _SECRET_KEY_RE = re.compile(r"(?:token|secret|password|api[_-]?key|authorization|credential)", re.I)
+# Runtime-injected placeholders resolved by the host (e.g. WorkSwarm) are not credentials.
+_PLATFORM_PLACEHOLDERS = frozenset({"MCP_PACKAGE_ENTRYPOINT"})
 _INTEGRATION_TYPES = frozenset({"stdio-mcp", "remote-mcp", "cli", "skill-only"})
 
 
@@ -264,6 +266,84 @@ def _validate_mcp(data: dict[str, Any]) -> str:
     _invalid("mcp.json 首个 server 没有可用的 command 或 url")
 
 
+def _count_platform_entrypoint_occurrences(value: Any) -> int:
+    """Count ``MCP_PACKAGE_ENTRYPOINT`` substring occurrences across a JSON value."""
+    count = 0
+    if isinstance(value, str):
+        count += value.count("MCP_PACKAGE_ENTRYPOINT")
+    elif isinstance(value, dict):
+        for item in value.values():
+            count += _count_platform_entrypoint_occurrences(item)
+    elif isinstance(value, list):
+        for item in value:
+            count += _count_platform_entrypoint_occurrences(item)
+    return count
+
+
+def _declared_entrypoint_is_safe(
+    *,
+    integration: dict[str, Any],
+    members: dict[str, str],
+    payload_prefix: str,
+) -> bool:
+    """Validate a declared ``integration.entrypoint`` and report whether it is usable.
+
+    Raises a clear ``_invalid`` when the declaration is not a safe relative path or
+    points to a member missing from the package. Returns ``True`` only when the
+    entrypoint is declared, safe and present.
+    """
+    if "entrypoint" not in integration:
+        return False
+    raw = integration.get("entrypoint")
+    if raw in (None, ""):
+        return False
+    if not isinstance(raw, str) or not raw.strip():
+        _invalid("manifest.integration.entrypoint 必须为非空相对路径")
+    normalized = _safe_relative_path(raw, "integration.entrypoint")
+    if not _member_exists(members, f"{payload_prefix}{normalized}"):
+        _invalid(f"manifest.integration.entrypoint 指向的文件不存在：{normalized}")
+    return True
+
+
+def _is_platform_entrypoint_placeholder_allowed(
+    *,
+    integration_type: str,
+    entrypoint_declared_safe: bool,
+    mcp_data: dict[str, Any] | None,
+) -> bool:
+    """Check the narrowed exemption contract for the platform-injected MCP_PACKAGE_ENTRYPOINT.
+
+    Exempt only when the package is a stdio-mcp whose manifest declares a safe,
+    existing ``integration.entrypoint`` member, and the placeholder appears exactly
+    once — in the args of the first stdio server (the one ``_validate_mcp`` infers
+    from) — and nowhere else in the mcp.json. Any other placement, count, or
+    integration type (including cli) keeps it in the credential placeholder set.
+    """
+    if integration_type != "stdio-mcp" or mcp_data is None or not entrypoint_declared_safe:
+        return False
+    servers = mcp_data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    first_key = next(iter(servers))
+    first_config = servers[first_key]
+    if not isinstance(first_config, dict):
+        return False
+    # The placeholder must sit in the args of a server _validate_mcp treats as stdio.
+    command = first_config.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return False
+    args = first_config.get("args")
+    if not isinstance(args, list):
+        return False
+    args_occurrences = sum(
+        arg.count("MCP_PACKAGE_ENTRYPOINT") for arg in args if isinstance(arg, str)
+    )
+    if args_occurrences != 1:
+        return False
+    # Exactly one occurrence across the whole mcp.json (env/headers/url/command/etc. must not carry it).
+    return _count_platform_entrypoint_occurrences(mcp_data) == 1
+
+
 def _collect_placeholders(value: Any) -> set[str]:
     result: set[str] = set()
     if isinstance(value, str):
@@ -406,6 +486,14 @@ def validate_agent_mcp_layout(
     elif integration.get("file") not in (None, ""):
         _invalid("manifest.integration.file 仅适用于 stdio-mcp、remote-mcp 或 cli")
 
+    entrypoint_declared_safe = False
+    if integration_type == "stdio-mcp":
+        entrypoint_declared_safe = _declared_entrypoint_is_safe(
+            integration=integration,
+            members=members,
+            payload_prefix=payload_prefix,
+        )
+
     credentials_type: str | None = None
     credentials = manifest.get("credentials")
     token_schema_keys: set[str] = set()
@@ -478,6 +566,15 @@ def validate_agent_mcp_layout(
         _validate_cli(cli_data)
         placeholders.update(_collect_placeholders(cli_data))
 
+    if (
+        _PLATFORM_PLACEHOLDERS & placeholders
+        and _is_platform_entrypoint_placeholder_allowed(
+            integration_type=integration_type,
+            entrypoint_declared_safe=entrypoint_declared_safe,
+            mcp_data=mcp_data,
+        )
+    ):
+        placeholders.difference_update(_PLATFORM_PLACEHOLDERS)
     if placeholders and credentials_type != "cli-oauth":
         missing = sorted(placeholders - token_schema_keys)
         if missing:
