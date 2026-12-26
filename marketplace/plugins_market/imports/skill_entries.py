@@ -18,6 +18,7 @@ from plugins_market.imports.yaml_util import (
     split_skill_frontmatter,
 )
 from plugins_market.validation.constants import (
+    DISPLAY_NAME_MAX_LEN,
     MARKET_VERSION_MAX_LEN,
     NAME_PATTERN,
     PLUGIN_YAML_DESCRIPTION_MAX_LEN,
@@ -491,7 +492,9 @@ def build_simple_skill_staging(
     if not _is_valid_market_version_within_length(ver):
         raise ValueError("default_version must be semver x.y.z or git commit hex")
 
-    disp = (display_name or "").strip() or name
+    raw_display = fm.get("display_name")
+    fm_display = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else ""
+    disp = ((display_name or "").strip() or fm_display or name)[:DISPLAY_NAME_MAX_LEN]
     plugin_data: dict[str, Any] = {
         "name": name,
         "version": ver,
@@ -542,6 +545,12 @@ def entry_to_publish_zip(
         ):
             shutil.copytree(entry, staging, dirs_exist_ok=True)
             name, version = validate_standard_skill_staging(staging)
+            do = entry_overrides.get("display_name")
+            if isinstance(do, str) and do.strip():
+                py = staging / "plugin.yaml"
+                data = load_plugin_yaml(str(py))
+                data["display_name"] = do.strip()[:DISPLAY_NAME_MAX_LEN]
+                py.write_text(dump_plugin_yaml(data), encoding="utf-8")
             vo = entry_overrides.get("version")
             if vo:
                 ov = str(vo).strip()
@@ -559,13 +568,19 @@ def entry_to_publish_zip(
             if not _is_valid_market_version_within_length(v):
                 raise ValueError("resolved simple skill version must be semver x.y.z or git commit hex")
             simple_options = {"preserve_frontmatter": True} if allow_multi_asset else {}
+            raw_override_display = entry_overrides.get("display_name")
+            override_display = (
+                raw_override_display.strip()
+                if isinstance(raw_override_display, str) and raw_override_display.strip()
+                else None
+            )
             name, version = build_simple_skill_staging(
                 entry,
                 staging,
                 default_version=v,
                 default_author=default_author,
                 default_tags=default_tags,
-                display_name=None,
+                display_name=override_display,
                 **simple_options,
             )
         elif not allow_multi_asset:
