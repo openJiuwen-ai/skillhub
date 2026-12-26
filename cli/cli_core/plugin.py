@@ -9,6 +9,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -721,11 +722,37 @@ def _validate_mcp_json_shape(path: Path, integration_type: str, errors: list[str
         )
 
 
+def _warn_plugin_tools(root: Path, name: str, tools: Any, warnings: list[str]) -> None:
+    """Compare declarations with actual archive names without opening or importing tool code."""
+    if not isinstance(tools, list) or not tools:
+        return
+    files = {rel for _, rel in _plugin_directory_files(root)}
+    names: set[str] = set()
+    for index, tool in enumerate(tools):
+        if not isinstance(tool, dict):
+            continue
+        field = f"manifest.tools[{index}]"
+        for key in ("file", "entry"):
+            if key not in tool:
+                continue
+            value = tool[key]
+            if not isinstance(value, str) or f"{name}/{value.removeprefix('./')}" not in files:
+                warnings.append(f"{field}.{key} does not reference a packaged file relative to manifest.json")
+        tool_name = tool.get("name")
+        if isinstance(tool_name, str) and tool_name:
+            if tool_name in names:
+                warnings.append(f"{field}.name duplicates an earlier tool name")
+            names.add(tool_name)
+        if "parameters" in tool and not isinstance(tool["parameters"], dict):
+            warnings.append(f"{field}.parameters should be an object")
+
+
 def _validate_agent_asset_directory(
     root: Path,
     plugin_data: dict[str, Any] | None,
     runtime_type: str,
     errors: list[str],
+    warnings: list[str],
 ) -> None:
     if not isinstance(plugin_data, dict):
         errors.append("agent asset requires plugin.yaml")
@@ -787,6 +814,7 @@ def _validate_agent_asset_directory(
         elif manifest.get("name") != name:
             errors.append(f"manifest.name {manifest.get('name')!r} must equal plugin.yaml name {name!r}")
     if runtime_type == "agent-plugin":
+        _warn_plugin_tools(root, name, manifest.get("tools"), warnings)
         for field in _AGENT_PLUGIN_FORBIDDEN_FIELDS:
             if field in manifest:
                 errors.append(f"agent-plugin manifest must not declare {field}")
@@ -972,7 +1000,7 @@ def plugin_validate(plugin_path: Path, *, check_market_layout: bool = True) -> V
     elif runtime_type in AGENT_ASSET_RUNTIME_TYPES:
         if not plugin_yaml_path.exists():
             errors.append("missing required entry: plugin.yaml")
-        _validate_agent_asset_directory(root, plugin_data, runtime_type, errors)
+        _validate_agent_asset_directory(root, plugin_data, runtime_type, errors, warnings)
         if check_market_layout and plugin_data is not None and isinstance(plugin_data.get("name"), str):
             _validate_market_outer_entries(root, plugin_data["name"], errors)
     elif runtime_type in APP_RUNTIME_TYPES:
@@ -1202,9 +1230,19 @@ def plugin_zip_write_directory_tree(
     skip_relative: frozenset[str] = frozenset(),
 ) -> int:
     """Append files under ``root`` to ``zf``; return number of files written."""
-    base = root.resolve()
     prefix = arcname_prefix.strip().replace("\\", "/").strip("/")
     n = 0
+    for path, rel_posix in _plugin_directory_files(root):
+        if rel_posix in skip_relative:
+            continue
+        arcname = f"{prefix}/{rel_posix}" if prefix else rel_posix
+        zf.write(path, arcname)
+        n += 1
+    return n
+
+
+def _plugin_directory_files(root: Path) -> Iterator[tuple[Path, str]]:
+    base = root.resolve()
     for path in sorted(base.rglob("*")):
         if path.is_symlink():
             continue
@@ -1222,13 +1260,7 @@ def plugin_zip_write_directory_tree(
             continue
         if path.name == ".DS_Store":
             continue
-        rel_posix = rel.as_posix()
-        if rel_posix in skip_relative:
-            continue
-        arcname = f"{prefix}/{rel_posix}" if prefix else rel_posix
-        zf.write(path, arcname)
-        n += 1
-    return n
+        yield path, rel.as_posix()
 
 
 def _zip_write_all_files(zf: zipfile.ZipFile, root: Path, *, exclude: set[Path] | None = None) -> int:
