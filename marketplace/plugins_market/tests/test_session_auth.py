@@ -27,6 +27,7 @@ from plugins_market.core.oauth_session_store import _MemoryOAuthStore
 from plugins_market.core.rate_limit import reset_provider_token_verify_budget
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.routers import oauth_provider as oauth_routes
+from plugins_market.services.groups import viewer_context_for_auth
 
 
 @pytest.fixture(autouse=True)
@@ -793,6 +794,11 @@ def test_reviewer_role_is_scoped_to_login_provider(monkeypatch):
 
     assert reviewer_flags(gitcode_token) == (True, True, True)
     assert reviewer_flags(github_token) == (False, False, False)
+    # 组群授权列表由鉴权上下文重新构造访问者上下文，同样不能把 GitHub 同名账号当成审核员。
+    github_auth = AuthContext(
+        is_admin=False, acting_user_id="gh-1", acting_user_name="alice", acting_user_provider="github"
+    )
+    assert viewer_context_for_auth(github_auth, privileged=False).is_market_moderation_admin is False
 
     monkeypatch.setattr(settings, "review_admin_github_usernames", "alice")
     assert reviewer_flags(github_token) == (True, True, True)
