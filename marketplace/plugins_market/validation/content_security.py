@@ -159,7 +159,7 @@ def scan_mcp_servers_payload(servers: Any, *, label: str) -> str | None:
 
 def find_dangerous_mcp_json(raw: bytes, *, label: str) -> str | None:
     try:
-        value = json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if isinstance(value, dict):
