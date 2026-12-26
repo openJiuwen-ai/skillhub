@@ -233,6 +233,25 @@ def test_provider_token_verify_budget_returns_429(monkeypatch):
     assert len(vendor_calls) == 2
 
 
+def test_token_exchange_retry_with_explicit_provider_after_default_rejected(monkeypatch):
+    """同一 token 按默认厂商失败后，显式指定其它厂商重试仍会外呼（新版 Swarm 的 GitHub PAT）。"""
+    _memory_store(monkeypatch)
+
+    async def _profile(prov, token):
+        return {"id": "gh-user", "login": "gh-login"} if prov == "github" else None
+
+    monkeypatch.setattr(oauth_routes, "fetch_oauth_user_profile", _profile)
+    client = TestClient(_auth_router_app())
+    headers = {"Authorization": "Bearer github-pat"}
+    assert client.post("/api/v1/auth/token", headers=headers).status_code == 401
+
+    retried = client.post(
+        "/api/v1/auth/token", headers={**headers, "X-OAuth-Provider": "github"}
+    )
+    assert retried.status_code == 200
+    assert retried.json()["data"]["token"].startswith("skhub_sess_")
+
+
 def test_legacy_third_party_bearer_can_be_enabled(monkeypatch):
     _memory_store(monkeypatch)
     monkeypatch.setattr(settings, "legacy_oauth_bearer_enabled", True)

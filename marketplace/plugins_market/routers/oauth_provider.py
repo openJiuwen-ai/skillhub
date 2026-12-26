@@ -1303,7 +1303,7 @@ async def exchange_session_token(
             )
     prov = normalize_oauth_provider_header(x_oauth_provider)
     # 与兼容 Bearer 映射（core/auth.py）共用同一道外呼护栏：负缓存 + 来源预算。
-    if is_provider_token_verify_failed(raw_token):
+    if is_provider_token_verify_failed(raw_token, prov):
         raise _oauth_api_error(
             status_code=status.HTTP_401_UNAUTHORIZED,
             message="Invalid or expired token",
@@ -1323,7 +1323,7 @@ async def exchange_session_token(
         )
     profile = await fetch_oauth_user_profile(prov, raw_token)
     if not profile:
-        mark_provider_token_verify_failed(raw_token)
+        mark_provider_token_verify_failed(raw_token, prov)
         raise _oauth_api_error(
             status_code=status.HTTP_401_UNAUTHORIZED,
             message="Invalid or expired token",
