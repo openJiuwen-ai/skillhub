@@ -35,6 +35,7 @@ const data = {
     },
   },
   plugins: {
+    privateAssetHelp: '\u4ec5\u4f5c\u8005\u548c\u5e7f\u573a\u5ba1\u6838\u7ba1\u7406\u5458\u53ef\u8bbf\u95ee\uff0c\u4e0d\u652f\u6301\u7fa4\u7ec4\u6388\u6743\u3002\u5ba1\u6838\u901a\u8fc7\u540e\u4ecd\u4e3a\u79c1\u6709\u3002',
     title: '\u63d2\u4ef6\u7ba1\u7406',
     searchPlaceholder: '\u641c\u7d22\u63d2\u4ef6\u540d\u79f0\u3001\u7b80\u4ecb',
     tabs: { market: '\u63d2\u4ef6\u5e02\u573a' },
@@ -89,5 +90,9 @@ const data = {
   },
 }
 
-fs.writeFileSync(out, JSON.stringify(data, null, 2) + '\n', 'utf8')
+const existing = fs.readFileSync(out, 'utf8')
+const additions = ['privateAssetHelp']
+const labels = additions.map(key => '    ' + JSON.stringify(key) + ': ' + JSON.stringify(data.plugins[key]) + ',').join('\n')
+const clean = existing.split('\n').filter(line => ![...additions, 'enterprisePreset', 'requiresAssignment', 'assignmentHint', 'managedResource', 'installInWorkbench'].some(key => line.startsWith('    "' + key + '":'))).join('\n')
+fs.writeFileSync(out, clean.replace('  "plugins": {', '  "plugins": {\n' + labels), 'utf8')
 console.log('Wrote', out)

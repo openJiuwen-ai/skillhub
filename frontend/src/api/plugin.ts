@@ -249,7 +249,7 @@ export async function getPluginArtifactDownload(assetId: string, version?: strin
   const client = getApiClient()
   const v = version?.trim()
   try {
-    const { data } = await client.get<PluginDownloadResponse>(API_ENDPOINTS.ARTIFACTS.download(assetId), {
+    const { data } = await client.get<PluginDownloadResponse>(presetId(assetId) ? presetRoute(assetId) + '/artifact' : API_ENDPOINTS.ARTIFACTS.download(assetId), {
       params: v ? { version: v } : undefined,
     })
     if (data.code !== 200 || !data.data?.download_url) {
@@ -367,6 +367,29 @@ export async function postSkillModeration(
   }
 }
 
+export interface EnterprisePreset extends MarketplacePluginItem {
+  asset_id: string
+  plugin_type: string
+  display_name: string
+  description: string
+  version: string
+  latest_version: string
+}
+
+export interface EnterprisePresets {
+  items: EnterprisePreset[]
+  linked: string[]
+  titles?: Record<string, string>
+}
+
+export const presetId = (id: string) => /^preset-[a-f0-9]{32}$/.test(id)
+const presetRoute = (id: string) => API_ENDPOINTS.PLUGINS.PRESETS + '/' + encodeURIComponent(id)
+
+export async function getEnterprisePresets(): Promise<EnterprisePresets> {
+  const { data } = await getApiClient().get<EnterprisePresets>(API_ENDPOINTS.PLUGINS.PRESETS)
+  return data
+}
+
 export async function getPlugins(
   request: MarketplacePluginListRequest = {}
 ): Promise<MarketplacePluginListResponse> {
@@ -453,7 +476,7 @@ export async function getMyLikes(request: { page?: number; page_size?: number } 
 export async function getPluginInteractions(assetId: string): Promise<UserInteractionState> {
   const client = getApiClient()
   try {
-    const { data } = await client.get<ApiResponse<UserInteractionState>>(API_ENDPOINTS.PLUGINS.interactions(assetId))
+    const { data } = await client.get<ApiResponse<UserInteractionState>>(presetId(assetId) ? presetRoute(assetId) + '/interactions' : API_ENDPOINTS.PLUGINS.interactions(assetId))
     if (data.code !== 200 || !data.data) {
       throw new MarketplaceApiError(data.message || '获取交互状态失败', data.code)
     }
@@ -467,6 +490,14 @@ export async function getPluginInteractions(assetId: string): Promise<UserIntera
 export async function getPluginInteractionsBatch(assetIds: string[]): Promise<AssetInteractionState[]> {
   const ids = [...new Set(assetIds.map(x => x.trim()).filter(Boolean))]
   if (ids.length === 0) return []
+  const managed = ids.filter(presetId)
+  if (managed.length) {
+    const [ordinary, response] = await Promise.all([
+      getPluginInteractionsBatch(ids.filter(id => !presetId(id))),
+      getApiClient().get<AssetInteractionState[]>(API_ENDPOINTS.PLUGINS.PRESETS + '/interactions', { params: { ids: managed.join(',') } }),
+    ])
+    return [...ordinary, ...response.data]
+  }
   const client = getApiClient()
   try {
     const { data } = await client.get<ApiResponse<{ items: AssetInteractionState[] }>>(
@@ -496,7 +527,7 @@ export async function togglePluginInteract(
   const client = getApiClient()
   try {
     const { data } = await client.post<ApiResponse<InteractionToggleResult>>(
-      API_ENDPOINTS.PLUGINS.interact(assetId),
+      presetId(assetId) ? presetRoute(assetId) + '/interact' : API_ENDPOINTS.PLUGINS.interact(assetId),
       { action_type: actionType },
     )
     if (data.code !== 200 || !data.data) {
@@ -659,7 +690,7 @@ export async function getPluginVersionDetail(
 ): Promise<PluginVersionDetailData> {
   const client = getApiClient()
   const { data } = await client.get<PluginVersionDetailResponse>(
-    API_ENDPOINTS.PLUGINS.versionDetail(assetId, version),
+    presetId(assetId) ? presetRoute(assetId) + '/versions/' + encodeURIComponent(version) : API_ENDPOINTS.PLUGINS.versionDetail(assetId, version),
     { signal: options?.signal },
   )
   if (data.code !== 200 || !data.data?.asset_id) {
@@ -859,7 +890,7 @@ export async function getVersionFileList(
 ): Promise<VersionFilesData> {
   const client = getApiClient()
   const { data } = await client.get<ApiResponse<VersionFilesData>>(
-    API_ENDPOINTS.PLUGINS.versionFiles(assetId, version),
+    presetId(assetId) ? presetRoute(assetId) + '/versions/' + encodeURIComponent(version) + '/files' : API_ENDPOINTS.PLUGINS.versionFiles(assetId, version),
     {
       params: options?.withContent ? { with_content: options.withContent } : undefined,
       signal: options?.signal,

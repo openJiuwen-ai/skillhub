@@ -68,7 +68,7 @@ import {
   type AssetInteractionState,
   type MarketplacePluginListResponse,
 } from '@/api/plugin'
-import { usePluginListQuery } from '@/api'
+import { getEnterprisePresets } from '@/api/plugin'
 import { getSiteConfig } from '@/api/playground'
 import { useGitCodeAuth } from '@/auth/GitCodeAuthContext'
 import { setPostLoginRedirect } from '@/auth/postLoginRedirect'
@@ -108,7 +108,7 @@ async function triggerPluginFileDownload(url: string, filename: string): Promise
   //    `Content-Disposition` 仍由服务端签名 URL 自带，可自定义文件名；
   // 2) 锚点新标签导航：与详情页同款，对未配 CORS 的桶立即生效。
   try {
-    const res = await fetch(url, { mode: 'cors', credentials: 'omit' })
+    const res = await fetch(url, { mode: 'cors', credentials: 'same-origin' })
     if (res.ok) {
       const blob = await res.blob()
       const objUrl = URL.createObjectURL(blob)
@@ -894,8 +894,15 @@ export default function PluginMarketPage() {
   const featuredListTopK = siteConfigQuery.data?.rec_list_top_k
   const hotListTopK = siteConfigQuery.data?.hot_list_top_k
 
+  const presetQuery = useQuery(['plugins', 'enterprise-presets', user?.id], getEnterprisePresets, {
+    enabled: isAuthenticated,
+    staleTime: 0,
+    refetchInterval: 60_000,
+  })
+  const presets = isAuthenticated ? presetQuery.data : undefined
   const { marketPlugins, total, page, loading, fetching, isPreviousData, error, refreshMarketPlugins } = usePluginMarketConfigs({
     page: currentPage,
+    presets,
     pageSize,
     searchKeyword,
     pluginType: activeType,
@@ -929,7 +936,8 @@ export default function PluginMarketPage() {
   })
   const activeTypeTotals = categoryTotalsQuery.data?.[activeType]
   const categoryTotals = activeTypeTotals?.totals
-  const approvedSkillMarketTotal = activeTypeTotals?.all
+  const presetCount = presets?.items.filter(item => item.plugin_type === activeType).length ?? 0
+  const approvedSkillMarketTotal = activeTypeTotals ? activeTypeTotals.all + presetCount : undefined
 
   // 标签筛选选项：热门自动推荐 + 运营配置优先展示
   const tagOptionsQuery = useQuery(
@@ -1119,7 +1127,7 @@ export default function PluginMarketPage() {
   const handleRefresh = async () => {
     setManualRefreshing(true)
     try {
-      await refreshMarketPlugins()
+      await Promise.all([refreshMarketPlugins(), categoryTotalsQuery.refetch(), isAuthenticated && presetQuery.refetch()])
     } finally {
       setManualRefreshing(false)
     }
