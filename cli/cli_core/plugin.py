@@ -251,13 +251,24 @@ def _parse_skill_frontmatter(skill_md: Path) -> tuple[dict[str, Any] | None, str
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as e:
         return None, f"SKILL.md must be UTF-8 encoded: {e}"
-    if not text.lstrip().startswith("---"):
+    lines = text.splitlines()
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines) or lines[start].strip() != "---":
         return None, "SKILL.md must start with YAML frontmatter (---)"
-    rest = text.lstrip()[3:].lstrip("\n")
-    end = rest.find("\n---")
-    if end == -1:
+    end_idx = None
+    for idx in range(start + 1, len(lines)):
+        line = lines[idx].replace("\r", "")
+        # Only a real unindented ``---`` line closes frontmatter; indented
+        # ``---`` inside block scalars and malformed fences like ``----`` or
+        # ``--- trailing`` must not terminate it (parity with the server parser).
+        if line.rstrip("\n\t ") == "---" and not line.startswith((" ", "\t")):
+            end_idx = idx
+            break
+    if end_idx is None:
         return None, "SKILL.md frontmatter not closed (missing closing ---)"
-    raw_fm = rest[:end]
+    raw_fm = "\n".join(lines[start + 1:end_idx])
     try:
         fm = yaml.safe_load(raw_fm)
     except yaml.YAMLError as e:
