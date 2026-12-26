@@ -6,28 +6,17 @@ upstream backend {
     server ${BACKEND_URL}:${BACKEND_PORT};
 }
 
-# 未配置 Manager 时不发授权标记，独立部署的后端仍使用原单回调。
-map "${MINDAGENT_MANAGER_IP}" $direct_proto {
-    "" "";
-    default http;
-}
-
-# 仅当 TCP 对端与 Manager 的固定 IP 完全相同时才读取入口协议。
-map $remote_addr $agentos_proto {
-    "${MINDAGENT_MANAGER_IP}" $manager_proto;
-    default $direct_proto;
-}
-
 server {
     listen 9002;
     server_name _;
+    # 重定向保留浏览器访问的外部协议和端口。
     absolute_redirect off;
 
     # 所有 API 路径（包括嵌套的插件上传 location）统一继承。
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $market_proto;
+    proxy_set_header X-Forwarded-Proto $scheme;
 
     charset utf-8;
 
@@ -55,6 +44,8 @@ server {
 
     location /api/ {
         proxy_pass http://backend;
+        # 只将本站 API 的内部 HTTP 跳转改为相对地址，保留外部授权和本机回跳。
+        proxy_redirect http://$http_host/api/ /api/;
 
         location ~ ^/api/v1/plugins/?$ {
             client_max_body_size 512M;

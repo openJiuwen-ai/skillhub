@@ -43,7 +43,6 @@ from plugins_market.core.oauth_user_profile import fetch_oauth_user_profile
 from plugins_market.core.rate_limit import allow_provider_token_verify, client_ip_from_scope
 from plugins_market.core.session_crypto import SessionCryptoError
 from plugins_market.core.session_store import (
-    SessionStoreUnavailableError,
     create_session,
     delete_provider_token_index,
     delete_session,
@@ -84,13 +83,13 @@ router = APIRouter(route_class=ExtensionOAuthRoute)
 
 
 def _session_cookie_secure(request: Request) -> bool:
-    """Secure 标志：auto 按请求 scheme；显式 true/false 覆盖（如 TLS 终止在代理）。"""
+    """TLS 可在外层代理终止，auto 同时检查请求和配置的外部前端地址。"""
     mode = settings.session_cookie_secure
     if mode == "true":
         return True
     if mode == "false":
         return False
-    return request.url.scheme == "https"
+    return request.url.scheme == "https" or settings.oauth_frontend_https
 
 
 def _session_cookie_kwargs(request: Request) -> dict[str, Any]:
@@ -456,35 +455,13 @@ def _oauth_redirect_error(
     return _redirect_from_publish_error(exc, provider=provider, redirect_to=redirect_to)
 
 
-def _agentos_entry_uri(request: Request) -> str | None:
-    """独立部署不绑定入口。一体机仅采信直连前端覆盖的协议。"""
-    frontend = settings.mindagent_frontend_ip
-    if frontend is None:
-        return None
-    peer = request.client
-    # Uvicorn 从转发头重写 client 后端口为 0，不能将其当作直连对端。
-    if peer and peer.port and peer.host == str(frontend):
-        protocols = request.headers.getlist("x-forwarded-proto")
-        if protocols == ["https"]:
-            return settings.agentos_oauth_redirect_uri
-        if protocols == ["http"] and settings.legacy_client_http_enabled:
-            return settings.agentos_oauth_legacy_redirect_uri
-    raise _oauth_api_error(
-        status_code=403, message="AgentOS 授权入口未确认或已停用",
-        error="oauth_invalid_entry", error_code="SKILLHUB_OAUTH_INVALID_ENTRY", error_class="auth",
-    )
-
-
-async def _exchange_code_for_token_json(
-    client: httpx.AsyncClient, provider: OAuthProvider, code: str, *, agentos_uri: str | None = None
-) -> dict:
+async def _exchange_code_for_token_json(client: httpx.AsyncClient, provider: OAuthProvider, code: str) -> dict:
     if provider == OAuthProvider.agentos:
-        redirect_uri = agentos_uri or settings.agentos_oauth_redirect_uri
         logger.info(
             "oauth token exchange request",
             url=settings.agentos_oauth_token_url,
             client_id=settings.agentos_oauth_client_id,
-            redirect_uri=redirect_uri,
+            redirect_uri=settings.agentos_oauth_redirect_uri,
             code_len=len(code),
         )
         token_res = await client.post(
@@ -494,7 +471,7 @@ async def _exchange_code_for_token_json(
                 "code": code,
                 "client_id": settings.agentos_oauth_client_id,
                 "client_secret": settings.agentos_oauth_client_secret,
-                "redirect_uri": redirect_uri,
+                "redirect_uri": settings.agentos_oauth_redirect_uri,
             },
         )
         # 注意：响应头可能含 Set-Cookie 等敏感信息，响应正文可能含 access_token 等敏感字段，均不打印
@@ -569,11 +546,11 @@ def resolve_oauth_provider(provider_id: str) -> OAuthProvider | OAuthExtensionCh
         )
 
 
-def _builtin_authorization_url(provider: OAuthProvider, state: str, agentos_uri: str | None = None) -> str:
+def _builtin_authorization_url(provider: OAuthProvider, state: str) -> str:
     if provider == OAuthProvider.agentos:
         params = {
             "client_id": settings.agentos_oauth_client_id,
-            "redirect_uri": agentos_uri or settings.agentos_oauth_redirect_uri,
+            "redirect_uri": settings.agentos_oauth_redirect_uri,
             "response_type": "code",
             "state": state,
         }
@@ -601,13 +578,13 @@ def _builtin_authorization_url(provider: OAuthProvider, state: str, agentos_uri:
 
 
 async def _provider_authorization(
-    provider: OAuthChannel, state: str, agentos_uri: str | None = None
+    provider: OAuthChannel, state: str
 ) -> AuthorizationStart:
     if isinstance(provider, OAuthExtensionChannel):
         return await invoke_adapter(
             provider.adapter, provider.value, "start_authorization", state=state
         )
-    return AuthorizationStart(_builtin_authorization_url(provider, state, agentos_uri), {})
+    return AuthorizationStart(_builtin_authorization_url(provider, state), {})
 
 
 async def _complete_provider_authorization(
@@ -640,9 +617,7 @@ async def _complete_provider_authorization(
     label = _provider_label(provider)
     code = callback_params.get("code")
     async with httpx.AsyncClient(timeout=30.0) as client:
-        token_json = await _exchange_code_for_token_json(
-            client, provider, code, agentos_uri=(state_record or {}).get("agentos_redirect_uri")
-        )
+        token_json = await _exchange_code_for_token_json(client, provider, code)
         access_token = token_json.get("access_token")
         if not access_token:
             return _oauth_redirect_error(
@@ -740,12 +715,9 @@ async def oauth_start(provider: str, request: Request, redirect_to: str | None =
             )
         state = secrets.token_urlsafe(32)
         record = {"redirect_to": validated_redirect_to}
-        agentos_uri = _agentos_entry_uri(request) if provider == OAuthProvider.agentos else None
-        if agentos_uri is not None:
-            record["agentos_redirect_uri"] = agentos_uri
         binding = None
         try:
-            authorization = await _provider_authorization(provider, state, agentos_uri)
+            authorization = await _provider_authorization(provider, state)
             if isinstance(provider, OAuthExtensionChannel):
                 callback_path = f"/api/v1/auth/oauth/{provider.value}/callback"
                 binding, browser_record = create_browser_binding(
@@ -820,7 +792,6 @@ async def _oauth_callback_response(
         return _redirect_from_publish_error(
             exc, provider=provider, redirect_to=_peek_redirect_to(state)
         )
-    agentos_uri = _agentos_entry_uri(request) if provider == OAuthProvider.agentos else None
     if error and not extension:
         return _oauth_redirect_error(
             error_description or error or "授权已取消",
@@ -864,10 +835,6 @@ async def _oauth_callback_response(
             provider=provider,
         )
     state_record = _load_state_record(raw_state)
-    if provider == OAuthProvider.agentos and (state_record or {}).get("agentos_redirect_uri") != agentos_uri:
-        return _oauth_redirect_error(
-            "登录入口不一致，请重新登录", "SKILLHUB_OAUTH_STATE_INVALID", provider=provider,
-        )
     if extension and not browser_binding_valid(request, state, state_record):
         return _oauth_redirect_error(
             "Invalid or expired login state",
