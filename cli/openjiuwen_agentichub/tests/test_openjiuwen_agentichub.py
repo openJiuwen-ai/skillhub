@@ -1759,5 +1759,51 @@ class UserTokenExchangeTest(unittest.TestCase):
         self.assertEqual(m.call_args.kwargs["provider"], "agentos")
 
 
+class PluginUtf8BomTest(unittest.TestCase):
+    def test_plugin_validate_accepts_bom_manifest_json(self) -> None:
+        bom = bytes([0xEF, 0xBB, 0xBF])
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            manifest = plugin_root / "demo-plugin" / "manifest.json"
+            manifest.write_bytes(bom + manifest.read_bytes())
+            result = plugin_validate(plugin_root)
+        self.assertTrue(result.ok, msg=f'errors: {result.errors}')
+
+    def test_plugin_validate_accepts_bom_mcp_json(self) -> None:
+        bom = bytes([0xEF, 0xBB, 0xBF])
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-mcp", Path(tmp), plugin_type="agent-mcp")
+            mcp_json = plugin_root / "demo-mcp" / "mcp.json"
+            mcp_json.write_bytes(bom + mcp_json.read_bytes())
+            result = plugin_validate(plugin_root)
+        self.assertTrue(result.ok, msg=f'errors: {result.errors}')
+
+    def test_plugin_validate_pack_install_accept_bom_plugin_yaml(self) -> None:
+        bom = bytes([0xEF, 0xBB, 0xBF])
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_root = plugin_init("demo-plugin", Path(tmp), plugin_type="agent-plugin")
+            plugin_yaml = plugin_root / "plugin.yaml"
+            plugin_yaml.write_bytes(bom + plugin_yaml.read_bytes())
+            result = plugin_validate(plugin_root)
+            self.assertTrue(result.ok, msg=f'errors: {result.errors}')
+            zip_path = plugin_pack(plugin_root, Path(tmp) / "out")
+            self.assertTrue(zip_path.is_file())
+            described = plugin_describe_local(plugin_root)
+            self.assertEqual(described["name"], "demo-plugin")
+
+    def test_load_json_and_yaml_accept_bom(self) -> None:
+        from cli_core.plugin import _load_json, _load_yaml
+
+        bom = bytes([0xEF, 0xBB, 0xBF])
+        with tempfile.TemporaryDirectory() as tmp:
+            json_path = Path(tmp) / "manifest.json"
+            json_path.write_bytes(bom + bytes('{"id": "demo"}', "utf-8"))
+            yaml_path = Path(tmp) / "plugin.yaml"
+            yaml_path.write_bytes(bom + bytes("name: demo", "utf-8"))
+            errors: list[str] = []
+            self.assertEqual(_load_json(json_path, errors), {'id': 'demo'})
+            self.assertEqual(_load_yaml(yaml_path, errors), {'name': 'demo'})
+            self.assertEqual(errors, [])
+
 if __name__ == "__main__":
     unittest.main()
