@@ -30,6 +30,18 @@
   - 同一仓库不同 `skills_subpath` 可由不同用户分别注册（路径归一化）
   - 同步跳过改为以 Skill 目录内容摘要为主，避免无关 commit 导致重复更新
   - 删除 Git 源时级联删除该源导入的 Skill，释放去重后可再次注册
+- **ClawHub 兼容层路径与指纹（不兼容变更）**
+  - `GET /api/v1/skills/{slug}/file` 与版本文件列表按 zip 内**真实路径**匹配，不再把
+    `.github/...` 改写成 `github/...`。升级前缓存的去点路径会 404
+    `path_not_found_in_bundle`，请重新拉取该版本的文件列表后再请求。
+  - 旧实现会把 `foo//bar.md`、`././SKILL.md` 等退化路径改写成可匹配形式；
+    现在按 clawhub `sanitizeRelPath` 直接返回 400 `invalid_path`。
+
+### Fixed
+
+- ClawHub zip 指纹：点文件（`.env`、`.github/...`）与文件名中的 `..`（如 `v1..2.md`）
+  不再被误改名或误杀；归一化后同路径只保留最后一条 zip 成员；路径排序改为
+  UTF-16 码元序，避免与 JS 字符串比较在星面字符与 U+E000–U+FFFF 上分叉。
 
 ---
 
