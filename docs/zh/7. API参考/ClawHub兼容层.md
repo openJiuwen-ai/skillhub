@@ -13,7 +13,11 @@
 - 兼容层接口的 **成功响应体为裸 JSON**（不经 `code` / `message` / `data` 统一包装），与 Skill 市场原生 `ResponseModel` 不同
 - 路由层 **未** 校验 Bearer / 系统令牌（部署侧应通过网络策略或网关保护）
 - 列表作用域受 `MARKET_CLAWHUB_PLUGIN_TYPE`（或旧别名 `CLAWHUB_PLUGIN_TYPE`）影响：未配置时默认返回全部 skill-like 类型（`skill,swarmskill`）；配置为 `skill`、`swarmskill` 或历史别名 `teamskills` 时，会统一扩展为完整 skill-like 集合；配置为其它值（如 `tools`）时按原值过滤
-- `/file` 的 `path` 与版本详情 `files[].path` 按 clawhub `sanitizeRelPath` 规整：剥掉前导 `./`（及其后粘连斜杠）与**全部**前导 `/`，再按段拒绝空段、`.`、`..`。点文件（`.github/...`、`.env`）和文件名中的 `..`（`v1..2.md`）按真实路径读写。升级前缓存的去点路径（如 `github/workflows/ci.yml`）会 404，请重新拉取文件列表；`foo//bar.md`、`././SKILL.md` 现返回 400 `invalid_path`
+- `/file` 的 `path` 与版本详情 `files[].path` 按 clawhub `sanitizeRelPath` 规整：剥掉前导
+  `./`（及其后粘连斜杠）与**全部**前导 `/`，再按段拒绝空段、`.`、`..`。
+  点文件（`.github/...`、`.env`）和文件名中的 `..`（`v1..2.md`）按真实路径读写。
+  升级前缓存的去点路径（如 `github/workflows/ci.yml`）会 404，请重新拉取文件列表；
+  `foo//bar.md`、`././SKILL.md` 现返回 400 `invalid_path`
 
 ---
 
