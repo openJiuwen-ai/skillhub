@@ -58,7 +58,7 @@ def load_json_object_file(
     if max_bytes is not None and len(raw) > max_bytes:
         raise ValueError(f"{label} exceeds {max_bytes} bytes")
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"{label} must be valid UTF-8 JSON: {exc}") from exc
     if not isinstance(data, dict):
