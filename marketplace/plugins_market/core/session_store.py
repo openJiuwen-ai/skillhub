@@ -58,11 +58,11 @@ SESSION_KEY_PREFIX = "skillhub_session:"
 # 会话 token 带固定前缀，便于在 Authorization 头中与「第三方原始 Bearer」区分。
 SESSION_TOKEN_PREFIX = "skhub_sess_"
 # 第三方 token -> 会话 token 的幂等索引（值为加密后的会话 token，避免 Redis 泄露
-# 直接可用）。
+# 直接可用）。TTL 不短于吊销记录上限，会话失效后由下一次查找清理。
 PROVIDER_TOKEN_INDEX_PREFIX = "skillhub_provider_token_session:"
 # 登出后吊销的第三方 token（值为 "1"），TTL 覆盖厂商 token 剩余有效期。
 REVOKED_PROVIDER_TOKEN_PREFIX = "skillhub_revoked_provider_token:"
-# 厂商 userinfo 校验失败的第三方 token 的短时负缓存（值为 "1"）：同一伪造 Bearer
+# 厂商 userinfo 校验失败的 (厂商, 第三方 token) 的短时负缓存（值为 "1"）：同一伪造 Bearer
 # 在 TTL 内不再逐请求外呼厂商。
 NEGATIVE_PROVIDER_TOKEN_PREFIX = "skillhub_invalid_provider_token:"
 # 负缓存 TTL 取短值：厂商侧瞬时故障同样表现为校验失败，不能把可能有效的 token 长期判死。
@@ -139,6 +139,17 @@ def find_session_by_provider_token(token: str) -> Optional[str]:
     return session_token
 
 
+def has_provider_token_index(token: str) -> bool:
+    """该第三方 token 是否留有幂等索引（即在本 Hub 建立过会话）。
+
+    只读、不清理索引：登出用它判断能否吊销厂商 token，须在
+    ``find_session_by_provider_token`` 之前调用（后者会清掉已失效的索引）。
+    """
+    if not token:
+        return False
+    return get_oauth_str_store().get(_provider_token_index_key(token)) is not None
+
+
 def is_provider_token_revoked(token: str) -> bool:
     """登出后吊销的第三方 token 不允许再次用于换票。"""
     if not token:
@@ -146,18 +157,19 @@ def is_provider_token_revoked(token: str) -> bool:
     return get_oauth_str_store().get(_revoked_provider_token_key(token)) is not None
 
 
-def _negative_provider_token_key(token: str) -> str:
-    return f"{NEGATIVE_PROVIDER_TOKEN_PREFIX}{_provider_token_digest(token)}"
+def _negative_provider_token_key(token: str, provider: str) -> str:
+    return f"{NEGATIVE_PROVIDER_TOKEN_PREFIX}{_provider_token_digest(f'{provider}:{token}')}"
 
 
-def is_provider_token_verify_failed(token: str) -> bool:
-    """该第三方 token 近期是否已校验失败（命中则不必再外呼厂商 userinfo）。
+def is_provider_token_verify_failed(token: str, provider: str) -> bool:
+    """该第三方 token 在指定厂商下近期是否已校验失败（命中则不必再外呼厂商 userinfo）。
 
+    按 (厂商, token) 记录：同一 token 用错厂商失败后，客户端带正确厂商重试仍要外呼。
     纯优化项：存储读故障时按未命中处理并告警，不阻断后续校验。
     """
     if not token:
         return False
-    key = _negative_provider_token_key(token)
+    key = _negative_provider_token_key(token, provider)
     try:
         return get_oauth_str_store().get(key) is not None
     except Exception as e:
@@ -165,11 +177,11 @@ def is_provider_token_verify_failed(token: str) -> bool:
         return False
 
 
-def mark_provider_token_verify_failed(token: str) -> None:
-    """记录一次厂商 userinfo 校验失败（短时负缓存）；写入失败不改变本次拒绝结果。"""
+def mark_provider_token_verify_failed(token: str, provider: str) -> None:
+    """记录一次厂商 userinfo 校验失败（按厂商记的短时负缓存）；写入失败不改变本次拒绝结果。"""
     if not token:
         return
-    key = _negative_provider_token_key(token)
+    key = _negative_provider_token_key(token, provider)
     try:
         get_oauth_str_store().set_ex(key, "1", NEGATIVE_PROVIDER_TOKEN_TTL_SECONDS)
     except Exception as e:
@@ -234,10 +246,13 @@ def create_session(
     store.set_ex(session_key(token), json.dumps(record, ensure_ascii=False), ttl)
     if provider_token:
         # 幂等索引：同一第三方 token 重复换票复用同一会话（值加密存储）。
+        # 索引比会话活得久：登出靠它判断厂商 token 是否建立过会话；会话失效后
+        # 索引会在下一次查找时被清理，不会让已失效的会话复活。
+        index_ttl = max(ttl, int(settings.session_revoked_provider_token_max_ttl_seconds))
         store.set_ex(
             _provider_token_index_key(provider_token),
             encrypt_session_value(token),
-            ttl,
+            index_ttl,
         )
     return token, csrf
 
