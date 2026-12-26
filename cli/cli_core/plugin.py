@@ -945,6 +945,8 @@ def plugin_validate(plugin_path: Path, *, check_market_layout: bool = True) -> V
     root = plugin_path.resolve()
     if not root.exists():
         return ValidationResult(False, [f"plugin path not found: {root}"], warnings, runtime_type=None)
+    if not root.is_dir():
+        return ValidationResult(False, [f"plugin path is not a directory: {root}"], warnings, runtime_type=None)
 
     plugin_yaml_path = root / "plugin.yaml"
     plugin_data: dict[str, Any] | None = None
