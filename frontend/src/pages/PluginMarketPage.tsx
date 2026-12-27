@@ -108,7 +108,7 @@ async function triggerPluginFileDownload(url: string, filename: string): Promise
   //    `Content-Disposition` 仍由服务端签名 URL 自带，可自定义文件名；
   // 2) 锚点新标签导航：与详情页同款，对未配 CORS 的桶立即生效。
   try {
-    const res = await fetch(url, { mode: 'cors', credentials: 'omit' })
+    const res = await fetch(url, { mode: 'cors', credentials: 'same-origin' })
     if (res.ok) {
       const blob = await res.blob()
       const objUrl = URL.createObjectURL(blob)
