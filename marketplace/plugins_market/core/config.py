@@ -17,6 +17,21 @@ DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
 DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
 
 
+def _require_agentos_https(name: str, value: str, *, require_path: bool = False) -> None:
+    """只校验部署提供的地址，保留登记的原始 URI 用于精确匹配。"""
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise ValueError(f"{name} 的地址或端口无效") from None
+    if url.scheme != "https" or not url.hostname or (require_path and not url.path):
+        raise ValueError(f"{name} 必须配置完整的 HTTPS 地址")
+    if any(c.isspace() or ord(c) < 32 or c in "*#\\" for c in value):
+        raise ValueError(f"{name} 不能包含非法字符或片段")
+    if url.username is not None or port == 0 or url.netloc.endswith(":"):
+        raise ValueError(f"{name} 不能包含凭据或无效端口")
+
+
 def _default_marketplace_markdown(filename: str) -> str:
     """
     默认站点 Markdown 路径。
@@ -348,17 +363,13 @@ class Settings(BaseSettings):
         return urlsplit(self.oauth_frontend_origin).scheme == "https"
 
     @model_validator(mode="after")
-    def validate_agentos_callback(self) -> "Settings":
+    def validate_agentos_https_urls(self) -> "Settings":
         if not self.agentos_oauth_enabled or not self.oauth_frontend_https:
             return self
-        value = self.agentos_oauth_redirect_uri
-        url = urlsplit(value)
-        if url.scheme != "https" or not url.hostname or not url.path:
-            raise ValueError("HTTPS 前端必须配置完整的 HTTPS AgentOS 回调地址")
-        if any(c.isspace() or ord(c) < 32 or c in "*#\\" for c in value):
-            raise ValueError("AgentOS 回调地址不能包含非法字符或片段")
-        if url.username is not None or url.port == 0 or url.netloc.endswith(":"):
-            raise ValueError("AgentOS 回调地址不能包含凭据或无效端口")
+        _require_agentos_https("MARKET_AGENTOS_OAUTH_REDIRECT_URI", self.agentos_oauth_redirect_uri, require_path=True)
+        _require_agentos_https("MARKET_AGENTOS_OAUTH_AUTHORIZE_URL", self.agentos_oauth_authorize_url)
+        _require_agentos_https("MARKET_AGENTOS_OAUTH_TOKEN_URL", self.agentos_oauth_token_url)
+        _require_agentos_https("MARKET_AGENTOS_AUTH_USER_API_URL", self.agentos_auth_user_api_url)
         return self
 
     # 发布页「下载模板」zip：桶内对象 Key（私有桶）；为空则 GET /plugins/publish-template 返回 503

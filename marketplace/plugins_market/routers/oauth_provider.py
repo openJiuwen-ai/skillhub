@@ -891,10 +891,12 @@ async def _oauth_callback_response(
         return _redirect_from_publish_error(
             exc, provider=provider, redirect_to=redirect_to
         )
-    except httpx.RequestError:
+    except httpx.RequestError as exc:
         if not extension:
+            # 异常原文可能包含敏感查询参数，保留异常类型以区分连接失败和超时。
             logger.warning(
                 "oauth request failed",
+                exception_type=type(exc).__name__,
                 **_oauth_log_fields(
                     provider,
                     stage="request",

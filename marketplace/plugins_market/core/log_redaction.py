@@ -10,6 +10,8 @@ import re
 _log = logging.getLogger(__name__)
 
 # query 参数名（不区分大小写）
+# 授权地址也会携带 state，日志片段可能缺少路径。为避免漏脱敏，
+# 统一隐藏 code/state，代价是普通业务的同名查询参数也会被遮蔽。
 _SENSITIVE_QUERY_PARAM = re.compile(
     r"([?&](?:access_token|token|password|client_secret|api_key|secret|refresh_token|"
     r"code|state|oauth_session|x-amz-[\w-]+)=)([^&\s\"']+)",

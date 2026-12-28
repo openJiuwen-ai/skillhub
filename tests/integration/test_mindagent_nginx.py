@@ -8,6 +8,7 @@ import socket
 import subprocess
 import threading
 import time
+from http.client import HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class _Echo(BaseHTTPRequestHandler):
             # FastAPI 规范化尾斜杠时会按内部请求生成绝对地址。
             target = self.path.replace("/start/", "/start", 1)
             self.send_response(307)
+            self.send_header("X-Upstream-Host", self.headers["Host"])
             self.send_header("Location", f"http://{self.headers['Host']}{target}")
             self.end_headers()
             return
@@ -63,6 +65,27 @@ def _render(tmp_path, profile, upstream, port):
     template = (template.replace("listen 9002;", f"listen 127.0.0.1:{port};")
                 .replace("${BACKEND_URL}", "127.0.0.1").replace("${BACKEND_PORT}", str(upstream)))
     (tmp_path / "conf.d/default.conf").write_text(template, encoding="utf-8")
+
+
+def _assert_api_redirects(client, port, prefix):
+    start = f"{prefix}/api/v1/auth/oauth/agentos/start"
+    for host in ("hub.example", "Hub.Example:8097"):
+        redirect = client.get(start + "/?state=hidden", headers={"Host": host})
+        assert redirect.status_code == 307
+        assert redirect.headers["X-Upstream-Host"] == "hub.example"
+        assert redirect.headers["location"] == start + "?state=hidden"
+
+    # HTTP/1.0 允许省略 Host。不能用会自动补上该头的 HTTPX 客户端。
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(f"GET {start}/ HTTP/1.0\r\n\r\n".encode("ascii"))
+        with HTTPResponse(conn) as response:
+            response.begin()
+            assert response.status == 307
+            assert response.headers["X-Upstream-Host"] == "_"  # server_name
+            assert response.headers["Location"] == start
+
+    for path, target in REDIRECTS.items():
+        assert client.get(prefix + path).headers["location"] == target
 
 
 @pytest.mark.parametrize("profile", ["root", "hub"])
@@ -96,18 +119,12 @@ def test_manager_upstream_and_upload(tmp_path, profile):
                     assert redirect.status_code == 302
                     assert redirect.headers["location"] == "/hub"
                 for prefix in (("", "/hub") if profile == "hub" else ("",)):
-                    start = f"{prefix}/api/v1/auth/oauth/agentos/start"
-                    for host in ("hub.example", "hub.example:8097"):
-                        redirect = client.get(start + "/?state=hidden", headers={"Host": host})
-                        assert redirect.status_code == 307
-                        assert redirect.headers["location"] == start + "?state=hidden"
-                    for path, target in REDIRECTS.items():
-                        assert client.get(prefix + path).headers["location"] == target
+                    _assert_api_redirects(client, port, prefix)
                     for action in ("start", "callback"):
                         path = f"/api/v1/auth/oauth/agentos/{action}?code=hidden"
                         forwarded = client.get(prefix + path).json()
                         assert forwarded["path"] == path
-                        assert forwarded["headers"]["Host"] == "hub.example:8097"
+                        assert forwarded["headers"]["Host"] == "hub.example"
                         # 内部跳使用自身协议，后端根据配置生成 HTTPS 回调。
                         assert forwarded["headers"][PROTO] == "http"
                     for path in ("/api/v1/auth/oauth/agentos/session", "/api/v1/plugins"):
@@ -116,7 +133,7 @@ def test_manager_upstream_and_upload(tmp_path, profile):
                         data = result.json()
                         assert data["path"] == path
                         assert data["size"] == 1100000
-                        assert data["headers"]["Host"] == "hub.example:8097"
+                        assert data["headers"]["Host"] == "hub.example"
                         assert data["headers"][PROTO] == "http"
         finally:
             upstream.shutdown()
