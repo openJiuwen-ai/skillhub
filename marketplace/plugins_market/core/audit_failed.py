@@ -42,6 +42,8 @@ _ENDPOINT_AUDIT_MAP: dict[str, Tuple[str, str, str]] = {
     "sync_git_source_route": (
         EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE,
     ),
+    "manual_plugin_sync": (EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
+    "save_plugin_source": (EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
     "delete_git_source_route": (
         EventType.SKILL_MANAGE, Action.GIT_SOURCE_DELETE, ResourceType.GIT_SOURCE,
     ),
@@ -60,6 +62,10 @@ _FALLBACK_ROUTE_MAP: list[tuple[str, re.Pattern[str], str, str, str]] = [
     ("POST", re.compile(r"/api/v1/plugins/git-sources/?"),
      EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
     ("POST", re.compile(r"/api/v1/plugins/git-sources/[^/]+/sync/?"),
+     EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
+    ("POST", re.compile(r"/api/v1/admin/plugin-sync/?"),
+     EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
+    ("PUT", re.compile(r"/api/v1/admin/plugin-sync/sources/?"),
      EventType.SKILL_MANAGE, Action.GIT_SYNC, ResourceType.GIT_SOURCE),
     ("DELETE", re.compile(r"/api/v1/plugins/git-sources/[^/]+/?"),
      EventType.SKILL_MANAGE, Action.GIT_SOURCE_DELETE, ResourceType.GIT_SOURCE),

@@ -13,6 +13,26 @@ from plugins_market.core.errors import PublishError
 from plugins_market.services import git_skill_sync
 
 
+def test_default_branch_uses_resolved_git_path(tmp_path):
+    url = "https://example.com/org/skills.git"
+    executable = str(tmp_path / "git")
+    with (
+        patch("plugins_market.utils.git_url_safety.socket.getaddrinfo",
+              return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch.object(git_skill_sync.shutil, "which", return_value=executable) as lookup,
+        patch.object(git_skill_sync.subprocess, "run") as run,
+    ):
+        run.return_value.stdout = "ref: refs/heads/trunk\tHEAD\n"
+        assert git_skill_sync.git_default_branch(url) == "trunk"
+        assert run.call_args.args[0] == [
+            executable, "-c", "http.followRedirects=false", "ls-remote", "--symref", "--", url, "HEAD",
+        ]
+        lookup.return_value = None
+        with pytest.raises(FileNotFoundError):
+            git_skill_sync.git_default_branch(url)
+        run.assert_called_once()
+
+
 def test_git_sync_disables_http_redirects_and_restricts_protocol() -> None:
     calls: list[tuple[list[str], dict]] = []
 
@@ -26,7 +46,8 @@ def test_git_sync_disables_http_redirects_and_restricts_protocol() -> None:
         id="test-source", repo_url="https://example.com/org/skills.git", ref="main", skills_subpath=None,
     )
     with (
-        patch.object(git_skill_sync, "assert_resolved_git_host_allowed"),
+        patch("plugins_market.utils.git_url_safety.socket.getaddrinfo",
+              return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
         patch.object(git_skill_sync.subprocess, "run", side_effect=fake_run),
         patch.object(git_skill_sync, "_finalize_git_source_sync_status"),
         patch.object(git_skill_sync, "_audit_git_sync_event"),
@@ -40,6 +61,7 @@ def test_git_sync_disables_http_redirects_and_restricts_protocol() -> None:
     assert "-c" in fetch_cmd
     idx = fetch_cmd.index("-c")
     assert fetch_cmd[idx + 1] == "http.followRedirects=false"
+    assert fetch_cmd[fetch_cmd.index("--depth") + 1] == "1"
     assert fetch_kw["env"]["GIT_ALLOW_PROTOCOL"] == "http:https"
     assert fetch_kw["env"]["GIT_TERMINAL_PROMPT"] == "0"
 

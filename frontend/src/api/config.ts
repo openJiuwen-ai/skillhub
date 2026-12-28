@@ -49,6 +49,10 @@ export const API_ENDPOINTS = {
     interactions: (assetId: string) => `/plugins/${encodeURIComponent(assetId)}/interactions`,
     interact: (assetId: string) => `/plugins/${encodeURIComponent(assetId)}/interact`,
     GIT_SOURCES: '/plugins/git-sources',
+    OFFICIAL_SYNC: '/admin/plugin-sync',
+    OFFICIAL_SYNC_STATUS: '/admin/plugin-sync/status',
+    OFFICIAL_SYNC_DISCOVER: '/admin/plugin-sync/discover',
+    OFFICIAL_SYNC_SOURCES: '/admin/plugin-sync/sources',
     gitSourceSync: (sourceId: string) =>
       `/plugins/git-sources/${encodeURIComponent(sourceId)}/sync`,
     gitSourceDetail: (sourceId: string) =>
