@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from plugins_market.clawhub_compat import router as clawhub_router
 from plugins_market.core.config import settings
 from plugins_market.routers import audit as audit_router_module
-from plugins_market.routers import github_watch, oauth_provider
+from plugins_market.routers import github_watch, oauth_provider, plugin_sync
 from plugins_market.routers import notifications as notifications_router
 from plugins_market.routers import plugin as plugin_routers
 from plugins_market.routers.groups import router as groups_router
@@ -19,6 +19,7 @@ def router_register(app: FastAPI) -> None:
     get_runtime_registry()  # Extension failures must not prevent built-in OAuth startup.
 
     app.include_router(plugin_routers.router, prefix="/api/v1")
+    app.include_router(plugin_sync.router, prefix="/api/v1")
     app.include_router(interaction_router, prefix="/api/v1")
     app.include_router(groups_router, prefix="/api/v1")
     app.include_router(notifications_router.router, prefix="/api/v1")

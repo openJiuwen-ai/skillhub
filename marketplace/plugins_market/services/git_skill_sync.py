@@ -462,7 +462,7 @@ def _resolve_skills_root(clone_root: Path, skills_subpath: str | None) -> Path:
     return root
 
 
-def _git_clone_at_ref(*, repo_url: str, ref: str, dest: Path, timeout: int = 300) -> str:
+def _git_remote_options(repo_url: str) -> tuple[str, dict]:
     repo_url = assert_public_git_clone_url(repo_url)
     host = (urlparse(repo_url).hostname or "").strip()
     if host:
@@ -472,13 +472,35 @@ def _git_clone_at_ref(*, repo_url: str, ref: str, dest: Path, timeout: int = 300
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_ALLOW_PROTOCOL": "http:https",
     }
-    proc_kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "env": env}
+    return repo_url, {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "env": env}
+
+
+def git_default_branch(repo_url: str) -> str:
+    """Read the remote HEAD symref without guessing a branch or downloading objects."""
+    repo_url, proc_kw = _git_remote_options(repo_url)
+    executable = shutil.which("git")
+    if not executable:
+        raise FileNotFoundError("Git executable not found")
+    git_path = str(Path(executable).absolute())
+    result = subprocess.run(
+        [git_path, "-c", "http.followRedirects=false", "ls-remote", "--symref", "--", repo_url, "HEAD"],
+        timeout=45, check=True, **proc_kw,
+    )
+    for line in result.stdout.splitlines():
+        ref, _, name = line.partition("\t")
+        if name == "HEAD" and ref.startswith("ref: refs/heads/"):
+            return ref.removeprefix("ref: refs/heads/")
+    raise PublishError(code=422, error="missing_default_branch", message="Cannot resolve default branch")
+
+
+def _git_clone_at_ref(*, repo_url: str, ref: str, dest: Path, timeout: int = 300, depth: int = 1) -> str:
+    repo_url, proc_kw = _git_remote_options(repo_url)
     try:
         dest.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init"], cwd=str(dest), check=True, timeout=60, **proc_kw)
         subprocess.run(["git", "remote", "add", "origin", repo_url], cwd=str(dest), check=True, timeout=60, **proc_kw)
         fetch = subprocess.run(
-            ["git", "-c", "http.followRedirects=false", "fetch", "--depth", "1", "origin", "--", ref],
+            ["git", "-c", "http.followRedirects=false", "fetch", "--depth", str(depth), "origin", "--", ref],
             cwd=str(dest),
             timeout=timeout,
             **proc_kw,

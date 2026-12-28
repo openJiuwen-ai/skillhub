@@ -24,6 +24,7 @@ import {
 import { Typography } from '@mui/material'
 import { AppHeader } from '@/components/Common/AppHeader'
 import { GitSourcesPanel } from '@/components/Profile/GitSourcesPanel'
+import { GitSourceTabs } from '@/components/Profile/GitSourceTabs'
 import { Breadcrumbs } from '@/components/Common/Breadcrumbs'
 import { usePublishDrawer } from '@/contexts/PublishDrawer'
 import { Pagination } from '@/components/Common/common-table'
@@ -703,7 +704,7 @@ export default function MyProfilePage() {
                           : isLikesTab
                             ? t('profile.likesSubtitle')
                             : isGitTab
-                              ? t('profile.gitSourcesSubtitle')
+                              ? t(isMarketModerationAdmin ? 'officialSync.sourcesSubtitle' : 'profile.gitSourcesSubtitle')
                               : isPendingTab
                                 ? t('profile.pendingReviewSubtitle')
                                 : isAuditLogTab
@@ -773,7 +774,9 @@ export default function MyProfilePage() {
               {isAuditLogTab ? (
                 <AuditLogTab onDetailModeChange={setAuditLogInDetail} />
               ) : isGitTab ? (
-                <GitSourcesPanel userId={publisherId} />
+                <GitSourceTabs userId={publisherId} isAdmin={isMarketModerationAdmin}>
+                  <GitSourcesPanel userId={publisherId} />
+                </GitSourceTabs>
               ) : isLoading && !data ? (
                 <Typography variant="body2" className="text-slate-500">
                   {t('plugins.loading')}
