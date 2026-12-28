@@ -677,6 +677,34 @@ class Settings(BaseSettings):
         ),
     )
 
+    # 官方插件同步。目标分支须禁止直接推送，使用 GitCode 普通合并提交。
+    plugin_sync_enabled: bool = Field(
+        default=False, validation_alias=AliasChoices("MARKET_PLUGIN_SYNC_ENABLED", "PLUGIN_SYNC_ENABLED"),
+    )
+    plugin_sync_publisher_id: str = Field(
+        default="", validation_alias=AliasChoices("MARKET_PLUGIN_SYNC_PUBLISHER_ID", "PLUGIN_SYNC_PUBLISHER_ID"),
+    )
+    plugin_sync_publisher_name: str = Field(
+        default="", validation_alias=AliasChoices("MARKET_PLUGIN_SYNC_PUBLISHER_NAME", "PLUGIN_SYNC_PUBLISHER_NAME"),
+    )
+    plugin_sync_cron: str = Field(
+        default="0 3 * * *", validation_alias=AliasChoices("MARKET_PLUGIN_SYNC_CRON", "PLUGIN_SYNC_CRON"),
+    )
+    plugin_sync_timezone: str = Field(
+        default="Asia/Shanghai", validation_alias=AliasChoices("MARKET_PLUGIN_SYNC_TIMEZONE", "PLUGIN_SYNC_TIMEZONE"),
+    )
+
+    @field_validator("plugin_sync_enabled", mode="before")
+    @classmethod
+    def _safe_plugin_sync_flag(cls, value: object) -> bool:
+        flag = str(value).strip().lower()
+        if flag in ("true", "1", "yes", "on"):
+            return True
+        if flag in ("false", "0", "no", "off"):
+            return False
+        logger.error("Invalid plugin_sync_enabled, keeping plugin sync disabled")
+        return False
+
     # ClawHub 兼容层：匿名接口进程内滑动窗口限流（每分钟 / IP；0 关闭）
     clawhub_compat_rate_limit_per_minute: int = Field(
         default=60,

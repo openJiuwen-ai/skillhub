@@ -115,6 +115,23 @@ def _skill_tag_llm_config_status(skill_tag_build_config) -> tuple[bool, str]:
     return True, ""
 
 
+def _prepare_plugin_sync():
+    """Optional sync must never make the main marketplace depend on its tables."""
+    if not settings.plugin_sync_enabled:
+        return None
+    try:
+        from plugins_market.models.plugin_sync import PluginSyncBase
+        from plugins_market.services import plugin_sync_worker
+
+        PluginSyncBase.metadata.create_all(bind=engine)
+        plugin_sync_worker.initialize()
+        return plugin_sync_worker
+    except Exception as exc:
+        logger.error("Official plugin sync unavailable, check MARKET_PLUGIN_SYNC_* and B008/B009 tables: %s",
+                     type(exc).__name__)
+        return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import asyncio
@@ -148,6 +165,7 @@ async def lifespan(app: FastAPI):
     if settings.playground_enabled:
         import importlib
         importlib.import_module("plugins_market.models.playground_usage")  # register for create_all
+    sync_worker = _prepare_plugin_sync()
     Base.metadata.create_all(bind=engine)
 
     # ── retrieval startup ──────────────────────────────────────────────────
@@ -470,6 +488,16 @@ async def lifespan(app: FastAPI):
             logger.exception("hot_score recompute failed: %s", exc)
 
     scheduler = AsyncIOScheduler()
+    app.state.plugin_sync_worker = None
+    if sync_worker is not None:
+        try:
+            scheduler.add_job(
+                sync_worker.tick, "interval", seconds=10, id="official_plugin_sync",
+                coalesce=True, max_instances=1, replace_existing=True,
+            )
+            app.state.plugin_sync_worker = sync_worker
+        except Exception as exc:
+            logger.error("Official plugin sync scheduling failed: %s", type(exc).__name__)
     scheduler.add_job(
         _index_rebuild_job,
         CronTrigger.from_crontab(settings.retrieval_rebuild_cron),
