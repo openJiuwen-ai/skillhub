@@ -28,7 +28,6 @@ from indexing.catalog.retrieval_text import (
     BM25FinderConfig,
     build_bm25_document_text,
     build_embedding_record_text,
-    lexical_tokenize,
 )
 from indexing.embedding import (
     EmbeddingIndex,
@@ -469,6 +468,7 @@ def build_bm25_artifact_incremental(
 ) -> BM25Index:
     existing_documents = {str(item.payload): item for item in list(getattr(existing_index, "documents", ()) or ())}
     indexed_documents: List[IndexedBM25Document] = []
+    pending: List[BM25Document] = []
     for record in records:
         text = build_bm25_document_text(
             choice_id=record.worker_id,
@@ -479,15 +479,16 @@ def build_bm25_artifact_incremental(
         if cached is not None and str(cached.text or "") == text:
             indexed_documents.append(cached)
             continue
-        indexed_documents.append(
-            IndexedBM25Document(
+        pending.append(
+            BM25Document(
                 choice_id=record.worker_id,
                 payload=record.cid,
                 text=text,
                 description=record.description,
-                tokens=tuple(lexical_tokenize(text)),
             )
         )
+    # 新增或内容变化的文档与全量构建走同一套分词和词频统计;复用的旧文档自带词频。
+    indexed_documents.extend(build_bm25_index(documents=pending).documents)
     index = build_bm25_index_from_indexed_documents(
         documents=sorted(indexed_documents, key=lambda item: str(item.payload)),
         config=BM25FinderConfig(top_k=max(1, len(indexed_documents) or 1)),

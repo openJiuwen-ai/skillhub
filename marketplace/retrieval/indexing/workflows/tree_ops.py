@@ -6,7 +6,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Sequence
 
-from indexing.models import CatalogRecord
+# 使用与 catalog 读写方相同的记录类型(带 tags 字段)。
+from indexing.catalog.records import CatalogRecord
 
 
 def scan_skill_paths(item_paths: Sequence[Path]) -> Dict[str, dict]:
