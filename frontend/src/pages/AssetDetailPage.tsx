@@ -17,6 +17,7 @@ import { defaultVersionPreviewDoc, isTextFile } from '@/utils/fileTypeUtils'
 import { usePublishDrawer } from '@/contexts/PublishDrawer'
 import {
   getPluginArtifactDownload,
+  presetId,
   getPluginInteractions,
   getPluginVersionDetail,
   getVersionFileList,
@@ -706,6 +707,9 @@ export default function AssetDetailPage() {
           moderation_status: fromPendingModerationEntry ? 'PENDING' : undefined,
         })
         return response.data.items.find(item => item.asset_id === assetId) ?? null
+      }
+      if (presetId(assetId) && requestedVersion) {
+        return versionDetailToListItem(await getPluginVersionDetail(assetId, requestedVersion))
       }
       const primary = await loadByType(detailTypeQuery)
       if (primary) return primary

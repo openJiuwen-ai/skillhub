@@ -393,34 +393,35 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
     return () => URL.revokeObjectURL(url)
   }, [skillIconFile])
 
-  const { data: myPluginsRes, isLoading: myPluginsLoading } = useQuery(
+  const { data: myPluginsRes, isLoading: myPluginsLoading, refetch: reloadMyPlugins } = useQuery(
     ['publish-my-plugins', user?.id, selectedType],
-    () =>
-      getPlugins({
-        publisher_id: user!.id,
-        page: 1,
-        page_size: 100,
-        plugin_type: selectedType,
-      }),
+    async () => {
+      const params = { publisher_id: user!.id, page_size: 100, plugin_type: selectedType }
+      const first = await getPlugins({ ...params, page: 1 })
+      const items = [...first.data.items]
+      for (let page = 2; items.length < first.data.total; page++) {
+        const next = await getPlugins({ ...params, page })
+        if (!next.data.items.length) break
+        items.push(...next.data.items)
+      }
+      return items
+    },
     { enabled: Boolean(isAuthenticated && user?.id) },
   )
 
   const myPlugins = useMemo(() => {
-    const items = myPluginsRes?.data?.items ?? []
-    // 关联已有插件时按当前所选可见性过滤：不支持公开/私有切换，避免下拉出现另一种可见性的 skill
-    return items
-      .filter(p => (String(p.visibility || 'public').toLowerCase() === 'private' ? 'private' : 'public') === visibility)
-      .sort((a, b) => {
-        const na = (a.display_name || a.displayName || a.name || '').toLowerCase()
-        const nb = (b.display_name || b.displayName || b.name || '').toLowerCase()
-        return na.localeCompare(nb, undefined, { sensitivity: 'base' })
-      })
-  }, [myPluginsRes, visibility])
+    return [...(myPluginsRes ?? [])].sort((left, right) => {
+      const title = left.display_name || left.displayName || left.name || ''
+      return title.localeCompare(right.display_name || right.displayName || right.name || '')
+    })
+  }, [myPluginsRes])
 
-  const selectedExistingPlugin = useMemo(
-    () => myPlugins.find(plugin => plugin.asset_id === pluginId.trim()),
-    [myPlugins, pluginId],
+  const selectedExistingPlugin = myPlugins.find(plugin =>
+    pluginId ? plugin.asset_id === pluginId : plugin.name === skillPkgName.trim(),
   )
+  const publishVisibility = selectedExistingPlugin
+    ? selectedExistingPlugin.visibility === 'private' ? 'private' : 'public'
+    : visibility
 
   useEffect(() => {
     const prev = prevSkillPluginIdRef.current
@@ -432,7 +433,6 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
         setSkillDisplayName(row.display_name || row.displayName || row.name || '')
         setSkillDescription(String(row.short_desc || row.shortDesc || '').trim())
         setSkillTagsInput((row.tags ?? []).filter(Boolean).join(', '))
-        setVisibility(String(row.visibility || 'public').toLowerCase() === 'private' ? 'private' : 'public')
       }
     } else if (prev) {
       setSkillPkgName('')
@@ -772,7 +772,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
         pluginVersion: pluginVersionNormalized,
         versionDesc: versionDesc.trim() || undefined,
         force,
-        visibility,
+        visibility: publishVisibility,
         ...(isAgentMode
           ? {
               assetName: skillPkgName.trim(),
@@ -810,6 +810,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
           typeLabel: selectedTypeLabel,
         }),
       )
+      void reloadMyPlugins()
       onSuccess?.()
     } catch (err) {
       if (
@@ -823,6 +824,9 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
             typeLabel: selectedTypeLabel,
           }),
         )
+      } else if (err instanceof MarketplaceApiError && err.errorType === 'visibility_immutable') {
+        await reloadMyPlugins()
+        setGeneralError(t('publish.visibilityLockedHint', { typeLabel: selectedTypeLabel }))
       } else if (err instanceof MarketplaceApiError) {
         setGeneralError(err.message || t('publish.uploadFailed'))
       } else {
@@ -911,7 +915,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
           <Field label={t('publish.visibilityLabel')} hint={t('publish.visibilityHint', { typeLabel: selectedTypeLabel })}>
             <div className="grid max-w-[408px] grid-cols-2 gap-2">
               {(['public', 'private'] as SkillVisibility[]).map(value => {
-                const active = visibility === value
+                const active = publishVisibility === value
                 return (
                   <button
                     key={value}
@@ -928,7 +932,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
                     aria-pressed={active}
                   >
                     <span className="block text-[13px] font-semibold">{t(`publish.visibility.${value}.label`)}</span>
-                    <span className="mt-0.5 block text-[11.5px] leading-4">{t(`publish.visibility.${value}.help`)}</span>
+                    <span className="mt-0.5 block text-[11.5px] leading-4">{t(value === 'private' && isAgentMode ? 'plugins.privateAssetHelp' : `publish.visibility.${value}.help`)}</span>
                   </button>
                 )
               })}

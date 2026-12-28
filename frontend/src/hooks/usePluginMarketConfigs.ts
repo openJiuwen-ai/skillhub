@@ -1,7 +1,8 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import { useMemo } from 'react'
-import { usePluginListQuery, type MarketplacePluginItem, type MarketplacePluginListRequest } from '@/api'
+import { useQuery } from 'react-query'
+import { getPlugins, type EnterprisePresets, type MarketplacePluginItem, type MarketplacePluginListRequest } from '@/api/plugin'
 import { resolvePluginIconUrl } from '@/utils/resolvePluginIconUrl'
 import { isAgentAssetPluginType, isModeratedMarketAssetType } from '@/utils/pluginType'
 
@@ -44,6 +45,7 @@ export interface MarketPlugin {
 }
 
 export interface UsePluginMarketConfigsParams {
+  presets?: EnterprisePresets
   page: number
   pageSize: number
   searchKeyword?: string
@@ -140,8 +142,17 @@ function mapPlugin(item: MarketplacePluginItem): MarketPlugin {
 }
 
 export function usePluginMarketConfigs(params: UsePluginMarketConfigsParams): UsePluginMarketConfigsReturn {
-  const query = usePluginListQuery({
-    page: params.page,
+  const presets = useMemo(() => {
+    if (!params.presets || params.categoryId || params.tags) return []
+    const keyword = (params.searchKeyword || '').trim().toLocaleLowerCase()
+    return params.presets.items.filter(item => item.plugin_type === params.pluginType
+      && [item.display_name, item.description].some(text => text.toLocaleLowerCase().includes(keyword)))
+  }, [params.presets, params.categoryId, params.tags, params.searchKeyword, params.pluginType])
+  const offset = (params.page - 1) * params.pageSize
+  const first = Math.max(0, offset - presets.length)
+  const firstPage = Math.floor(first / params.pageSize) + 1
+  const request: MarketplacePluginListRequest = {
+    page: firstPage,
     page_size: params.pageSize,
     search_keyword: params.searchKeyword || undefined,
     asset_type: isAgentAssetPluginType(params.pluginType) ? params.pluginType : undefined,
@@ -153,21 +164,31 @@ export function usePluginMarketConfigs(params: UsePluginMarketConfigsParams): Us
     order_by: params.orderBy ?? 'install_count',
     desc: params.desc ?? true,
     top_k: params.topK || undefined,
+  }
+  const start = first % params.pageSize
+  const slots = params.pageSize - presets.slice(offset, offset + params.pageSize).length
+  const query = useQuery(['plugins', 'enterprise-page', request, start, slots], async () => {
+    const { data } = await getPlugins(request)
+    const items = data.items.slice(start, start + slots)
+    if (items.length < slots && first + items.length < data.total) {
+      const next = await getPlugins({ ...request, page: firstPage + 1 })
+      items.push(...next.data.items.slice(0, slots - items.length))
+    }
+    return { items, total: data.total }
   })
-
-  const listPayload = query.data?.data
-
   const marketPlugins = useMemo(() => {
-    return (listPayload?.items ?? [])
-      .map(mapPlugin)
-      .filter(p => p.moderationStatus !== 'PENDING' && p.moderationStatus !== 'REJECTED')
-  }, [listPayload])
+    const packages = (query.data?.items ?? []).map(mapPlugin)
+      .filter(item => item.moderationStatus !== 'PENDING' && item.moderationStatus !== 'REJECTED')
+      .map(item => ({ ...item, displayName: params.presets?.titles?.[item.assetId] || item.displayName }))
+    const managed = presets.slice(offset, offset + params.pageSize).map(mapPlugin)
+    return [...managed, ...packages]
+  }, [offset, params.pageSize, params.presets, presets, query.data])
 
   return {
     marketPlugins,
-    total: listPayload?.total ?? 0,
-    page: listPayload?.page ?? params.page,
-    pageSize: listPayload?.page_size ?? params.pageSize,
+    total: (query.data?.total ?? 0) + presets.length,
+    page: params.page,
+    pageSize: params.pageSize,
     loading: query.isLoading,
     fetching: query.isFetching,
     isPreviousData: query.isPreviousData,
