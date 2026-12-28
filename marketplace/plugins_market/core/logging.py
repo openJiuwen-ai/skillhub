@@ -13,6 +13,7 @@ import structlog
 from structlog.contextvars import merge_contextvars
 
 from plugins_market.core.context import get_duration_ms, get_request_id
+from plugins_market.core.log_redaction import SensitiveLogFilter, configure_sensitive_log_redaction
 from plugins_market.core.operation_log import (
     get_operation_id,
     get_operation_type,
@@ -294,6 +295,7 @@ def setup_logging(debug: bool = False):
     access_logger.addHandler(framework_stream_handler)
     access_logger.addHandler(access_file_handler)
     access_logger.addFilter(_GLOBAL_LOG_FILTER)
+    access_logger.addFilter(SensitiveLogFilter())
     access_logger.propagate = False
     access_logger.setLevel(level)
     access_logger.disabled = False
@@ -323,8 +325,6 @@ def setup_logging(debug: bool = False):
     from plugins_market.core.interface_log import setup_interface_logger
 
     setup_interface_logger(log_file=os.path.join(log_dir, "interface.log"))
-
-    from plugins_market.core.log_redaction import configure_sensitive_log_redaction
 
     configure_sensitive_log_redaction()
 
