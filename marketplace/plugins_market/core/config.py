@@ -24,8 +24,10 @@ def _require_agentos_https(name: str, value: str, *, require_path: bool = False)
         port = url.port
     except ValueError:
         raise ValueError(f"{name} 的地址或端口无效") from None
-    if url.scheme != "https" or not url.hostname or (require_path and not url.path):
+    if url.scheme != "https" or not url.hostname:
         raise ValueError(f"{name} 必须配置完整的 HTTPS 地址")
+    if require_path and not url.path:
+        raise ValueError(f"{name} 必须包含回调路径")
     if any(c.isspace() or ord(c) < 32 or c in "*#\\" for c in value):
         raise ValueError(f"{name} 不能包含非法字符或片段")
     if url.username is not None or port == 0 or url.netloc.endswith(":"):
