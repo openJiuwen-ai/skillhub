@@ -16,6 +16,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
 import pytest
@@ -411,3 +416,51 @@ def test_publish_new_index_version_gc_load_and_broadcast(
     assert redis_client.xadd_calls == [
         ("index:reload", {"group": "skill", "index_path": "obs://bucket-test/skills-index/v9"})
     ]
+
+
+_INCREMENTAL_BUILD_SCRIPT = textwrap.dedent(
+    r"""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, sys.argv[1])
+    from indexing.catalog.records import CatalogRecord
+    from indexing.workflows.artifacts import build_bm25_artifact_incremental
+    from indexing.workflows.tree_ops import build_catalog_records_from_existing
+
+
+    def record(name):
+        return CatalogRecord(
+            skill_id=name, worker_id=name, cid=f"Skills.{name}", name=name, description=f"{name} note",
+            skill_path=f"/{name}", branch_path=("Skills",), category="", retrieval_text=f"{name} note",
+            metadata={}, tags=(name,),
+        )
+
+
+    out = Path(sys.argv[2])
+    added = build_catalog_records_from_existing(
+        nodes=[{"worker_id": "gamma", "cid": "Skills.gamma"}], records_by_worker={"gamma": record("gamma")}
+    )
+    base = build_bm25_artifact_incremental(
+        records=[record("alpha")], output_path=out / "base.json", existing_index=None
+    )
+    index = build_bm25_artifact_incremental(
+        records=[record("alpha"), *added], output_path=out / "add.json", existing_index=base
+    )
+    assert index.doc_freqs["gamma"] == 1
+    """
+)
+
+
+def test_incremental_build_with_real_retrieval_code(tmp_path: Path) -> None:
+    """回归:增量构建须接受带 tags 的目录记录,并为新增的文档建立 BM25 词频。
+
+    retrieval/ 内部是裸顶层导入(indexing.*),放到子进程里运行,避免被本进程 sys.modules 里的
+    同名包顶替。目录记录类型不一致曾让增量 flush 每个窗口都抛 TypeError;词频缺失则让新增的
+    技能搜不到。
+    """
+    retrieval_root = Path(__file__).resolve().parents[2] / "retrieval"
+    command = [sys.executable, "-c", _INCREMENTAL_BUILD_SCRIPT, str(retrieval_root), str(tmp_path)]
+    env = {**os.environ, "PYTHONPATH": "", "PYTHONUTF8": "1"}
+    result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=120)
+    assert result.returncode == 0, result.stderr
