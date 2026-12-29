@@ -6,7 +6,7 @@ import hmac
 import json
 import shutil
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
 
 import pytest
@@ -20,7 +20,7 @@ from plugins_market.core.config import settings
 from plugins_market.models.base import Base
 from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB, MarketSkillReviewDB
 from plugins_market.models.plugin_sync import (
-    PluginSyncBase, PluginSyncBinding, PluginSyncItem, PluginSyncPR, PluginSyncSource, PluginSyncState,
+    PluginSyncBase, PluginSyncBinding, PluginSyncItem, PluginSyncPR, PluginSyncSource,
 )
 from plugins_market.routers import plugin_sync as routes
 from plugins_market.services import plugin_repo_sync as entries, plugin_sync_worker as worker
@@ -31,9 +31,9 @@ from plugins_market.services.plugin_sync_worker import _apply, _git, _manifest_r
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + (tmp_path / "test.db").as_posix())
-    for model in (MarketAssetDB, MarketAssetVersionDB, MarketSkillReviewDB, PluginSyncBinding,
-                  PluginSyncItem, PluginSyncPR, PluginSyncSource, PluginSyncState):
+    for model in (MarketAssetDB, MarketAssetVersionDB, MarketSkillReviewDB):
         model.__table__.create(engine)
+    PluginSyncBase.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(worker, "SessionLocal", sessions)
     monkeypatch.setattr(worker, "git_default_branch", lambda url: "main")
@@ -58,7 +58,7 @@ def _register_source(initial_sha="a" * 40, directories=("plugins", "extensions")
         db.add(PluginSyncSource(
             source_key="test-source", repo="openjiuwen/agent-plugin",
             repo_url="https://gitcode.com/openJiuwen/agent-plugin.git", project_id="123",
-            directories=list(directories), initial_sha=initial_sha,
+            directories=list(directories), initial_sha=initial_sha, next_daily=worker.next_daily(),
             encrypted_secret=worker.encrypt_session_value("fixture"),
         ))
         db.commit()
@@ -79,13 +79,28 @@ def _user_auth():
     return AuthContext(False, "user")
 
 
+def test_plugin_sync_schema_and_rollback():
+    sql = Path(__file__).resolve().parents[3] / "sql"
+    ddl = "openjiuwen_market/DDL/plugin_sync.sql"
+    baseline = (sql / "baseline" / ddl).read_text(encoding="utf-8")
+    upgrade = (sql / "incremental/v0.0.2.B008" / ddl).read_text(encoding="utf-8")
+    rollback = (sql / "rollback/v0.0.2.B008" / ddl).read_text(encoding="utf-8")
+    assert upgrade == baseline
+    assert "ALTER TABLE" not in upgrade
+    for name in PluginSyncBase.metadata.tables:
+        assert f"CREATE TABLE IF NOT EXISTS {name} (" in upgrade
+        assert f"DROP TABLE IF EXISTS {name};" in rollback
+
+
 def test_disabled_and_broken_sync_are_isolated(monkeypatch):
     # Do not load the developer's deployment configuration when importing the app.
     monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
     from main import _prepare_plugin_sync, create_app
 
     assert not set(PluginSyncBase.metadata.tables).intersection(Base.metadata.tables)
-    assert len(PluginSyncBase.metadata.tables) == 5
+    assert set(PluginSyncBase.metadata.tables) == {
+        "plugin_sync_source", "plugin_sync_pr", "plugin_sync_binding", "plugin_sync_item",
+    }
     app = create_app()
     app.dependency_overrides[require_auth] = _admin_auth
     client = TestClient(app)
@@ -117,6 +132,31 @@ def test_invalid_flags_cannot_enable_writes(monkeypatch):
     monkeypatch.setenv("MARKET_PLUGIN_SYNC_ENABLED", "typo")
     cfg = type(settings)(_env_file=None)
     assert cfg.plugin_sync_enabled is False
+
+
+def test_legacy_schema_logs_migration_instructions_without_disabling_current_schema(setup, monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    from main import _prepare_plugin_sync, logger
+
+    sessions, _ = setup
+    with sessions() as db:
+        engine = db.get_bind()
+    monkeypatch.setattr("main.engine", engine)
+    error = Mock()
+    monkeypatch.setattr(logger, "error", error)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE plugin_sync_state (source_key TEXT PRIMARY KEY, cursor TEXT)")
+    # A leftover state table does not invalidate a migrated source table.
+    assert _prepare_plugin_sync() is worker
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE plugin_sync_source RENAME TO backup_source")
+        conn.exec_driver_sql("CREATE TABLE plugin_sync_source AS SELECT source_key, repo, repo_url, branch, "
+                             "project_id, directories, initial_sha, encrypted_secret FROM backup_source")
+    with pytest.raises(worker.PluginSyncMigrationRequired, match="plugin_sync_source.*cursor.*第 8 节"):
+        worker.initialize()
+    assert _prepare_plugin_sync() is None
+    error.assert_called_once()
+    assert "《官方插件自动同步方案》第 8 节" in str(error.call_args.args[-1])
 
 
 def test_idle_poll_does_not_lock_repositories(setup, monkeypatch):
@@ -267,7 +307,7 @@ def test_merge_daily_recovery_and_skip_before_packaging(setup, local_plugin_repo
         stage.assert_not_called()
     change(3, "1.0.1")
     with sessions() as db:
-        state = db.get(PluginSyncState, key)
+        state = db.get(PluginSyncSource, key)
         state.next_daily = 0
         db.commit()
     worker.tick()
@@ -314,7 +354,7 @@ def test_partial_failure_replays_only_failed_directory(setup, tmp_path, monkeypa
     worker.tick()
     assert _status()["report"]["counts"] == {"failed": 1, "submitted": 2}
     with sessions() as db:
-        assert db.get(PluginSyncState, key).cursor == baseline
+        assert db.get(PluginSyncSource, key).cursor == baseline
         assert db.get(PluginSyncPR, (key, 11)).status == "processed"
     importer.reset_mock()
     worker.enqueue("webhook", source_key=key)
@@ -322,7 +362,7 @@ def test_partial_failure_replays_only_failed_directory(setup, tmp_path, monkeypa
     assert _status()["report"]["counts"] == {"submitted": 1}
     importer.assert_called_once()
     with sessions() as db:
-        assert db.get(PluginSyncState, key).cursor == second
+        assert db.get(PluginSyncSource, key).cursor == second
         assert db.query(MarketAssetVersionDB).count() == 3
 
 
@@ -339,7 +379,7 @@ def test_merge_evidence_and_lease_fencing(setup, monkeypatch):
 
     def takeover(cursor, report, renew, config):
         with sessions() as db:
-            db.get(PluginSyncState, key).owner = "another-worker"
+            db.get(PluginSyncSource, key).owner = "another-worker"
             db.commit()
         report.checkpoint = head
         renew()
@@ -348,7 +388,7 @@ def test_merge_evidence_and_lease_fencing(setup, monkeypatch):
     monkeypatch.setattr(worker, "_run_webhook", takeover)
     worker.tick()
     with sessions() as db:
-        state = db.get(PluginSyncState, key)
+        state = db.get(PluginSyncSource, key)
         assert state.owner == "another-worker" and state.cursor == "a" * 40
     storage.upload_bytes.assert_not_called()
 
@@ -559,7 +599,7 @@ def test_manual_and_daily_reconcile_latest_versions_without_git_history(
     def run(trigger):
         if trigger == "daily":
             with sessions() as db:
-                db.get(PluginSyncState, saved.json()["source_key"]).next_daily = 0
+                db.get(PluginSyncSource, saved.json()["source_key"]).next_daily = 0
                 db.commit()
         else:
             assert client.post("/admin/plugin-sync", params=saved.json()).status_code == 202
@@ -732,7 +772,7 @@ def test_daily_repairs_failed_webhook_without_replaying_prs(setup, monkeypatch, 
     assert status["cursor"] == base and status["report"]["counts"] == {"same_version": 2, "failed": 1}
     with sessions() as db:
         assert db.get(PluginSyncPR, (source.key, 1)).status == "retry"
-        db.get(PluginSyncState, source.key).next_daily = 0
+        db.get(PluginSyncSource, source.key).next_daily = 0
         db.commit()
     importer = Mock(wraps=original)
     monkeypatch.setattr(worker, "import_entry", importer)
@@ -874,7 +914,7 @@ def test_missing_cursor_keeps_progress_until_full_sync(setup, local_plugin_repo,
     git("commit", "-m", "new branch history")
     source = _register_source()
     with sessions() as db:
-        db.get(PluginSyncState, source.key).cursor = "b" * 40
+        db.get(PluginSyncSource, source.key).cursor = "b" * 40
         db.commit()
     worker.enqueue("webhook", source_key=source.key, iid=1)
     worker.tick()
@@ -956,6 +996,10 @@ def test_discovery_and_multi_repo_sync(setup, monkeypatch, tmp_path):
         assert all(row.encrypted_secret and "fixture-" not in row.encrypted_secret
                    for row in db.query(PluginSyncSource).all())
     worker.initialize()
+    # Saving credentials and restarting must preserve each repository's progress and schedule.
+    for before, after in zip(status, worker.get_status()["repositories"], strict=True):
+        for field in ("source_key", "cursor", "status", "next_daily", "report"):
+            assert after[field] == before[field]
     assert _notify(client, "team/second", 82, "fixture-0").status_code == 403
     assert _notify(client, "team/second", 81, "fixture-0").status_code == 403
     for i, name in enumerate(("first", "second")):
@@ -981,7 +1025,7 @@ def test_discovery_and_multi_repo_sync(setup, monkeypatch, tmp_path):
     assert first["status"] == "failed" and first["cursor"] == saved[0]["head"]
     assert second["report"]["counts"] == {"submitted": 2} and second["cursor"] == heads[saved[1]["repo_url"]]
     with sessions() as db:
-        db.get(PluginSyncState, saved[0]["source_key"]).next_daily = 0
+        db.get(PluginSyncSource, saved[0]["source_key"]).next_daily = 0
         db.commit()
     worker.tick()
     with sessions() as db:
@@ -990,7 +1034,7 @@ def test_discovery_and_multi_repo_sync(setup, monkeypatch, tmp_path):
         for i, cfg in enumerate(saved):
             key = cfg["source_key"]
             assert db.get(PluginSyncPR, (key, 42)).status == ("superseded" if i == 0 else "processed")
-            assert db.get(PluginSyncState, key).cursor == heads[cfg["repo_url"]]
+            assert db.get(PluginSyncSource, key).cursor == heads[cfg["repo_url"]]
             assert db.get(PluginSyncBinding, (key, "custom/group/one/deep/package"))
     calls = storage.upload_bytes.call_count
     assert client.post("/admin/plugin-sync").status_code == 422
@@ -1121,6 +1165,10 @@ def test_auto_discovery_follows_manifest_moves_and_new_directories(setup, monkey
     shutil.copytree(moved, repo / "copy")
     merge(4)
     assert run() == {"duplicate_identity": 1}
+    assert _status()["report"]["issues"] == [{
+        "path": "copy", "reason": "duplicate_identity", "plugin_id": "webui.demo",
+        "bound_source": "org/test/products/group/releases/v2",
+    }]
     with sessions() as db:
         binding = db.query(PluginSyncBinding).filter_by(asset_id=asset_id).one()
         assert binding.source_path == "products/group/releases/v2"
@@ -1188,6 +1236,69 @@ def sync_repo(setup, local_plugin_repo):
     storage.head_object.side_effect = head
     storage.read_bytes.side_effect = objects.get
     return source, sync, objects
+
+
+def test_overlapping_repositories_skip_conflicts_only_on_automatic_sync(setup, sync_repo, local_plugin_repo):
+    sessions, _ = setup
+    source, sync, _ = sync_repo
+    repo, git, merge = local_plugin_repo
+    git("checkout", "-b", "topic1")
+    _write(repo)
+    merge(1)
+    assert sync(1)["report"]["counts"] == {"submitted": 2}
+    baseline = git("rev-parse", "HEAD")
+    fork = worker.save_source(worker.SaveSource(repo_url="https://gitcode.com/team/fork.git", head=baseline))
+
+    def run(trigger, iid=None):
+        assert worker.enqueue(trigger, source_key=fork, iid=iid)
+        worker.tick()
+        return next(s for s in worker.get_status()["repositories"] if s["source_key"] == fork)
+
+    git("checkout", "-b", "topic2")
+    _write(repo, "1.0.1")
+    merge(2)
+    auto = run("webhook", 2)
+    assert auto["status"] == "success" and auto["cursor"] == git("rev-parse", "HEAD")
+    assert auto["report"]["counts"] == {"unbound_asset_skipped": 2}
+    assert {"path": "plugins/demo", "reason": "unbound_asset_skipped", "plugin_id": "demo",
+            "bound_source": f"{source.repo}/plugins/demo"} in auto["report"]["issues"]
+    assert worker.enqueue("webhook", source_key=fork, iid=2) is None
+
+    git("checkout", "-b", "topic3")
+    _write(repo, "1.0.2", agent_name="unique")
+    merge(3)
+    manual = run("manual")
+    assert manual["status"] == "failed" and manual["cursor"] == auto["cursor"]
+    assert manual["report"]["counts"] == {"submitted": 1, "unbound_asset": 2}
+    daily = run("daily")
+    assert daily["status"] == "success" and daily["cursor"] == git("rev-parse", "HEAD")
+    assert daily["report"]["counts"] == {"same_version": 1, "unbound_asset_skipped": 2}
+    assert run("manual")["report"]["counts"] == {"same_version": 1, "unbound_asset": 2}
+
+    git("checkout", "-b", "topic4")
+    _write(repo, "1.0.3", agent_name="unique")
+    merge(4)
+    later = run("webhook", 4)
+    assert later["report"]["counts"] == {"submitted": 1, "unbound_asset_skipped": 1}
+    assert later["cursor"] == git("rev-parse", "HEAD")
+    with sessions() as db:
+        assert db.get(PluginSyncPR, (fork, 2)).status == "processed"
+        assert db.query(PluginSyncBinding).filter_by(source_key=fork).one().source_path == "plugins/unique"
+        original = db.query(PluginSyncBinding).filter_by(source_key=source.key).all()
+        assert len(original) == 2
+        for binding in original:
+            assert db.query(MarketAssetVersionDB).filter_by(asset_id=binding.asset_id).one().version == "1.0.0"
+
+
+@pytest.mark.parametrize("trigger", ["webhook", "daily"])
+def test_automatic_conflict_warnings_do_not_hide_other_failures(trigger):
+    report = worker.Report(trigger)
+    for i in range(21):
+        report.record(f"plugins/{i}", "unbound_asset")
+    assert len(report.issues) == 20 and report.retry_count == 0
+    for reason in ("failed", "binding_conflict", "duplicate_identity"):
+        report.record("plugins/other", reason)
+    assert report.retry_count == 3
 
 
 def test_bad_version_does_not_mask_read_failure(setup, sync_repo, local_plugin_repo, monkeypatch):
@@ -1529,6 +1640,28 @@ def test_interrupted_create_recovers_only_verified_package(setup, sync_repo, loc
     with sessions() as db:
         assert db.query(PluginSyncBinding).one().asset_id == asset_id
         assert db.query(MarketAssetVersionDB).filter_by(asset_id=asset_id).count() == 2
+
+
+def test_unconfirmed_move_reports_original_source_and_preserves_receipt(setup, tmp_path):
+    sessions, storage = setup
+    source = _register_source()
+    _write(tmp_path)
+    path = "plugins/demo"
+    previous = "plugins/previous"
+    with sessions() as db:
+        db.add(MarketAssetDB(asset_id="original", publisher_id="official", asset_type="agent-plugin",
+                             name="demo", display_name="Demo", publisher_name="Official"))
+        db.add(PluginSyncBinding(source_key=source.key, source_path=previous, asset_id="original"))
+        db.commit()
+    report = worker.Report("webhook")
+    _apply(tmp_path, source, 1, "a" * 40, [path], report, lambda: None)
+    assert report.issues == [{"path": path, "reason": "unbound_asset_skipped", "plugin_id": "demo",
+                              "bound_source": f"{source.repo}/{previous}"}]
+    assert report.retry_count == 0
+    with sessions() as db:
+        assert db.query(PluginSyncItem).one().status == "unbound_asset"
+        assert db.query(PluginSyncBinding).one().source_path == previous
+    storage.upload_bytes.assert_not_called()
 
 
 def test_repaired_move_uses_same_asset_only_after_confirmed_deletion(setup, sync_repo, local_plugin_repo, monkeypatch):

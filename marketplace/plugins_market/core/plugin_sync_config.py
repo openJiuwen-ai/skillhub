@@ -13,6 +13,10 @@ from plugins_market.utils.git_skills_subpath_rules import assert_git_skills_subp
 AUTO_DIRECTORIES = (".",)
 
 
+class PluginSyncMigrationRequired(RuntimeError):
+    """The repository configuration and sync state still use separate tables."""
+
+
 def validate_branch(value: str) -> str:
     """Only branch names are allowed, never arbitrary fetch refspecs."""
     try:

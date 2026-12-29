@@ -9,14 +9,6 @@ CREATE TABLE IF NOT EXISTS plugin_sync_source (
 	directories JSON NOT NULL,
 	initial_sha VARCHAR(40) NOT NULL,
 	encrypted_secret TEXT,
-	PRIMARY KEY (source_key),
-	UNIQUE (repo),
-	UNIQUE (project_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-CREATE TABLE IF NOT EXISTS plugin_sync_state (
-	source_key VARCHAR(64) NOT NULL,
-	repo VARCHAR(255) NOT NULL,
 	`cursor` VARCHAR(40),
 	operation_id VARCHAR(32),
 	`trigger` VARCHAR(16),
@@ -28,7 +20,9 @@ CREATE TABLE IF NOT EXISTS plugin_sync_state (
 	next_daily BIGINT NOT NULL,
 	completed BIGINT,
 	report JSON,
-	PRIMARY KEY (source_key)
+	PRIMARY KEY (source_key),
+	UNIQUE (repo),
+	UNIQUE (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS plugin_sync_pr (

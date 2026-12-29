@@ -96,6 +96,12 @@ test('Git sources separate plugins and skills, explain sync triggers and render 
       counts: { cursor_not_on_branch: 1 }, issues: [{ path: 'HEAD', reason: 'cursor_not_on_branch' }],
     } }
     assert.match(renderOne(lost), /8192.*Sync now.*scheduled full sync/)
+    const overlap = { status: 'success', report: {
+      counts: { submitted: 1, unbound_asset_skipped: 1 },
+      issues: [{ path: 'extensions/demo/package', reason: 'unbound_asset_skipped', plugin_id: 'webui.demo',
+        bound_source: 'org/original/extensions/demo/package' }],
+    } }
+    assert.match(renderOne(overlap), /Skipped 1 · Issues 0.*ID webui.demo.*Linked source org\/original/)
     await i18n.changeLanguage('zh-CN')
     assert.match(renderOne(lost), /8192.*立即同步.*定时全量同步/)
     assert.match(editor(''), /未识别到 GitCode 项目 ID/)
@@ -109,7 +115,8 @@ test('Git sources separate plugins and skills, explain sync triggers and render 
     assert.match(result, /插件同步.*Skill 同步/)
     assert.match(result, /手动和定时同步.*Webhook 只检查 PR 变更/)
     assert.match(result, /智能体插件和系统插件仅在新增或升级时提交审核/)
-    assert.match(result, /plugins\/demo · 同名资产未绑定/)
+    assert.match(result, /plugins\/demo · 同类型插件已使用此 ID，当前目录不能覆盖。请核对同步来源或更换插件 ID。/)
+    assert.match(renderOne(overlap), /已提交 1 · 已跳过 1 · 异常 0.*ID webui.demo.*已自动跳过。 已绑定到 org\/original/)
     assert.doesNotMatch(result, /officialSync\./)
     const skipped = renderOne({ status: 'success', report: {
       counts: { submitted: 1, invalid_version: 1, invalid_manifest: 1, rollback: 1 },

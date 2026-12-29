@@ -17,7 +17,7 @@ class PluginSyncBase(Base):
 
 
 class PluginSyncSource(PluginSyncBase):
-    """Admin-managed sources. The key survives later Webhook configuration."""
+    """One row per repository, shared by configuration, scheduling and lease updates."""
     __tablename__ = "plugin_sync_source"
 
     source_key = Column(String(64), primary_key=True)
@@ -28,13 +28,6 @@ class PluginSyncSource(PluginSyncBase):
     directories = Column(JSON, nullable=False)
     initial_sha = Column(String(40), nullable=False)
     encrypted_secret = Column(Text)
-
-
-class PluginSyncState(PluginSyncBase):
-    __tablename__ = "plugin_sync_state"
-
-    source_key = Column(String(64), primary_key=True)
-    repo = Column(String(255), nullable=False)
     cursor = Column(String(40))
     operation_id = Column(String(32))
     trigger = Column(String(16))
