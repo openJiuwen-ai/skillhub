@@ -2,7 +2,7 @@
 
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   BarChart3,
   CalendarClock,
@@ -55,6 +55,7 @@ import { usePublishDrawer } from '@/contexts/PublishDrawer'
 import { Empty } from '@/components/Common/Empty'
 import { TagSearchBox } from '@/components/Marketplace/TagSearchBox'
 import { SelectedTagsBar } from '@/components/Marketplace/SelectedTagsBar'
+import { readMarketTags, validMarketTags } from '@/utils/marketTagLink'
 import { saveRecentTag } from '@/utils/recentTags'
 import axios from 'axios'
 import { pinyin } from 'pinyin-pro'
@@ -767,6 +768,21 @@ function ViewToggle({ value, onChange, t }: { value: ViewMode; onChange: (mode: 
 }
 
 export default function PluginMarketPage() {
+  const { t } = useTranslation()
+  const [params] = useSearchParams()
+  const tags = useMemo(() => readMarketTags(params), [params])
+  if (!tags) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-16 text-center">
+        <p role="alert">{t('marketTagLink.invalid')}</p>
+        <Link className="mt-3 inline-block text-[#1E54F9]" to="/">{t('marketTagLink.reset')}</Link>
+      </main>
+    )
+  }
+  return <MarketBrowser sharedTags={tags} />
+}
+
+function MarketBrowser({ sharedTags }: { sharedTags: string[] }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -774,10 +790,12 @@ export default function PluginMarketPage() {
   const { user, isAuthenticated } = useGitCodeAuth()
   const [searchInput, setSearchInput] = useState('')
   const [searchKeyword, setSearchKeyword] = useState('')
-  const [selectedTags, setSelectedTags] = useState<string[]>([])
+  // 仅显式复制时把标签放进链接。编辑共享筛选后移除旧参数，后续勾选只保存在本页。
+  const [localTags, setLocalTags] = useState<string[]>([])
+  const selectedTags = sharedTags.length ? sharedTags : localTags
   // 左栏视图：分类 / 标签 二选一。切换即互斥--切到分类清已选标签，
   // 切到标签清分类回 all。标签与分类都是「浏览态导航」，同一时刻只一个生效。
-  const [sidebarView, setSidebarView] = useState<'category' | 'tag'>('category')
+  const [sidebarView, setSidebarView] = useState<'category' | 'tag'>(selectedTags.length ? 'tag' : 'category')
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
   const [noticeDismissed, setNoticeDismissed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
@@ -795,9 +813,10 @@ export default function PluginMarketPage() {
     }
   }, [])
   const activeCategory = useMemo<CategoryKey>(() => {
+    if (selectedTags.length) return 'all'
     const cat = searchParams.get('category')
     return cat && (CATEGORY_KEYS as string[]).includes(cat) ? (cat as CategoryKey) : 'all'
-  }, [searchParams])
+  }, [searchParams, selectedTags])
   const fallbackType = useMemo<SkillTypeTab>(() => {
     if (typeof window === 'undefined') return getPrimarySkillPluginType()
     try {
@@ -861,13 +880,14 @@ export default function PluginMarketPage() {
     (key: CategoryKey) => {
       // 选分类 = 切回分类视图 + 清标签 + 清搜索（标签/分类互斥，同时只一个生效）。
       setSidebarView('category')
-      setSelectedTags([])
+      setLocalTags([])
       setSearchInput('')
       setSearchKeyword('')
       setCurrentPage(1)
       setSearchParams(
         prev => {
           const next = new URLSearchParams(prev)
+          next.delete('tag')
           next.set('category', key)
           return next
         },
@@ -897,7 +917,7 @@ export default function PluginMarketPage() {
   const { marketPlugins, total, page, loading, fetching, isPreviousData, error, refreshMarketPlugins } = usePluginMarketConfigs({
     page: currentPage,
     pageSize,
-    searchKeyword,
+    searchKeyword: searchDisabled ? '' : searchKeyword,
     pluginType: activeType,
     categoryId: activeCategoryId,
     tags: selectedTags.length ? selectedTags.join(',') : undefined,
@@ -944,35 +964,29 @@ export default function PluginMarketPage() {
     // 点标签 = 进入标签视图 + 清分类回 all + 清搜索。标签/分类互斥，
     // 同一时刻只一个生效，避免 AND 交集把「标签下所有 skill」被分类截断。
     setSidebarView('tag')
-    setSearchParams(
-      prev => {
-        const next = new URLSearchParams(prev)
-        if (next.get('category') && next.get('category') !== 'all') {
-          next.set('category', 'all')
-        }
-        return next
-      },
-      { replace: true },
-    )
-    // 加选时记入「最近选过的标签」历史（取消选不记），供标签搜索框空输入回显。
     const willAdd = !selectedTags.includes(tag)
-    if (willAdd) {
-      saveRecentTag(activeType, tag)
+    const tags = willAdd ? [...selectedTags, tag] : selectedTags.filter(t => t !== tag)
+    if (!validMarketTags(tags)) {
+      window.alert(t('marketTagLink.limit'))
+      return
     }
+    if (willAdd) saveRecentTag(activeType, tag)
     setSearchInput('')
     setSearchKeyword('')
-    setSelectedTags(prev => (willAdd ? [...prev, tag] : prev.filter(t => t !== tag)))
+    setLocalTags(tags)
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('tag')
+      next.set('category', 'all')
+      return next
+    }, { replace: true })
     setCurrentPage(1)
-  }, [activeType, selectedTags, setSearchParams])
+  }, [activeType, selectedTags, setSearchParams, t])
 
   // 切左栏视图（纯 tab 点击）：切到分类清已选标签；切到标签清分类回 all。
   const handleSidebarViewChange = useCallback((view: 'category' | 'tag') => {
     if (view === 'category') {
-      setSidebarView('category')
-      setSelectedTags([])
-      setSearchInput('')
-      setSearchKeyword('')
-      setCurrentPage(1)
+      handleSetCategory(activeCategory)
     } else {
       setSidebarView('tag')
       setSearchParams(
@@ -987,11 +1001,18 @@ export default function PluginMarketPage() {
       )
       setCurrentPage(1)
     }
-  }, [setSearchParams])
+  }, [activeCategory, handleSetCategory, setSearchParams])
 
   useEffect(() => {
-    setCurrentPage(1)
-  }, [selectedTags.join(',')])
+    // 浏览器前进/后退打开分享链接时，恢复与手动选择相同的状态。
+    if (sharedTags.length) {
+      setSidebarView('tag')
+      setLocalTags([])
+      setSearchKeyword('')
+      setSearchInput('')
+      setCurrentPage(1)
+    }
+  }, [sharedTags])
 
   const categorySkillCount = useMemo((): Partial<Record<CategoryKey, number>> => {
     const out: Partial<Record<CategoryKey, number>> = {}
@@ -1047,13 +1068,14 @@ export default function PluginMarketPage() {
     (nextType: SkillTypeTab) => {
       if (nextType === activeType) return
       // 切换资产类型时清空标签和搜索：不同类型的标签集不互通，残留旧标签会导致列表为空或状态矛盾。
-      setSelectedTags([])
+      setLocalTags([])
       setSearchInput('')
       setSearchKeyword('')
       setCurrentPage(1)
       setSearchParams(
         prev => {
           const next = new URLSearchParams(prev)
+          next.delete('tag')
           next.set('type', nextType)
           return next
         },
@@ -1390,7 +1412,7 @@ export default function PluginMarketPage() {
             searchTerm={searchKeyword}
             type="plugins"
             customTitle={noMatchingSkillTitle}
-            customDescription={t('plugins.noMatchingSkillDescription')}
+            customDescription={t(searchDisabled ? 'marketTagLink.empty' : 'plugins.noMatchingSkillDescription')}
           />
         </div>
       )
@@ -1479,7 +1501,7 @@ export default function PluginMarketPage() {
         })}
       </div>
     )
-  }, [defaultDownloadVersion, downloadingAssetId, handleDownloadPlugin, handleToggleInteract, handleViewPlugin, interactionStateMap, interactingKey, isOwnSkill, marketPlugins, searchKeyword, t])
+  }, [defaultDownloadVersion, downloadingAssetId, handleDownloadPlugin, handleToggleInteract, handleViewPlugin, interactionStateMap, interactingKey, isOwnSkill, marketPlugins, searchDisabled, searchKeyword, t])
 
   const listView = useMemo(() => {
     if (marketPlugins.length === 0) {
@@ -1489,7 +1511,7 @@ export default function PluginMarketPage() {
             searchTerm={searchKeyword}
             type="plugins"
             customTitle={noMatchingSkillTitle}
-            customDescription={t('plugins.noMatchingSkillDescription')}
+            customDescription={t(searchDisabled ? 'marketTagLink.empty' : 'plugins.noMatchingSkillDescription')}
           />
         </div>
       )
@@ -1573,7 +1595,7 @@ export default function PluginMarketPage() {
         })}
       </div>
     )
-  }, [defaultDownloadVersion, downloadingAssetId, handleDownloadPlugin, handleToggleInteract, handleViewPlugin, interactionStateMap, interactingKey, isOwnSkill, marketPlugins, searchKeyword, t])
+  }, [defaultDownloadVersion, downloadingAssetId, handleDownloadPlugin, handleToggleInteract, handleViewPlugin, interactionStateMap, interactingKey, isOwnSkill, marketPlugins, searchDisabled, searchKeyword, t])
 
   // 推荐区：从热门标签里去掉已选，已选只显示在已选区，两区不重复。
   const availableTagOptions = useMemo(
@@ -1640,7 +1662,7 @@ export default function PluginMarketPage() {
         ) : (
           <nav aria-label={t('plugins.tagNavAria')} className="flex flex-col gap-3">
             <TagSearchBox activeType={activeType} selectedTags={selectedTags} onToggle={toggleSelectedTag} />
-            <SelectedTagsBar variant="desktop" selectedTags={selectedTags} onToggle={toggleSelectedTag} />
+            <SelectedTagsBar variant="desktop" activeType={activeType} selectedTags={selectedTags} onToggle={toggleSelectedTag} />
             <div className="flex flex-col gap-1.5">
               <p className="px-1 text-xs font-medium uppercase tracking-wide text-gray-500">
                 {t('plugins.tagRecommendedHeader')}
@@ -1731,7 +1753,7 @@ export default function PluginMarketPage() {
         ) : (
           <div className="flex flex-col gap-2">
             <TagSearchBox activeType={activeType} selectedTags={selectedTags} onToggle={toggleSelectedTag} />
-            <SelectedTagsBar variant="mobile" selectedTags={selectedTags} onToggle={toggleSelectedTag} />
+            <SelectedTagsBar variant="mobile" activeType={activeType} selectedTags={selectedTags} onToggle={toggleSelectedTag} />
             <nav
               className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
               style={{ WebkitOverflowScrolling: 'touch' }}
