@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 from plugins_market.core.audit import audit_log
@@ -23,12 +24,12 @@ from plugins_market.core.database import SessionLocal
 from plugins_market.core.gitcode_project import fetch_gitcode_project_id
 from plugins_market.core.logging import get_logger
 from plugins_market.core.operation_log import operation_context
-from plugins_market.core.plugin_sync_config import PluginSource, SaveSource, validate_branch
+from plugins_market.core.plugin_sync_config import (
+    PluginSource, PluginSyncMigrationRequired, SaveSource, validate_branch,
+)
 from plugins_market.core.review_admins import is_market_moderation_username
 from plugins_market.core.session_crypto import encrypt_session_value
-from plugins_market.models.plugin_sync import (
-    PluginSyncBinding, PluginSyncItem, PluginSyncPR, PluginSyncSource, PluginSyncState,
-)
+from plugins_market.models.plugin_sync import PluginSyncBinding, PluginSyncItem, PluginSyncPR, PluginSyncSource
 from plugins_market.services.git_skill_sync import _git_clone_at_ref, git_default_branch
 from plugins_market.services.plugin_repo_sync import (
     InvalidManifest, UnrelatedManifest, changed_roots, import_entry, in_scope, inspect_entry, manifest_roots,
@@ -41,7 +42,7 @@ SHA = re.compile("[0-9a-f]{40}")
 # A new commit is required to correct these inputs. Keep the warning and finish the receipt.
 SKIPPED_WITH_WARNING = {"invalid_version", "invalid_manifest", "rollback"}
 FINISHED_ITEMS = {"submitted", "same_version", "deleted", *SKIPPED_WITH_WARNING}
-NON_RETRY_RESULTS = FINISHED_ITEMS | {"no_changes", "unverified_commit"}
+NON_RETRY_RESULTS = FINISHED_ITEMS | {"no_changes", "unverified_commit", "unbound_asset_skipped"}
 
 
 class LeaseLost(RuntimeError):
@@ -75,29 +76,25 @@ def initialize():
         and cfg.plugin_sync_publisher_id.strip().casefold() != cfg.system_admin_user.strip().casefold()
     ):
         raise ValueError("Invalid official plugin sync publisher")
-    daily = next_daily()
-    for source in sources():
-        _initialize_source(source, daily)
-
-
-def _initialize_source(source: PluginSource, daily: int):
+    next_daily()  # Validate the schedule even before the first repository is added.
     with SessionLocal() as db:
-        key = source.key
-        if not db.get(PluginSyncState, key):
-            db.add(PluginSyncState(source_key=key, repo=source.repo, next_daily=daily))
-            try:
-                db.commit()
-            except IntegrityError:
-                db.rollback()  # Another replica may have initialized this source.
-        state = db.get(PluginSyncState, key)
-        if not state or state.repo != source.repo:
-            raise ValueError("Configured repository does not match its registered project ID")
-        if not state.cursor and not source.initial_sha:
-            raise ValueError(f"Missing initial_sha for {source.repo}")
+        schema = inspect(db.connection())
+        columns = {column["name"] for column in schema.get_columns(PluginSyncSource.__tablename__)}
+        if "cursor" not in columns and schema.has_table("plugin_sync_state"):
+            raise PluginSyncMigrationRequired(
+                "检测到旧版五表结构，plugin_sync_source 缺少 cursor 列。"
+                "请按《官方插件自动同步方案》第 8 节执行一次性迁移后重启。"
+            )
+        for row in db.query(PluginSyncSource):
+            source = _stored_source(row)
+            if row.repo != source.repo:
+                raise ValueError("Configured repository does not match its URL")
+            if not row.cursor and not source.initial_sha:
+                raise ValueError(f"Missing initial_sha for {source.repo}")
 
 
 def _lock(db, key):
-    return db.get(PluginSyncState, key, with_for_update=True, populate_existing=True)
+    return db.get(PluginSyncSource, key, with_for_update=True, populate_existing=True)
 
 
 def _queue(state, trigger, actor):
@@ -114,7 +111,7 @@ def _queue(state, trigger, actor):
 def enqueue(trigger, actor=None, *, source_key: str, iid=None, head=None, delivery=None):
     with SessionLocal() as db:
         state = _lock(db, source_key)
-        if not state or (trigger == "manual" and not db.get(PluginSyncSource, source_key)):
+        if not state:
             return None
         if trigger == "manual" and state.status == "running" and state.trigger == "webhook":
             raise SourceConflict("Wait for the current automatic sync to finish")
@@ -133,11 +130,8 @@ def get_status():
         return {"enabled": False, "repositories": []}
     statuses = []
     with SessionLocal() as db:
-        rows = db.query(PluginSyncSource, PluginSyncState).join(
-            PluginSyncState, PluginSyncSource.source_key == PluginSyncState.source_key,
-        ).order_by(PluginSyncSource.repo)
-        for saved, row in rows:
-            source = _stored_source(saved)
+        for row in db.query(PluginSyncSource).order_by(PluginSyncSource.repo):
+            source = _stored_source(row)
             statuses.append(dict(source_key=source.key, project_id=source.project_id, repo=source.repo,
                                  repo_url=source.repo_url, branch=source.branch, directories=source.directories,
                                  webhook_configured=bool(source.encrypted_secret), cursor=row.cursor,
@@ -209,15 +203,11 @@ def save_source(selection: SaveSource):
 
     key = current.key if current else "gitcode.com:repo:" + uuid.uuid4().hex
     with SessionLocal() as db:
-        state = _lock(db, key)
-        if state and state.status in ("running", "queued"):
+        row = _lock(db, key)
+        if row and row.status in ("running", "queued"):
             raise SourceConflict("Wait for the current sync to finish")
-        if not state:
-            state = PluginSyncState(source_key=key, repo=selection.repo, next_daily=next_daily())
-            db.add(state)
-        row = db.get(PluginSyncSource, key)
         if not row:
-            row = PluginSyncSource(source_key=key, repo=selection.repo)
+            row = PluginSyncSource(source_key=key, repo=selection.repo, next_daily=next_daily())
             db.add(row)
         branch_changed = current is not None and current.branch != selection.branch
         row.repo_url = selection.repo_url
@@ -229,10 +219,10 @@ def save_source(selection: SaveSource):
         if selection.webhook_secret is not None:
             row.encrypted_secret = encrypt_session_value(selection.webhook_secret) if selection.webhook_secret else ""
         if branch_changed:
-            state.cursor = None
+            row.cursor = None
             db.query(PluginSyncPR).filter_by(source_key=key, status="pending").update({"status": "superseded"})
         if current and (branch_changed or current.directories != selection.directories):
-            state.status, state.report, state.completed = "idle", None, None
+            row.status, row.report, row.completed = "idle", None, None
         try:
             db.commit()
         except IntegrityError as exc:
@@ -357,7 +347,7 @@ def _apply(repo, config: PluginSource, iid, sha, roots, report, renew, *, added=
                     item.name, item.version = entry.name, entry.version
                     action, item.asset_id, hub_version = plan_entry(
                         db, source, entry, removed_paths=removed if path in added else (),
-                        repo=repo, directories=config.directories,
+                        repo=repo, directories=config.directories, details=details,
                     )
                     details["hub_version"] = hub_version or ("-" if action == "create" else None)
                     if action in {"create", "upgrade"}:
@@ -380,7 +370,8 @@ class Report:
     EVENTS = {"submitted": "插件已提交审核", "same_version": "插件版本相同，跳过",
               "deleted": "插件清单已删除", "no_changes": "没有待同步的插件变更"}
 
-    def __init__(self):
+    def __init__(self, trigger="manual"):
+        self.automatic = trigger in {"webhook", "daily"}
         self.counts = Counter()
         self.identified = Counter()
         self.issues = []
@@ -393,14 +384,26 @@ class Report:
         return sum(count for result, count in self.counts.items() if result not in NON_RETRY_RESULTS)
 
     def record(self, path, result, **details):
+        # Only the report uses the skip label. Keep PluginSyncItem.status as unbound_asset for
+        # manual rechecks and reconcile_changelog on bound assets. It cannot prove ownership.
+        if result == "unbound_asset" and self.automatic:
+            result = "unbound_asset_skipped"
         self.counts[result] += 1
         if result in self.EVENTS:
             logger.info(self.EVENTS[result], result=result, **details)
         else:
-            event = "插件源内容异常，跳过当前提交的该插件" if result in SKIPPED_WITH_WARNING else "插件同步异常"
+            if result == "unbound_asset_skipped":
+                event = "同类型插件 ID 已存在且未绑定当前目录，自动同步跳过，不覆盖已有插件"
+            elif result == "unbound_asset":
+                event = "同类型插件 ID 已存在且未绑定当前目录，手动同步保留原游标"
+            else:
+                event = "插件源内容异常，跳过当前提交的该插件" if result in SKIPPED_WITH_WARNING else "插件同步异常"
             logger.warning(event, result=result, source_path=details.pop("source_path", path), **details)
             if len(self.issues) < 20:
-                self.issues.append({"path": path, "reason": result})
+                issue = {"path": path, "reason": result}
+                if result in {"unbound_asset", "unbound_asset_skipped", "duplicate_identity"}:
+                    issue.update({key: details[key] for key in ("plugin_id", "bound_source") if key in details})
+                self.issues.append(issue)
 
 
 def _snapshot_id(sha):
@@ -550,9 +553,8 @@ def tick():
     if not settings.plugin_sync_enabled:
         return
     with SessionLocal() as db:
-        # Ignore states without an admin-managed source. Recheck each claim under lock.
-        state = PluginSyncState
-        due = db.query(state.source_key).join(PluginSyncSource, state.source_key == PluginSyncSource.source_key).filter(
+        state = PluginSyncSource
+        due = db.query(state.source_key).filter(
             state.status.in_(("queued", "running")) | (state.next_daily <= int(time.time()))
         ).all()
     for key, in due:
@@ -574,7 +576,7 @@ def _tick_source(key: str):
         if state.status not in {"queued", "running"}:
             return
         # Another admin may have edited this repo while an earlier one was running.
-        source = _stored_source(db.get(PluginSyncSource, key))
+        source = _stored_source(state)
         state.owner = owner = uuid.uuid4().hex
         state.status, state.expires, state.pending = "running", now + LEASE, 0
         op, actor, trigger = state.operation_id, state.requested_by, state.trigger
@@ -608,7 +610,7 @@ def _tick_source(key: str):
 
     thread = threading.Thread(target=heartbeat, name="plugin-sync-lease", daemon=True)
     thread.start()
-    report = Report()
+    report = Report(trigger)
     started = time.monotonic()
     context = dict(operation_id=op, repo=source.repo, trigger=trigger, mode="full" if full else "incremental")
     logger.info("插件同步开始", branch=source.branch or "HEAD", directories=list(source.directories),

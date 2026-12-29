@@ -17,7 +17,7 @@ export interface RepositorySyncStatus {
   last_completed: number | null
   report: null | {
     counts: Record<string, number>
-    issues: Array<{ path: string; reason: string }>
+    issues: Array<{ path: string; reason: string; plugin_id?: string; bound_source?: string }>
   }
 }
 
