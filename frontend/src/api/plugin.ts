@@ -20,6 +20,8 @@ export interface MarketplacePluginListRequest {
   search_keyword?: string
   /** 与后端 `publisher_id` 一致：筛选指定发布者的插件 */
   publisher_id?: string
+  /** 与后端 `publisher_name` 一致：按发布者登录名子串筛选（后端按字面量匹配） */
+  publisher_name?: string
   /** 与后端 `asset_id` 一致 */
   asset_id?: string
   /** 资产主类型；五类 Agent 资产与 plugin_type 同值，用于检索与存储分组 */
@@ -367,6 +369,110 @@ export async function postSkillModeration(
   }
 }
 
+// ----- 批量审核 / 批量删除（个人中心「待审核」，仅审核管理员） -----
+
+export interface SkillModerationBatchItemInput {
+  asset_id: string
+  version: string
+}
+
+export interface SkillModerationBatchItemResult {
+  asset_id: string
+  version: string
+  status: 'moderated' | 'error'
+  moderation_status?: string | null
+  publish_result?: string | null
+  error?: string | null
+  message?: string | null
+  status_code?: number | null
+}
+
+export interface SkillModerationBatchSummary {
+  total: number
+  ok: number
+  failed: number
+}
+
+export interface SkillModerationBatchResultData {
+  summary: SkillModerationBatchSummary
+  results: SkillModerationBatchItemResult[]
+}
+
+interface SkillModerationBatchResponse {
+  code: number
+  message: string
+  data: SkillModerationBatchResultData
+}
+
+/** POST /api/v1/plugins/moderation/batch — 批量通过/驳回待审版本（逐条独立成功/失败） */
+export async function postSkillModerationBatch(
+  body: { action: 'approve' | 'reject'; reason?: string; items: SkillModerationBatchItemInput[] },
+): Promise<SkillModerationBatchResultData> {
+  const client = getApiClient()
+  try {
+    const { data } = await client.post<SkillModerationBatchResponse>(
+      API_ENDPOINTS.PLUGINS.moderationBatch,
+      body,
+    )
+    if (data.code !== 200 || !data.data?.summary || !Array.isArray(data.data.results)) {
+      throw new MarketplaceApiError(data.message || '批量审核失败', data.code)
+    }
+    return data.data
+  } catch (e) {
+    if (e instanceof MarketplaceApiError) throw e
+    throw new Error(apiErrorMessage(e, '批量审核失败'))
+  }
+}
+
+export interface PendingVersionBatchDeleteItemInput {
+  asset_id: string
+  version: string
+}
+
+export interface PendingVersionBatchDeleteItemResult {
+  asset_id: string
+  version: string
+  status: 'deleted' | 'error'
+  name?: string | null
+  plugin_type?: string | null
+  asset_type?: string | null
+  asset_deleted: boolean
+  error?: string | null
+  message?: string | null
+  status_code?: number | null
+}
+
+export interface PendingVersionBatchDeleteResultData {
+  summary: SkillModerationBatchSummary
+  results: PendingVersionBatchDeleteItemResult[]
+}
+
+interface PendingVersionBatchDeleteResponse {
+  code: number
+  message: string
+  data: PendingVersionBatchDeleteResultData
+}
+
+/** POST /api/v1/plugins/versions/batch-delete — 批量删除待审/审查中版本（逐条独立成功/失败） */
+export async function deletePluginVersionsBatch(
+  items: PendingVersionBatchDeleteItemInput[],
+): Promise<PendingVersionBatchDeleteResultData> {
+  const client = getApiClient()
+  try {
+    const { data } = await client.post<PendingVersionBatchDeleteResponse>(
+      API_ENDPOINTS.PLUGINS.versionsBatchDelete,
+      { items },
+    )
+    if (data.code !== 200 || !data.data?.summary || !Array.isArray(data.data.results)) {
+      throw new MarketplaceApiError(data.message || '批量删除失败', data.code)
+    }
+    return data.data
+  } catch (e) {
+    if (e instanceof MarketplaceApiError) throw e
+    throw new Error(apiErrorMessage(e, '批量删除失败'))
+  }
+}
+
 export async function getPlugins(
   request: MarketplacePluginListRequest = {}
 ): Promise<MarketplacePluginListResponse> {
@@ -377,6 +483,7 @@ export async function getPlugins(
       page_size: request.page_size ?? 20,
       search_keyword: request.search_keyword || undefined,
       publisher_id: request.publisher_id || undefined,
+      publisher_name: request.publisher_name || undefined,
       asset_id: request.asset_id || undefined,
       asset_type: request.asset_type || undefined,
       plugin_type: request.plugin_type || undefined,

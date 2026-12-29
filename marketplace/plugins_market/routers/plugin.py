@@ -97,6 +97,8 @@ from plugins_market.schemas.plugin import (
     GitSourceListResponse,
     GitSyncAcceptedResponse,
     PluginDownloadData,
+    PendingVersionBatchDeleteData,
+    PendingVersionBatchDeleteRequest,
     PluginListItem,
     PluginListQuery,
     PluginListResponse,
@@ -107,6 +109,8 @@ from plugins_market.schemas.plugin import (
     PluginVersionDetail,
     SkillImportBundle,
     SkillImportResponse,
+    SkillModerationBatchData,
+    SkillModerationBatchRequest,
     SkillModerationRequest,
     SkillModerationResult,
     SkillModerationAuditListResponse,
@@ -117,6 +121,7 @@ from plugins_market.repositories import MarketAssetRepository
 from plugins_market.services import (
     PublishError,
     admin_batch_delete_assets_service,
+    delete_pending_versions_batch_service,
     delete_plugin_version_service,
     get_plugin_version_detail_service,
     get_version_file_list_service,
@@ -124,6 +129,7 @@ from plugins_market.services import (
     list_plugins_service,
     get_download_info,
     moderate_skill_asset_service,
+    moderate_skill_assets_batch_service,
     publish as plugin_publish,
 )
 from plugins_market.services.git_skill_sync import (
@@ -1755,6 +1761,100 @@ def moderate_skill(
 
 
 @plugin_router.post(
+    "/moderation/batch",
+    response_model=ResponseModel[SkillModerationBatchData],
+)
+def moderate_skills_batch(
+    body: SkillModerationBatchRequest,
+    auth: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+    storage=Depends(get_storage_client),
+):
+    """审核管理员批量通过/驳回待审版本（登录态，区别于系统令牌的批量删除）。
+
+    逐条独立成功或失败：部分失败不报 HTTP 错，summary+results 逐条自描述
+    （与 admin_batch_delete_assets 同口径）；每条成功审核由单删服务内
+    留 EVENT_SKILL_MODERATION 审计，本层只补一条批量汇总审计。
+    """
+    with operation_context(operation_type="skill_moderation_batch"):
+        bind_operation_actor(
+            actor_id=auth.acting_user_id,
+            actor_name=auth.acting_user_name,
+            actor_type="user",
+        )
+        _log_operation_started(
+            "skill moderation batch",
+            action=body.action,
+            item_count=len(body.items),
+        )
+        try:
+            data = moderate_skill_assets_batch_service(
+                action=body.action,
+                reason=body.reason,
+                items=body.items,
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+        except (PublishError, HTTPException) as exc:
+            _raise_with_operation_failure_log(
+                "skill moderation batch",
+                exc,
+                action=body.action,
+                item_count=len(body.items),
+            )
+        op_result = (
+            "success"
+            if data.summary.failed == 0
+            else "partial_failure"
+            if data.summary.ok > 0
+            else "failure"
+        )
+        _log_operation_completed(
+            "skill moderation batch",
+            result=op_result,
+            total=data.summary.total,
+            ok_count=data.summary.ok,
+            failed_count=data.summary.failed,
+        )
+        # 批量汇总审计（部分失败=PARTIAL_FAILED，与批量删除/导入口径对齐）
+        audit_result = resolve_batch_audit_result(
+            ok_count=data.summary.ok, failed_count=data.summary.failed
+        )
+        action_cn = "批量通过" if body.action == "approve" else "批量驳回"
+        summary_detail = (
+            f"{action_cn}待审版本完成，成功 {data.summary.ok} 个，"
+            f"失败 {data.summary.failed} 个，共 {data.summary.total} 个"
+        )
+        if body.action == "reject" and (body.reason or "").strip():
+            summary_detail = f"{summary_detail}；原因：{body.reason.strip()}"
+        reject_reason = (
+            body.reason.strip()
+            if body.action == "reject" and (body.reason or "").strip()
+            else None
+        )
+        audit_log(
+            event_type=EventType.SKILL_MANAGE,
+            action=Action.APPROVE if body.action == "approve" else Action.REJECT,
+            result=audit_result,
+            operator_id=auth.acting_user_id,
+            operator_name=auth.acting_user_name,
+            resource_type=ResourceType.SKILL,
+            detail=summary_detail,
+            ip_address=auth.ip_address,
+            user_agent=auth.user_agent,
+            extra={
+                "batch": True,
+                "total": data.summary.total,
+                "ok_count": data.summary.ok,
+                "failed_count": data.summary.failed,
+                **({"reject_reason": reject_reason} if reject_reason else {}),
+            },
+        )
+        return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
+
+
+@plugin_router.post(
     "/batch-delete",
     response_model=ResponseModel[AdminBatchDeleteData],
 )
@@ -1947,6 +2047,117 @@ def delete_plugin_version(
             },
         )
 
+        return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
+
+
+@plugin_router.post(
+    "/versions/batch-delete",
+    response_model=ResponseModel[PendingVersionBatchDeleteData],
+)
+def delete_plugin_versions_batch(
+    body: PendingVersionBatchDeleteRequest,
+    auth: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+    storage: Any = Depends(get_storage_client),
+):
+    """审核管理员批量删除待审/审查中版本（登录态，非系统令牌整资产批量删除）。
+
+    仅允许删除待审或审查中的版本（单删服务内校验），最后一个版本被删时整资产
+    删除并清理存储。单条失败不中断、不回滚已删：部分失败不报 HTTP 错，
+    summary+results 逐条自描述；每条成功删除单独留痕 + 一条批量汇总审计
+    （与 admin_batch_delete_assets 同口径）。
+    """
+    with operation_context(operation_type="delete_pending_versions_batch"):
+        bind_operation_actor(
+            actor_id=auth.acting_user_id,
+            actor_name=auth.acting_user_name,
+            actor_type="user",
+        )
+        total_requested = len(body.items)
+        _log_operation_started("batch delete pending versions", total=total_requested)
+        try:
+            data = delete_pending_versions_batch_service(
+                items=body.items,
+                auth=auth,
+                db=db,
+                storage=storage,
+            )
+        except (PublishError, HTTPException) as exc:
+            _raise_with_operation_failure_log(
+                "batch delete pending versions", exc, total=total_requested
+            )
+
+        op_result = (
+            "success"
+            if data.summary.failed == 0
+            else "partial_failure"
+            if data.summary.ok > 0
+            else "failure"
+        )
+        _log_operation_completed(
+            "batch delete pending versions",
+            result=op_result,
+            total=data.summary.total,
+            ok_count=data.summary.ok,
+            failed_count=data.summary.failed,
+        )
+
+        # 批量汇总审计（部分失败=PARTIAL_FAILED，与批量删除资产/导入口径对齐）
+        audit_result = resolve_batch_audit_result(
+            ok_count=data.summary.ok, failed_count=data.summary.failed
+        )
+        audit_log(
+            event_type=EventType.SKILL_MANAGE,
+            action=Action.DELETE,
+            result=audit_result,
+            operator_id=auth.acting_user_id,
+            operator_name=auth.acting_user_name,
+            resource_type=ResourceType.SKILL,
+            detail=(
+                f"批量删除待审版本完成，成功 {data.summary.ok} 个，"
+                f"失败 {data.summary.failed} 个，共 {data.summary.total} 个"
+            ),
+            ip_address=auth.ip_address,
+            user_agent=auth.user_agent,
+            extra={
+                "batch": True,
+                "total": data.summary.total,
+                "ok_count": data.summary.ok,
+                "failed_count": data.summary.failed,
+            },
+        )
+        # 每条成功删除单独留痕（resource_type 口径与单删一致）
+        for item in data.results:
+            if item.status != "deleted":
+                continue
+            is_skill_like = is_skill_like_plugin_type(item.plugin_type)
+            agent_asset_type = item.asset_type
+            resource_type = (
+                ResourceType.SKILL
+                if is_skill_like
+                else _asset_audit_resource_type(agent_asset_type)
+                if agent_asset_type
+                else ResourceType.PLUGIN
+            )
+            item_detail = f"批量删除待审版本 {item.asset_id} v{item.version}"
+            audit_log(
+                event_type=(
+                    EventType.SKILL_MANAGE if is_skill_like else EventType.PLUGIN_MANAGE
+                ),
+                action=Action.DELETE,
+                operator_id=auth.acting_user_id,
+                operator_name=auth.acting_user_name,
+                resource_type=resource_type,
+                resource_id=item.asset_id,
+                resource_version=item.version,
+                detail=item_detail,
+                ip_address=auth.ip_address,
+                user_agent=auth.user_agent,
+                extra={
+                    "batch": True,
+                    "skill_name": item.name,
+                },
+            )
         return ResponseModel(code=status.HTTP_200_OK, message="ok", data=data)
 
 

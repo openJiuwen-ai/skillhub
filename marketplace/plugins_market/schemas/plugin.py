@@ -564,6 +564,150 @@ class AdminBatchDeleteData(BaseModel):
     results: List[AdminBatchDeleteItemResult]
 
 
+# ----- POST /api/v1/plugins/moderation/batch（审核待办批量通过/驳回） -----
+
+
+class SkillModerationBatchItem(BaseModel):
+    """批量审核单条：必须显式给出待审版本，不回退 latest_version。"""
+
+    asset_id: str = Field(..., description="资产 ID")
+    version: str = Field(..., description="要审核的版本号")
+
+    @field_validator("asset_id", "version", mode="before")
+    @classmethod
+    def _strip_required(cls, value: object) -> object:
+        # strip 后为空直接判非法：否则空值混入批次后只能在逐条执行时才报 404。
+        if isinstance(value, str):
+            value = value.strip()
+        if not value:
+            raise ValueError("必须为资产与版本提供非空值")
+        return value
+
+
+class SkillModerationBatchRequest(BaseModel):
+    """POST /plugins/moderation/batch 请求体（仅审核管理员）。"""
+
+    action: Literal["approve", "reject"]
+    reason: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="action=reject 时必填（整批预校验），本批共用一条",
+    )
+    items: List[SkillModerationBatchItem] = Field(
+        ...,
+        min_length=1,
+        description="待审核版本列表（单次数量上限可配，"
+        "默认 50，见 settings.pending_batch_max_items）",
+    )
+
+    @field_validator("items")
+    @classmethod
+    def _check_batch_limit(cls, value: List[SkillModerationBatchItem]) -> List[SkillModerationBatchItem]:
+        limit = settings.pending_batch_max_items
+        if len(value) > limit:
+            raise ValueError(f"items 数量超过上限 {limit}")
+        return value
+
+
+class SkillModerationBatchItemResult(BaseModel):
+    """批量审核单条结果：status=moderated / error（含人读错误信息）。"""
+
+    asset_id: str
+    version: str
+    status: Literal["moderated", "error"]
+    moderation_status: Optional[str] = None
+    publish_result: Optional[str] = None
+    error: Optional[str] = Field(None, description="status=error 时的错误码")
+    message: Optional[str] = Field(None, description="status=error 时的人读信息")
+    status_code: Optional[int] = Field(None, description="status=error 时的 HTTP 状态码")
+
+
+class SkillModerationBatchSummary(BaseModel):
+    total: int = Field(0, ge=0, description="请求条数（不去重：同条目重复提交会逐条各自执行）")
+    ok: int = Field(0, ge=0)
+    failed: int = Field(0, ge=0)
+
+
+class SkillModerationBatchData(BaseModel):
+    """POST /plugins/moderation/batch 响应 data：部分失败不报 HTTP 错，逐条结果自描述。"""
+
+    summary: SkillModerationBatchSummary
+    results: List[SkillModerationBatchItemResult]
+
+
+# ----- POST /api/v1/plugins/versions/batch-delete（审核待办批量删除待审版本） -----
+
+
+class PendingVersionBatchDeleteItem(BaseModel):
+    """批量删除单条：只删给出的待审版本，不接受 version=all。"""
+
+    asset_id: str = Field(..., description="资产 ID")
+    version: str = Field(..., description="要删除的版本号（不接受 all）")
+
+    @field_validator("asset_id", "version", mode="before")
+    @classmethod
+    def _strip_and_reject_all(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+        if not value:
+            raise ValueError("必须为资产与版本提供非空值")
+        if str(value).lower() == "all":
+            raise ValueError("批量删除不接受 version=all")
+        return value
+
+
+class PendingVersionBatchDeleteRequest(BaseModel):
+    """POST /plugins/versions/batch-delete 请求体（仅审核管理员）。"""
+
+    items: List[PendingVersionBatchDeleteItem] = Field(
+        ...,
+        min_length=1,
+        description="待删除的待审版本列表（单次数量上限可配，"
+        "默认 50，见 settings.pending_batch_max_items）",
+    )
+
+    @field_validator("items")
+    @classmethod
+    def _check_batch_limit(cls, value: List[PendingVersionBatchDeleteItem]) -> List[PendingVersionBatchDeleteItem]:
+        limit = settings.pending_batch_max_items
+        if len(value) > limit:
+            raise ValueError(f"items 数量超过上限 {limit}")
+        return value
+
+
+class PendingVersionBatchDeleteItemResult(BaseModel):
+    """批量删除单条结果：status=deleted / error（含人读错误信息）。"""
+
+    asset_id: str
+    version: str
+    status: Literal["deleted", "error"]
+    # 删除前抓拍的名称（资产删除后列表 JOIN 不到，审计与前端提示用）
+    name: Optional[str] = None
+    plugin_type: Optional[str] = None
+    # agent 系资产保留原始 asset_type（审计与前端提示用）
+    asset_type: Optional[str] = None
+    asset_deleted: bool = Field(
+        False,
+        description="删除后该资产是否已整行删除（最后一个版本被删时）",
+    )
+    error: Optional[str] = Field(None, description="status=error 时的错误码")
+    message: Optional[str] = Field(None, description="status=error 时的人读信息")
+    status_code: Optional[int] = Field(None, description="status=error 时的 HTTP 状态码")
+
+
+class PendingVersionBatchDeleteSummary(BaseModel):
+    total: int = Field(0, ge=0, description="去重后的请求数")
+    ok: int = Field(0, ge=0)
+    failed: int = Field(0, ge=0)
+
+
+class PendingVersionBatchDeleteData(BaseModel):
+    """POST /plugins/versions/batch-delete 响应 data：部分失败不报 HTTP 错，逐条结果自描述。"""
+
+    summary: PendingVersionBatchDeleteSummary
+    results: List[PendingVersionBatchDeleteItemResult]
+
+
 class SkillModerationAuditListItem(BaseModel):
     """审核员个人审核历史列表项（来自 audit_logs，event_type=SKILL_MODERATION）。"""
 
