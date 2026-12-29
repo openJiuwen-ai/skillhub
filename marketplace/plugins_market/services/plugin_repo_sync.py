@@ -20,7 +20,7 @@ from plugins_market.imports.skill_entries import (
 )
 from plugins_market.imports.skill_import_service import skill_import_from_staging_dir
 from plugins_market.imports.yaml_util import load_json_object_file
-from plugins_market.models.plugin_sync import PluginSyncBinding, PluginSyncItem
+from plugins_market.models.plugin_sync import PluginSyncBinding, PluginSyncItem, PluginSyncSource
 from plugins_market.repositories.market_assets_repository import MarketAssetRepository, MarketAssetVersionRepository
 from plugins_market.services.plugin import (
     _build_storage_path, _render_cumulative_changelog_file, _semver_sort_key, _version_dir_prefix,
@@ -147,8 +147,16 @@ def version_key(version: str) -> tuple[int, int, int]:
     return key
 
 
-def plan_entry(db: Session, source: str, entry: Candidate, *, removed_paths=(),
-               repo: Path | None = None, directories=AUTO_DIRECTORIES) -> tuple[str, str | None, str | None]:
+def _source_conflict(db: Session, binding: PluginSyncBinding, details: dict | None, reason="unbound_asset"):
+    if details is not None:
+        owner = db.query(PluginSyncSource.repo).filter_by(source_key=binding.source_key).scalar()
+        if owner:
+            details["bound_source"] = f"{owner}/{binding.source_path}"
+    return reason, None, None
+
+
+def plan_entry(db: Session, source: str, entry: Candidate, *, removed_paths=(), repo: Path | None = None,
+               directories=AUTO_DIRECTORIES, details: dict | None = None) -> tuple[str, str | None, str | None]:
     """Return the decision, bound asset ID and the Hub version used for comparison."""
     binding = db.get(PluginSyncBinding, (source, entry.path))
     assets = MarketAssetRepository(db)
@@ -162,7 +170,7 @@ def plan_entry(db: Session, source: str, entry: Candidate, *, removed_paths=(),
         asset_id = matches[0].asset_id
         binding = db.query(PluginSyncBinding).filter_by(asset_id=asset_id).one_or_none()
         if binding and (binding.source_key != source or not in_scope(binding.source_path, directories)):
-            return "unbound_asset", None, None
+            return _source_conflict(db, binding, details)
         if binding and binding.source_path not in removed_paths:
             # A copy may leave its bound original completely outside this diff.
             if repo is not None:
@@ -171,11 +179,11 @@ def plan_entry(db: Session, source: str, entry: Candidate, *, removed_paths=(),
                 except (ValueError, OSError, TypeError, RecursionError):
                     original = None
                 if original and (original.kind, original.name) == (entry.kind, entry.name):
-                    return "duplicate_identity", None, None
+                    return _source_conflict(db, binding, details, "duplicate_identity")
             # A previous merge may have deleted the old manifest while its destination
             # was invalid. Never infer a move from a parse error or an out-of-scope path.
             if repo is None or not _confirmed_move(db, repo, binding, entry):
-                return "unbound_asset", None, None
+                return _source_conflict(db, binding, details)
     else:
         asset_id = binding.asset_id
     asset = assets.get_by_asset_id(asset_id)

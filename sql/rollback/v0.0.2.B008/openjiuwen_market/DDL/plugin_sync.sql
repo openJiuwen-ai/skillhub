@@ -3,4 +3,4 @@
 DROP TABLE IF EXISTS plugin_sync_item;
 DROP TABLE IF EXISTS plugin_sync_binding;
 DROP TABLE IF EXISTS plugin_sync_pr;
-DROP TABLE IF EXISTS plugin_sync_state;
+DROP TABLE IF EXISTS plugin_sync_source;

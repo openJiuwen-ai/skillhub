@@ -46,6 +46,7 @@ from plugins_market.core.http_error_logging import register_exception_handlers, 
 from plugins_market.core.logging import setup_logging
 from plugins_market.core.middleware.rate_limit import RateLimitMiddleware
 from plugins_market.core.middleware.request_id import RequestIDMiddleware
+from plugins_market.core.plugin_sync_config import PluginSyncMigrationRequired
 from plugins_market.models.base import Base
 import plugins_market.models.site_notifications  # noqa: F401  # register table for create_all
 import plugins_market.models.git_sources  # noqa: F401  # register git_sources for create_all
@@ -126,8 +127,11 @@ def _prepare_plugin_sync():
         PluginSyncBase.metadata.create_all(bind=engine)
         plugin_sync_worker.initialize()
         return plugin_sync_worker
+    except PluginSyncMigrationRequired as exc:
+        logger.error("插件同步未启动，%s", exc)
+        return None
     except Exception as exc:
-        logger.error("Official plugin sync unavailable, check MARKET_PLUGIN_SYNC_* and B008/B009 tables: %s",
+        logger.error("Official plugin sync unavailable, check MARKET_PLUGIN_SYNC_* and B008 schema: %s",
                      type(exc).__name__)
         return None
 

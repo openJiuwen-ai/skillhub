@@ -9,7 +9,9 @@ import { requestOfficialSync, type RepositorySyncStatus, type SyncStatus } from 
 import { PluginSourceEditor } from './PluginSourceEditor'
 
 export const running = (status: RepositorySyncStatus['status']) => status === 'running' || status === 'queued'
-const skippedResults = ['same_version', 'deleted', 'rollback', 'invalid_version', 'invalid_manifest']
+const skippedResults = [
+  'same_version', 'deleted', 'rollback', 'invalid_version', 'invalid_manifest', 'unbound_asset_skipped',
+]
 
 export function OfficialPluginSync({ data, refresh }: { data: SyncStatus; refresh: () => Promise<void> }) {
   const { t } = useTranslation()
@@ -73,8 +75,11 @@ function RepositorySync({ data, onSuccess, onEdit }: {
         {counts.no_changes ? t('officialSync.current') : t('officialSync.result', {
           sent: counts.submitted ?? 0, skipped, issues,
         })}
-        {report.issues.map(({ path, reason }, i) => (
-          <p className="mt-1 break-all text-amber-800" key={i}>{path} · {t('officialSync.' + reason, reason)}</p>
+        {report.issues.map(({ path, reason, plugin_id, bound_source }, i) => (
+          <p className="mt-1 break-all text-amber-800" key={i}>
+            {path}{plugin_id && ` · ID ${plugin_id}`} · {t('officialSync.' + reason, reason)}
+            {bound_source && <> {t('officialSync.boundSource')} {bound_source}</>}
+          </p>
         ))}
       </div>}
       {request.isError && <p role="alert" className="text-red-600">{t('officialSync.error')}</p>}
