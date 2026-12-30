@@ -69,6 +69,8 @@ FLUSH PRIVILEGES;
 
 需要通过 Web 页面登录、发布和审核 Skill 时，按 [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) 完成准备（仅浏览公开内容可跳过本节）。完成后记录以下值，供第 4 章配置使用：
 
+需要使用企业内部账号登录（例如通过 Keycloak）时，不适用本节，请按[登录接入指南](../登录接入指南.md)配置。
+
 - GitCode OAuth 应用的 Client ID 和 Client Secret（本地验证时应用主页和回调地址使用 `http://skillhub.local:9002`，与 ConfigMap 默认值一致）
 - 审核账号的 GitCode 登录名（需与发布账号不同，审核账号不能审核自己发布的资产）
 
@@ -488,6 +490,7 @@ kubectl delete -f docker/k8s/namespace.yaml
 |------|------|
 | [openJiuwen Agentic Hub 接口参考](../../7.%20API参考/openJiuwen-Agentic-Hub-接口参考.md) | **推荐** - 端点总览、curl 示例、可见性规则 |
 | [推荐系统 API](../../7.%20API参考/推荐系统API.md) | 个性化推荐 HTTP 接口 |
+| [登录接入指南](../登录接入指南.md) | 内置登录与企业账号登录的接入方式 |
 | [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) | GitCode / GitHub OAuth 完整配置 |
 | [故障排查](../../6.%20运维指南/基础部署/故障排查.md) | 更多部署问题排查 |
 | [skill-runner 部署](../../6.%20运维指南/可选能力/在线体验/skill-runner部署.md) | 在线体验（skill-runner）详细配置与 worker 镜像构建 |

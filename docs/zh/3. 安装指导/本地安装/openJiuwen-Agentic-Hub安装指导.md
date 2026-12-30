@@ -82,6 +82,8 @@ D:\minio\bin\minio.exe server D:\minio\data --address "127.0.0.1:9000" --console
 
 需要通过 Web 页面登录、发布和审核 Skill 时，按 [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) 完成准备（仅浏览公开内容可跳过本节）。完成后记录以下值，供第 4 节填写 `.env`：
 
+需要使用企业内部账号登录（例如通过 Keycloak）时，不适用本节，请按[登录接入指南](../登录接入指南.md)配置。
+
 - GitCode OAuth 应用的 Client ID 和 Client Secret（应用主页和回调地址使用 `http://skillhub.local:9002`）
 - 审核账号的 GitCode 登录名（需与发布账号不同，审核账号不能审核自己发布的资产）
 
@@ -382,4 +384,5 @@ curl -sS -X POST "http://127.0.0.1:8100/api/v1/recommend" \
 | [推荐系统 API](../../7.%20API参考/推荐系统API.md) | 个性化推荐 HTTP 接口 |
 | [openJiuwen Agentic Hub API](../../7.%20API参考/openJiuwen-Agentic-Hub-OpenAPI.md) | OpenAPI YAML 与错误码速查 |
 | [ClawHub 兼容层](../../7.%20API参考/ClawHub兼容层.md) | ClawHub CLI 协议适配 |
+| [登录接入指南](../登录接入指南.md) | 内置登录与企业账号登录的接入方式 |
 | [用户指南索引](../../4.%20用户指南/README.md) | 终端用户操作与 FAQ |
