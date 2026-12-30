@@ -35,6 +35,16 @@ check_pending_initialization() {
 # Healthcheck runs after mysqld is PID 1. Do not use <(); bash process
 # substitution forks a child that mysqld never reaps, leaking a zombie
 # on every probe.
+_skillhub_mysql_health_defaults=""
+
+cleanup_mysql_health_defaults() {
+    rm -f -- "${_skillhub_mysql_health_defaults:-}"
+    # SIGKILL on healthcheck timeout cannot run traps; the next probe
+    # removes any leftover password files from the previous attempt.
+    rm -f /tmp/skillhub-mysql-client.*
+    _skillhub_mysql_health_defaults=""
+}
+
 mysql_with_password_file() {
     local password_path="$1"
     shift
@@ -42,14 +52,17 @@ mysql_with_password_file() {
     password="$(read_mysql_password "$password_path")"
     test -n "$password"
     defaults="$(mktemp /tmp/skillhub-mysql-client.XXXXXX)" || return
-    chmod 600 "$defaults"
+    _skillhub_mysql_health_defaults="$defaults"
     printf '[client]\npassword="%s"\n' "$password" >"$defaults"
     mysql --defaults-file="$defaults" "$@" || rc=$?
     rm -f -- "$defaults"
+    _skillhub_mysql_health_defaults=""
     return "$rc"
 }
 
 if [ "$1" = "health" ]; then
+    trap cleanup_mysql_health_defaults EXIT
+    cleanup_mysql_health_defaults
     require_builtin_credentials
     # TCP avoids treating the temporary bootstrap server as ready.
     datadir="$(mysql_with_password_file /run/skillhub/mysql-root/password \
