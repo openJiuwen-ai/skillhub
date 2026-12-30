@@ -2,6 +2,8 @@
 
 openJiuwen Agentic Hub Web 登录支持 GitCode、GitHub 和 AgentOS OAuth。如需使用 Web 登录，至少启用一种；同时启用时，登录页会显示三个入口。浏览公开内容无需配置 OAuth。
 
+需要接入企业内部的账号登录系统（Keycloak 或其他支持 OIDC 的身份服务）时，请阅读[登录接入指南](../../3.%20安装指导/登录接入指南.md)。
+
 ## 确定访问地址
 
 配置 OAuth 前，先确定用户实际访问 frontend 的地址。本地开发统一使用：

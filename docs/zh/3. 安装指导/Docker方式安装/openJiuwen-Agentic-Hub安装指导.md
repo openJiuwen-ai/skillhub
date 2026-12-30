@@ -159,6 +159,8 @@ MARKET_S3_REGION=cn-north-4
 
 需要通过 Web 页面登录、发布和审核 Skill 时，按 [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) 完成准备（仅浏览公开内容可跳过本节）。完成后记录以下值，供第 5 节填写 `.env.docker`：
 
+需要使用企业内部账号登录（例如通过 Keycloak）时，不适用本节，请按[登录接入指南](../登录接入指南.md)配置。
+
 - GitCode OAuth 应用的 Client ID 和 Client Secret（应用主页和回调地址使用 `http://skillhub.local:9002`）
 - 审核账号的 GitCode 登录名（需与发布账号不同，审核账号不能审核自己发布的资产）
 
@@ -512,6 +514,7 @@ curl --location 'http://localhost:8100/api/v1/plugins'
 | [openJiuwen Agentic Hub 接口参考](../../7.%20API参考/openJiuwen-Agentic-Hub-接口参考.md) | **推荐** - 端点总览、curl 示例、可见性规则 |
 | [openJiuwen Agentic Hub API](../../7.%20API参考/openJiuwen-Agentic-Hub-OpenAPI.md) | OpenAPI YAML 与错误码速查 |
 | [ClawHub 兼容层](../../7.%20API参考/ClawHub兼容层.md) | ClawHub CLI 协议适配 |
+| [登录接入指南](../登录接入指南.md) | 内置登录与企业账号登录的接入方式 |
 | [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) | GitCode / GitHub OAuth 完整配置 |
 | [故障排查](../../6.%20运维指南/基础部署/故障排查.md) | 更多部署问题排查 |
 | [升级说明](../升级说明.md) | 升级前检查项和变更记录 |

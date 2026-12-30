@@ -74,6 +74,8 @@ docker_on_context compose version
 
 需要通过 Web 页面登录、发布和审核 Skill 时，按 [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) 完成准备（仅浏览公开内容可跳过本节）。完成后记录以下值，供第 4 节填写 `.env`：
 
+需要使用企业内部账号登录（例如通过 Keycloak）时，不适用本节，请按[登录接入指南](../登录接入指南.md)配置。
+
 - GitCode OAuth 应用的 Client ID 和 Client Secret（应用主页和回调地址使用 `http://localhost:9002`）
 - 审核账号的 GitCode 登录名（需与发布账号不同，审核账号不能审核自己发布的资产）
 
@@ -826,6 +828,7 @@ MySQL 容器的输出应包含 `Type: json-file`，以及 `max-size: 100m`、`ma
 | [本地安装指导](../本地安装/openJiuwen-Agentic-Hub安装指导.md) | 不使用 Docker，直接在本地运行 Python + Node.js |
 | [openJiuwen Agentic Hub 接口参考](../../7.%20API参考/openJiuwen-Agentic-Hub-接口参考.md) | **推荐** - 端点总览、curl 示例、可见性规则 |
 | [推荐系统 API](../../7.%20API参考/推荐系统API.md) | 个性化推荐 HTTP 接口 |
+| [登录接入指南](../登录接入指南.md) | 内置登录与企业账号登录的接入方式 |
 | [OAuth 登录配置](../../6.%20运维指南/基础部署/OAuth登录配置.md) | GitCode / GitHub OAuth 完整配置 |
 | [故障排查](../../6.%20运维指南/基础部署/故障排查.md) | 更多部署问题排查 |
 | [升级说明](../升级说明.md) | 升级前检查项和变更记录 |
