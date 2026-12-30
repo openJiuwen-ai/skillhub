@@ -132,6 +132,23 @@ agentichub validate example-swarm
 }
 ```
 
+### tools[] 声明方式与多工具脚本插件
+
+Hub 只做包结构、版本与路径安全校验，不解析工具源码，也不校验 `tools[]` 引用的文件是否存在（见上文“公共包装”）。目前社区插件中存在两种 `tools[]` 写法：
+
+- **Python 类入口**（上文示例与插件脚手架生成）：`{ "file": "tools/t.py", "class": "MyTool" }`
+- **命令/脚本清单式**（多工具插件常用）：`{ "name": "tool_name", "description": "…", "entry": "tools/tool.py", "parameters": { JSON Schema } }`
+
+推荐多工具脚本插件使用清单式：每个工具独立入口、统一输出 JSON、在 `parameters` 中给出 JSON Schema 便于智能体调用；同时在包内保留 `README.md` 与 `tests/` 离线自测。无论采用哪种写法，`file` / `entry` 都必须存在于内层包中且不得越出包目录。
+
+**发布前自检（多工具插件）**
+
+- [ ] `plugin.yaml.name` 与 `manifest.json.id` 一致，三处版本一致（`plugin.yaml.version` / `manifest.json.version` / 发布表单）
+- [ ] `tools[]` 每项 `name` 唯一，`file` / `entry` 为相对内层包根的路径且文件真实存在
+- [ ] 每个工具可独立 CLI 运行并输出统一 JSON；`parameters` 为合法 JSON Schema 对象
+- [ ] `python tests/test_kit.py` 离线通过（建议纯 Python 标准库，不依赖外部服务与网络）
+- [ ] 清理 `__pycache__`、`.pyc`、本机绝对路径与密钥；保留 `README.md` 说明输入输出与边界
+
 ## 连接器
 
 MCP、命令行或仅 Skill 的集成包。对象存储前缀 `agent-mcps/`。必须有 `manifest.json`；只有 `mcp.json` 的旧包会被拒绝。
@@ -281,6 +298,7 @@ metadata:
 | 版本不一致 | 表单版本与 `manifest.version` 相同 |
 | 连接器缺少 manifest | 不要只传 `mcp.json` |
 | 插件写了 persona / model | 这些字段属于专家，插件根上禁止 |
+| `tools[]` 引用的文件不存在或名称重复 | Hub 不拒发；发布前按插件章节自检清单检查 `file` / `entry` 与 `tests/` 离线自测 |
 
 ## 常见错误码
 
