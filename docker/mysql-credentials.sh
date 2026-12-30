@@ -32,19 +32,32 @@ check_pending_initialization() {
         || mysql_error 'SkillHub database initialization is incomplete. Restore a known-good MySQL volume.'
 }
 
+# Healthcheck runs after mysqld is PID 1. Do not use <(); bash process
+# substitution forks a child that mysqld never reaps, leaking a zombie
+# on every probe.
+mysql_with_password_file() {
+    local password_path="$1"
+    shift
+    local password defaults rc=0
+    password="$(read_mysql_password "$password_path")"
+    test -n "$password"
+    defaults="$(mktemp /tmp/skillhub-mysql-client.XXXXXX)" || return
+    chmod 600 "$defaults"
+    printf '[client]\npassword="%s"\n' "$password" >"$defaults"
+    mysql --defaults-file="$defaults" "$@" || rc=$?
+    rm -f -- "$defaults"
+    return "$rc"
+}
+
 if [ "$1" = "health" ]; then
     require_builtin_credentials
     # TCP avoids treating the temporary bootstrap server as ready.
-    password="$(read_mysql_password /run/skillhub/mysql-root/password)"
-    test -n "$password"
-    datadir="$(mysql --defaults-file=<(printf '[client]\npassword="%s"\n' "$password") \
+    datadir="$(mysql_with_password_file /run/skillhub/mysql-root/password \
         --protocol=TCP --host=127.0.0.1 --user=root --batch --skip-column-names --raw \
         --execute='SELECT @@datadir')"
     test -n "$datadir"
     check_pending_initialization "$datadir"
-    password="$(read_mysql_password /run/skillhub/mysql-app/password)"
-    test -n "$password"
-    mysql --defaults-file=<(printf '[client]\npassword="%s"\n' "$password") \
+    mysql_with_password_file /run/skillhub/mysql-app/password \
         --protocol=TCP --host=127.0.0.1 --user="$MYSQL_USER" \
         --execute='SELECT 1' >/dev/null
     exit
