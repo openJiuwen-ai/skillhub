@@ -8,7 +8,7 @@
 | [ca-bundle-configmap.example.yaml](ca-bundle-configmap.example.yaml) | 可信 CA 包结构，必须用实际公共及企业 CA PEM 内容替换占位值 |
 | [marketplace-deployment-tls.patch.example.yaml](marketplace-deployment-tls.patch.example.yaml) | 仅追加 CA 只读挂载的战略合并补丁；不是完整 Deployment |
 
-完整步骤见[Keycloak HTTPS 证书配置与挂载](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)和[登录与发布审核指南](<../../docs/zh/4. 用户指南/Keycloak 登录与 Skill 发布审核.md>)。
+完整步骤见[登录接入指南](../../docs/zh/3.%20安装指导/登录接入指南.md)。证书信任的详细操作见[Keycloak HTTPS 证书配置与挂载](<../../docs/zh/3. 安装指导/Keycloak HTTPS 证书配置与挂载.md>)，以 Keycloak 为例的操作演示见[登录与发布审核指南](<../../docs/zh/4. 用户指南/Keycloak 登录与 Skill 发布审核.md>)。
 
 ## Kubernetes / OpenShift
 
