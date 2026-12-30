@@ -12,6 +12,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import yaml
 
@@ -24,7 +25,7 @@ from cli_core.schemas import (
     PublishRequest,
 )
 from cli_core.schemas.plugin import is_valid_marketplace_version
-from cli_core.utils import sha256_file_hex
+from cli_core.utils import sanitize_terminal_text, sha256_file_hex
 
 logger = get_logger(__name__)
 
@@ -1486,6 +1487,36 @@ def _resolve_runtime_for_install(plugin_root: Path) -> tuple[str, str, Path | No
     )
 
 
+def _activate_install(source: Path, destination: Path, *, force: bool) -> Path:
+    """Switch a fully extracted directory into place, restoring the old one on failure."""
+    if not destination.exists() and not destination.is_symlink():
+        return source.rename(destination)
+    if not force:
+        raise FileExistsError(
+            f"destination already exists: {destination} (use force=True or --force to overwrite)"
+        )
+    if not destination.is_dir() or destination.is_symlink() or destination.resolve() != destination:
+        raise NotADirectoryError(f"expected a regular install directory: {destination}")
+
+    # Keep the backup outside the extraction context so a failed rollback cannot delete it.
+    previous = destination.with_name(f".agentichub-previous-{uuid4().hex}")
+    destination.rename(previous)
+    try:
+        source.rename(destination)
+    except BaseException:
+        try:
+            previous.rename(destination)
+        except OSError as rollback_error:
+            raise OSError(f"install rollback failed; previous version retained at {previous}") from rollback_error
+        raise
+    try:
+        shutil.rmtree(previous)
+    except OSError as exc:
+        logger.warning("Installed new version but could not remove %s: %s",
+                       sanitize_terminal_text(previous), sanitize_terminal_text(exc))
+    return destination
+
+
 def _install_skill_from_staging(
     skill_src: Path,
     dest_slug: str,
@@ -1495,15 +1526,7 @@ def _install_skill_from_staging(
 ) -> Path:
     if not skill_src.is_dir() or not (skill_src / "SKILL.md").is_file():
         raise ValueError(f"skill bundle must be a directory containing SKILL.md: {skill_src}")
-    dest = dest_parent / dest_slug
-    if dest.exists():
-        if not force:
-            raise FileExistsError(
-                f"destination already exists: {dest} (use force=True or --force to overwrite)"
-            )
-        shutil.rmtree(dest)
-    shutil.copytree(skill_src, dest)
-    return dest
+    return _activate_install(skill_src, dest_parent / dest_slug, force=force)
 
 
 def _copy_bundle_to_output(
@@ -1513,22 +1536,14 @@ def _copy_bundle_to_output(
     dest_name: str,
     force: bool,
 ) -> Path:
-    """Copy plugin root to ``dest_parent / dest_name`` (from plugin.yaml, not zip root folder name)."""
+    """Install the staged bundle under its declared name, not the archive's root folder name."""
     safe_name = (dest_name or "").strip()
     is_empty_name = not safe_name
     is_reserved_name = safe_name in {".", ".."}
     has_path_separator = "/" in safe_name or "\\" in safe_name
     if is_empty_name or is_reserved_name or has_path_separator:
         raise ValueError(f"invalid install destination name: {dest_name!r}")
-    bundle_dest = dest_parent / safe_name
-    if bundle_dest.exists():
-        if not force:
-            raise FileExistsError(
-                f"destination already exists: {bundle_dest} (use force=True or --force to overwrite)"
-            )
-        shutil.rmtree(bundle_dest)
-    shutil.copytree(plugin_root, bundle_dest)
-    return bundle_dest
+    return _activate_install(plugin_root, dest_parent / safe_name, force=force)
 
 
 def plugin_install(
@@ -1539,7 +1554,7 @@ def plugin_install(
 ) -> Path:
     """Extract zip, validate, then install by ``runtime.type``.
 
-    Skill layout copies the slug directory. Wrapped Agent assets copy the bundle.
+    Install the Skill directory or the complete wrapped bundle after validation.
     """
     zpath = zip_path.resolve()
     if not zpath.is_file():
@@ -1548,8 +1563,10 @@ def plugin_install(
     dest_parent = (extract_dir if extract_dir is not None else Path.cwd()).resolve()
     dest_parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="openjiuwen_install_") as tmp:
-        extract_root = Path(tmp)
+    # Stage on the destination filesystem so activation requires no second copy.
+    with tempfile.TemporaryDirectory(prefix=".agentichub-install-", dir=dest_parent) as tmp:
+        extract_root = Path(tmp) / "unpacked"
+        extract_root.mkdir()
         with zipfile.ZipFile(zpath, "r") as zf:
             _safe_extractall(zf, extract_root)
         plugin_root = _find_plugin_root_in_extracted(extract_root)
@@ -1568,6 +1585,8 @@ def plugin_install(
                 raise ValueError("internal error: skill install missing resolved skill source directory")
             return _install_skill_from_staging(skill_src, yaml_name, dest_parent, force=force)
 
+        if runtime_type not in AGENT_ASSET_RUNTIME_TYPES and runtime_type not in APP_RUNTIME_TYPES:
+            raise ValueError(f"unexpected runtime type after validation: {runtime_type}")
         bundle_dest = _copy_bundle_to_output(
             plugin_root,
             dest_parent,
@@ -1575,11 +1594,7 @@ def plugin_install(
             force=force,
         )
 
-        if runtime_type in AGENT_ASSET_RUNTIME_TYPES or runtime_type in APP_RUNTIME_TYPES:
-            logger.info("installed %s at %s", runtime_type, bundle_dest)
-        else:
-            raise ValueError(f"unexpected runtime type after bundle copy: {runtime_type}")
-
+        logger.info("installed %s at %s", runtime_type, bundle_dest)
         return bundle_dest
 
 
