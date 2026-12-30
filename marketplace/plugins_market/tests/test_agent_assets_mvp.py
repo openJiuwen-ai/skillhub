@@ -857,3 +857,4 @@ def test_agent_template_rejects_invalid_avatar_png() -> None:
     with pytest.raises(PublishError) as exc_info:
         _validate_template(content, "coach")
     assert "PNG" in exc_info.value.detail["message"]
+
