@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Render the shipped stack with synthetic secrets only. No Docker daemon needed."""
+"""Check the shipped stack and launcher with synthetic secrets only. No Docker daemon needed."""
 
 import json
 import os
@@ -22,12 +22,10 @@ SECRETS = (
 )
 
 
-pytestmark = pytest.mark.skipif(
+@pytest.mark.skipif(
     not DOCKER or subprocess.run([DOCKER, "compose", "version"], capture_output=True, check=False).returncode != 0,
     reason="Docker Compose CLI not installed",
 )
-
-
 @pytest.mark.parametrize("mode", ["default", "local", "AWS", "OBS"])
 def test_backend_only_exposes_explicit_external_credentials(tmp_path, mode):
     directory = tmp_path / "docker"
@@ -80,3 +78,52 @@ def test_backend_only_exposes_explicit_external_credentials(tmp_path, mode):
         mount = mounts[path.rsplit("/", 1)[0]]
         assert mount["read_only"]
         assert model["volumes"][mount["source"]]["driver_opts"]["type"] == "tmpfs"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.getuid() == 0 or not shutil.which("bash", path="/usr/bin:/bin"),
+    reason="Launcher requires Bash and a non-root Unix user",
+)
+@pytest.mark.parametrize(("volume", "project_label", "error"), [
+    ("backend-secrets", "demo", None),
+    ("backend-secrets", "other", "Unexpected credential volume"),
+    ("unknown", "demo", "Unexpected data volume"),
+])
+def test_local_launcher_checks_credential_volumes(tmp_path, volume, project_label, error):
+    launcher = tmp_path / "docker" / "compose-local.sh"
+    launcher.parent.mkdir()
+    shutil.copy(COMPOSE / launcher.name, launcher)
+    (tmp_path / ".env").touch()
+    (tmp_path / ".config/skillhub/compose/engine/demo").mkdir(parents=True)
+    (tmp_path / ".local/share/skillhub/keys/compose/engine/demo").mkdir(parents=True)
+
+    # Supply only Docker's inventory and verify the actual launcher reaches Compose.
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text("""#!/bin/sh
+if [ "$1" = --context ]; then shift 2; fi
+case "$1 $2" in
+    "context show") echo local ;;
+    "context inspect") echo unix:///test.sock ;;
+    "info --format") echo 'engine linux []' ;;
+    "container ls"|"network ls") ;;
+    "volume ls") cat volumes ;;
+    "compose -p") echo "$*" ;;
+    *) exit 2 ;;
+esac
+""", encoding="utf-8")
+    docker.chmod(0o700)
+    data = "".join(
+        f"demo_{v}|demo|{v}|engine/demo/{os.getuid()}\n" for v in ("mysql-data", "redis-data", "minio-data")
+    )
+    (tmp_path / "volumes").write_text(data + f"demo_{volume}|{project_label}|{volume}|\n", encoding="utf-8")
+    result = subprocess.run(
+        [str(launcher), "ps"], cwd=tmp_path, capture_output=True, encoding="utf-8", check=False,
+        env={"HOME": str(tmp_path), "PATH": f"{docker.parent}:/usr/bin:/bin", "COMPOSE_PROJECT_NAME": "demo"},
+    )
+    if error:
+        assert result.returncode == 1
+        assert f"{error} demo_{volume}" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith(" ps")
