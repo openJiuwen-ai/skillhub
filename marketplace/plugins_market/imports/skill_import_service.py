@@ -133,7 +133,7 @@ def _read_legacy_skill_manifest(path: Path) -> dict[str, Any]:
             error_class="validation",
         )
     try:
-        text = raw_manifest.decode("utf-8")
+        text = raw_manifest.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise PublishError(
             code=400,

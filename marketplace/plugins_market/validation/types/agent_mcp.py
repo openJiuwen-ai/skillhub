@@ -106,7 +106,7 @@ def _read_manifest(
     if len(raw) > MAX_JSON_BYTES:
         _invalid(f"manifest.json 超过大小上限（最大 {MAX_JSON_BYTES // 1024 // 1024} MB）")
     try:
-        value = json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         _invalid(f"manifest.json 不是合法 UTF-8 JSON：{exc}")
     if not isinstance(value, dict):
@@ -124,7 +124,7 @@ def _read_json(
     if len(raw) > MAX_JSON_BYTES:
         _invalid(f"{label} 超过大小上限")
     try:
-        value = json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         _invalid(f"{label} 不是合法 UTF-8 JSON：{exc}")
     if not isinstance(value, dict):
