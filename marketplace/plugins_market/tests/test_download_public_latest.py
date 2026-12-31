@@ -204,3 +204,129 @@ def test_owner_first_pending_publish_without_public_latest_falls_back() -> None:
             is_cli_download=True,
         )
     assert exc.value.status_code == 404
+
+
+def _seed_pending_only_skill():
+    """Seed a public skill that only has a single pending version."""
+    db = _db()
+    asset = MarketAssetDB(
+        asset_id="skill-pending-only",
+        asset_type="plugin",
+        name="pending-only-unlisted-name",
+        display_name="pending-only-unlisted-name",
+        publisher_id="owner",
+        publisher_name="Owner",
+        status="PUBLISHED",
+        plugin_type="skill",
+        latest_version="1.0.0",
+        public_latest_version=None,
+        moderation_status="PENDING",
+        publish_result="pending_moderation",
+        visibility="public",
+        view_count=0,
+        install_count=0,
+        like_count=0,
+        star_count=0,
+        review_count=0,
+        average_rating=8.0,
+        create_time=1,
+        update_time=1,
+    )
+    version = MarketAssetVersionDB(
+        version_id="v1",
+        asset_id="skill-pending-only",
+        version="1.0.0",
+        create_time=1,
+        moderation_status="PENDING",
+        publish_result="pending_moderation",
+        status="ACTIVE",
+    )
+    db.add_all([asset, version])
+    db.commit()
+    return db
+
+
+def test_sync_view_rejects_pending_when_version_specified() -> None:
+    """H1: sync view with approved_only=True rejects pending v2 while serving approved v1."""
+    db = _seed_pending_new_version()
+    sync_viewer = ViewerContext(
+        user_id="system_admin",
+        user_login="system_admin",
+        is_system_admin=True,
+        approved_only=True,
+    )
+    approved = _get_download_info(
+        asset_id="skill-public-then-pending",
+        version="1.0.0",
+        db=db,
+        storage=_Storage(),
+        viewer=sync_viewer,
+        is_cli_download=True,
+    )
+    assert approved.version == "1.0.0"
+
+    default_approved = _get_download_info(
+        asset_id="skill-public-then-pending",
+        version=None,
+        db=db,
+        storage=_Storage(),
+        viewer=sync_viewer,
+        is_cli_download=True,
+    )
+    assert default_approved.version == "1.0.0"
+
+    with pytest.raises(PublishError) as exc:
+        _get_download_info(
+            asset_id="skill-public-then-pending",
+            version="2.0.0",
+            db=db,
+            storage=_Storage(),
+            viewer=sync_viewer,
+            is_cli_download=True,
+        )
+    assert exc.value.status_code == 404
+    assert exc.value.error == "plugin_not_found"
+
+
+@pytest.mark.parametrize("requested_version", ["1.0.0", None, "9.9.9"])
+def test_sync_view_rejects_pending_only_asset(requested_version: str | None) -> None:
+    """SH-08: pending-only asset stays hidden from sync view regardless of version param."""
+    db = _seed_pending_only_skill()
+    sync_viewer = ViewerContext(
+        user_id="system_admin",
+        user_login="system_admin",
+        is_system_admin=True,
+        approved_only=True,
+    )
+    with pytest.raises(PublishError) as exc:
+        _get_download_info(
+            asset_id="skill-pending-only",
+            version=requested_version,
+            db=db,
+            storage=_Storage(),
+            viewer=sync_viewer,
+            is_cli_download=True,
+        )
+    assert exc.value.status_code == 404
+    assert exc.value.error == "plugin_not_found"
+    assert "pending-only-unlisted-name" not in exc.value.message
+
+
+def test_admin_without_sync_scope_retains_pending_download() -> None:
+    """Explicit admin moderation download (approved_only=False) stays intact."""
+    db = _seed_pending_new_version()
+    admin_viewer = ViewerContext(
+        user_id="system_admin",
+        user_login="system_admin",
+        is_system_admin=True,
+    )
+    data = _get_download_info(
+        asset_id="skill-public-then-pending",
+        version="2.0.0",
+        db=db,
+        storage=_Storage(),
+        viewer=admin_viewer,
+        is_cli_download=True,
+    )
+    assert data.version == "2.0.0"
+    assert "/2.0.0/" in data.download_url
