@@ -1,4 +1,13 @@
 {
+  "marketTagLink": {
+    "limit": "Select up to 20 tags with at most 512 characters including separators.",
+    "copy": "Copy filter link",
+    "copied": "Link copied",
+    "failed": "Copy failed. Try again.",
+    "empty": "No visible items match all selected tags. A tag may no longer be available. Try removing a tag.",
+    "invalid": "This link contains an invalid resource type or tag filter. Please select the filters again.",
+    "reset": "Back to marketplace"
+  },
   "officialSync": {
     "sourcesSubtitle": "Manage repository sync settings and check progress.",
     "pluginsTab": "Plugin sync",
