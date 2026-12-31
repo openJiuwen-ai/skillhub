@@ -24,7 +24,9 @@ def _secret_from_env_or_file(current: str, *env_names: str) -> str:
         return current
     for name in env_names:
         if os.getenv(f"{name}_FILE"):
-            return read_raw_secret(name, default="")
+            value = read_raw_secret(name, default="")
+            if value:
+                return value
     return current
 
 
@@ -1123,6 +1125,11 @@ class Settings(BaseSettings):
             self.milvus_password,
             "MARKET_MILVUS_PASSWORD",
             "MILVUS_PASSWORD",
+        )
+        self.skill_runner_control_api_token = _secret_from_env_or_file(
+            self.skill_runner_control_api_token,
+            "SKILL_RUNNER_CONTROL_API_TOKEN",
+            "MARKET_SKILL_RUNNER_CONTROL_API_TOKEN",
         )
 
     class Config:

@@ -216,20 +216,12 @@ def prepare_builtin(key_path, ciphertext_path):
 
 
 def parse_compose_env(path):
-    values = {}
     if not path.is_file():
-        return values
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
-        values[key] = value
-    return values
+        return {}
+    # Use the same dotenv rules Compose applies to --env-file / env_file.
+    from dotenv import dotenv_values
+
+    return {key: ("" if value is None else value) for key, value in dotenv_values(path).items()}
 
 
 def publish_backend_secrets():
