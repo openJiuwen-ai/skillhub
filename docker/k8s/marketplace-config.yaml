@@ -46,6 +46,8 @@ data:
 
   # 审核管理员（部署时按环境填写实际管理员用户名，多个用逗号分隔）
   MARKET_REVIEW_ADMIN_USERNAMES: ""
+  # GitHub 登录的审核管理员单独配置：GitHub 账号任何人都可以注册，上面名单中的名字对 GitHub 登录不生效
+  MARKET_REVIEW_ADMIN_GITHUB_USERNAMES: ""
 
   # 在线体验（暂不启用；端口见通信矩阵第 16 条）
   # 开启前在 skillhub-secrets 中配置 SKILL_RUNNER_CONTROL_API_TOKEN，

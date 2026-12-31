@@ -263,7 +263,7 @@ my-connector/
 A：确认访问的前端地址与管理员配置的 `MARKET_OAUTH_FRONTEND_ORIGIN` 一致；OAuth 回调 URL 须在 GitCode/GitHub 应用设置中 **完全一致** 注册。
 
 **Q：我应该是审核员但看不到「待审核」菜单？**
-A：确认 OAuth 登录名与 `MARKET_REVIEW_ADMIN_USERNAMES` **精确匹配**（区分大小写以配置为准）；重新登录或联系管理员。
+A：确认 OAuth 登录名与 `MARKET_REVIEW_ADMIN_USERNAMES` **精确匹配**（区分大小写以配置为准）。通过 GitHub 登录的审核员须配置在 `MARKET_REVIEW_ADMIN_GITHUB_USERNAMES`，`MARKET_REVIEW_ADMIN_USERNAMES` 中的同名对 GitHub 登录不生效。重新登录或联系管理员。
 
 ### 发布与打包
 

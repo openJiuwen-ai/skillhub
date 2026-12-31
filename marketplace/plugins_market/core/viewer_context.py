@@ -17,7 +17,7 @@ from plugins_market.core.publish_result import (
     is_skill_asset_publicly_visible,
     is_skill_version_publicly_visible,
 )
-from plugins_market.core.review_admins import is_market_moderation_username
+from plugins_market.core.review_admins import is_market_moderation_admin_login
 from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
 from plugins_market.repositories.groups_repository import MarketGroupSkillGrantRepository
 
@@ -32,10 +32,14 @@ class ViewerContext:
     """GitCode login（与发布者展示名一致）；系统管理员 token 时为 system_admin_user。"""
     is_system_admin: bool
     """X-System-Token 校验通过。"""
+    user_provider: Optional[str] = None
+    """登录渠道（gitcode / github / 企业自有渠道）；系统管理员 token 或匿名时为 None。"""
 
     @property
     def is_market_moderation_admin(self) -> bool:
-        return self.is_system_admin or is_market_moderation_username(self.user_login)
+        return self.is_system_admin or is_market_moderation_admin_login(
+            self.user_provider, self.user_login
+        )
 
     @property
     def can_see_all_skill_moderation_states(self) -> bool:
