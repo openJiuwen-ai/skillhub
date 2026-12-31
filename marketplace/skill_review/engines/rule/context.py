@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from skill_review.domain.types import Severity
+from skill_review.engines.common.loopback import is_loopback_endpoint
 from skill_review.engines.rule.patterns import RulePattern
 
 DOCUMENTATION_EXTENSIONS = {".md", ".mdx", ".txt", ".rst", ".adoc"}
@@ -111,8 +112,67 @@ def is_executable_script(file_path: str) -> bool:
     )
 
 
+_READ_ONLY_SEARCH_PREFIX = re.compile(r"\s*(?:grep|egrep|fgrep|rg|ag|git\s+grep)\b", re.I)
+# ``\n`` and ``\r`` never appear in lines from ``str.splitlines()``.
+# ``scan_rule_findings`` and ``scan_compound_rule_findings`` only pass those
+# lines into ``resolve_rule_severity``, so these two members are defense for a
+# caller that hands an unsplit command to ``is_read_only_search_command_line``.
+# They do not make this function a multiline scanner. A trailing unquoted
+# backslash is rejected here; commands continued onto the next physical line
+# are covered by ``scan_compound_rule_findings``.
+_UNQUOTED_SHELL_OPERATORS = frozenset(";|&><\n\r")
+# POSIX double quotes: backslash only escapes $, `, ", \, and newline.
+_DOUBLE_QUOTE_ESCAPES = {"$", "`", '"', "\\", "\n"}
+
+
 def is_read_only_search_command_line(line: str) -> bool:
-    return bool(re.match(r"\s*(?:grep|egrep|fgrep|rg|ag|git\s+grep)\b", line, re.I))
+    return _READ_ONLY_SEARCH_PREFIX.match(line) is not None and not _has_active_shell_syntax(line)
+
+
+def _has_active_shell_syntax(line: str) -> bool:
+    """True when the line can run more than one literal search command.
+
+    ``$(...)`` and backticks expand inside double quotes; only single quotes
+    suppress them. A trailing unquoted backslash continues onto the next line.
+    """
+    quote = ""
+    index = 0
+    length = len(line)
+    while index < length:
+        char = line[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\" and index + 1 < length and line[index + 1] in _DOUBLE_QUOTE_ESCAPES:
+                index += 2
+                continue
+            if char == '"':
+                quote = ""
+            elif _is_command_substitution(line, index):
+                return True
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            index += 2
+            continue
+        if char == "\\":
+            return True
+        if char in {"'", '"'}:
+            quote = char
+        elif char in _UNQUOTED_SHELL_OPERATORS or _is_command_substitution(line, index):
+            return True
+        index += 1
+    return quote != ""
+
+
+def _is_command_substitution(line: str, index: int) -> bool:
+    char = line[index]
+    if char == "`":
+        return True
+    return char == "$" and index + 1 < len(line) and line[index + 1] == "("
 
 
 def is_project_local_cleanup_command(line: str) -> bool:
@@ -149,14 +209,6 @@ def create_context_window(file_path: str, lines: list[str], line_index: int) -> 
 
 def extract_http_endpoints(value: str) -> list[str]:
     return re.findall(r"https?://[^\s`\"'\\)]+", value, re.I)
-
-
-def is_loopback_endpoint(endpoint: str) -> bool:
-    match = re.match(r"https?://([^/:]+)", endpoint, re.I)
-    if not match:
-        return False
-    hostname = match.group(1).lower()
-    return hostname in {"localhost", "0.0.0.0", "::1"} or hostname.startswith("127.")
 
 
 def normalize_path(value: str) -> str:
