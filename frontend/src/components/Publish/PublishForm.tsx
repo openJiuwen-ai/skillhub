@@ -20,6 +20,7 @@ import { isValidAppVersion, normalizeAppVersion } from '@/utils/appVersion'
 import { isJszipCorruptMessage } from '@/utils/publishZip'
 import { formatSkillVersionLabel } from '@/utils/formatSkillVersionLabel'
 import { isAgentAssetPluginType, MARKET_TAB_PLUGIN_TYPES } from '@/utils/pluginType'
+import { keepsPublishInputOnTypeSwitch, shouldInspectAgentZip } from '@/utils/publishTypeSwitch'
 import { resolvePublishFormFieldLabels, resolvePublishTypeLabel } from '@/utils/publishFieldLabels'
 
 const SKILL_NAME_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -296,6 +297,13 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
   const [agentZipInputKey, setAgentZipInputKey] = useState(0)
   const [packing, setPacking] = useState(false)
   const prevSkillPluginIdRef = useRef('')
+  const pluginIdRef = useRef(pluginId)
+  pluginIdRef.current = pluginId
+  const skipSkillMdTagSyncRef = useRef(false)
+  const agentZipInspectSeqRef = useRef(0)
+  // 已选文件最近一次是按哪个发布类型识别的；类型切换后、按新类型重新识别完成前，识别结果不作数。
+  const [inspectedType, setInspectedType] = useState<PublishDrawerType | null>(null)
+  const prevTypeRef = useRef<PublishDrawerType>(type)
   const isAgentMode = isAgentAssetPluginType(selectedType)
   const agentZipInputId = useId()
 
@@ -307,22 +315,31 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
     onTypeChange?.(selectedType)
   }, [selectedType, onTypeChange])
 
+  // 切换发布类型时保留已填写的元数据（名称、版本、简介、标签、图标），不再清空表单。
+  // 已选文件只在输入形态不变时沿用（目录 ⇄ 目录、zip ⇄ zip），并按新类型重新识别；
+  // 目录与 zip 之间切换时旧文件无法用于新类型，才清空重选。
   useEffect(() => {
-    setSkillFolderFiles(null)
-    setFile(null)
-    setChecksum('')
+    const previousType = prevTypeRef.current
+    prevTypeRef.current = selectedType
+    if (previousType === selectedType) return
+    const keepsInput = keepsPublishInputOnTypeSwitch(previousType, selectedType)
+    // 各字段的校验规则随类型变化，旧报错清掉，提交时按新类型重新校验。
+    setFieldErrors({})
+    if (!keepsInput) {
+      setSkillFolderFiles(null)
+      setFile(null)
+      setDetectedType('unknown')
+      setTypeMismatchError('')
+      setInspectedType(null)
+      setSkillFolderInputKey(k => k + 1)
+      setAgentZipInputKey(k => k + 1)
+      return
+    }
+    // 保留文件时，识别结果与类型比对都按新类型重新算：Skill 目录由目录识别 effect 重算，
+    // Agent zip 由下方依赖 [file, selectedType] 的识别 effect 重算，旧类型的匹配提示不会闪出来。
     setDetectedType('unknown')
     setTypeMismatchError('')
-    setSkillFolderInputKey(k => k + 1)
-    setAgentZipInputKey(k => k + 1)
-    if (isAgentAssetPluginType(selectedType)) {
-      setSkillPkgName('')
-      setPluginVersion('')
-      setSkillDisplayName('')
-      setSkillDescription('')
-      setSkillTagsInput('')
-      setSkillIconFile(null)
-    }
+    setInspectedType(null)
   }, [selectedType])
 
   const clearFieldError = (key: PublishFieldKey) => {
@@ -445,6 +462,12 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
   }, [pluginId, myPlugins])
 
   useEffect(() => {
+    // 切换类型：已关联的已有资源属于旧类型，回到「新发布」。这里同时清掉上一条关联记录，
+    // 让上方同步逻辑不再走「取消关联 → 清空表单」的分支，已填写的元数据得以保留。
+    // 清掉 pluginId 会让下方 SKILL.md 标签同步 effect 重新触发并覆盖刚保留的用户标签，
+    // 因此只在确实清掉了一个关联 id 时跳过下一次同步（真正换目录时才重新从 SKILL.md 读标签）。
+    if (pluginIdRef.current.trim()) skipSkillMdTagSyncRef.current = true
+    prevSkillPluginIdRef.current = ''
     setPluginId('')
   }, [selectedType])
 
@@ -453,6 +476,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
       if (!isAgentMode) {
         setDetectedType('unknown')
         setTypeMismatchError('')
+        setInspectedType(null)
       }
       return
     }
@@ -463,10 +487,12 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
         if (cancelled) return
         setDetectedType(nextDetectedType)
         setTypeMismatchError(nextDetectedType !== selectedType ? t('publish.typeMismatchError') : '')
+        setInspectedType(selectedType)
       } catch (e) {
         if (cancelled) return
         setDetectedType('unknown')
         setTypeMismatchError('')
+        setInspectedType(selectedType)
         applyErrorFromCode(e instanceof Error ? e.message : '', t('publish.skillPackFailed'))
       }
     })()
@@ -475,11 +501,43 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
     }
   }, [skillFolderFiles, selectedType, t, isAgentMode])
 
+  // Agent 资产 zip 的类型识别以 [file, selectedType] 为准：类型切换或文件变化后自动重算，
+  // 识别完成前 inspectedType 与 selectedType 不一致、提交保持禁用；识别失败按未选择处理。
+  // 这样即使「选文件时还在识别、期间又切了类型」，识别结果也会自愈到当前类型，不会把提交永久锁死。
+  useEffect(() => {
+    if (!shouldInspectAgentZip(isAgentMode, Boolean(file), inspectedType, selectedType) || !file) return
+    let cancelled = false
+    void inspectAgentPublishZip(file).then(
+      info => {
+        if (cancelled) return
+        setDetectedType(info.pluginType)
+        setTypeMismatchError(info.pluginType !== selectedType ? t('publish.typeMismatchError') : '')
+        setInspectedType(selectedType)
+      },
+      () => {
+        if (cancelled) return
+        // 重新识别失败时按未选择处理，不放行无法识别的包。
+        setFile(null)
+        setDetectedType('unknown')
+        setTypeMismatchError('')
+        setInspectedType(null)
+        setGeneralError(t('publish.agentZipInspectFailed', { typeLabel: resolvePublishTypeLabel(selectedType, t) }))
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [file, selectedType, isAgentMode, inspectedType, t])
+
   // Sync tags input from SKILL.md frontmatter for new skill publish (no existing plugin_id).
   // When publishing a new version of an existing skill, tags come from DB (the pluginId effect).
   // Unconditionally set (including clearing to '') so switching to a folder without tags
   // does not leave stale tags from a previous folder in the input.
   useEffect(() => {
+    if (skipSkillMdTagSyncRef.current) {
+      skipSkillMdTagSyncRef.current = false
+      return
+    }
     if (!skillFolderFiles?.length || pluginId.trim()) return
     const skillMdFile = skillFolderFiles.find(f => {
       const wrp = (f as File & { webkitRelativePath?: string }).webkitRelativePath
@@ -516,6 +574,8 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
 
   const skillFormReady = useMemo(() => {
     const login = user?.login?.trim()
+    // 类型刚切换、文件尚未按新类型重新识别完成时，识别结果与类型比对都不作数。
+    if (inspectedType !== selectedType) return false
     if (isAgentMode) {
       return Boolean(login && file && skillPkgName.trim() && pluginVersion.trim() && !typeMismatchError)
     }
@@ -536,6 +596,8 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
     pluginVersion,
     skillDisplayName,
     typeMismatchError,
+    inspectedType,
+    selectedType,
   ])
 
   useEffect(() => {
@@ -684,17 +746,22 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
   const publishButtonLabel = t('publish.publishWithType', { typeLabel: selectedTypeLabel })
 
   const handleAgentZipSelected = async (nextFile: File | null) => {
+    const requestSeq = ++agentZipInspectSeqRef.current
     setGeneralError('')
     setFieldErrors({})
     setFile(null)
     setChecksum('')
     setDetectedType('unknown')
     setTypeMismatchError('')
+    setInspectedType(null)
     if (!nextFile) return
     try {
       const info = await inspectAgentPublishZip(nextFile)
+      // 过期请求（期间又选了别的文件）丢弃；期间切换发布类型由 [file, selectedType] 的识别 effect 重算。
+      if (requestSeq !== agentZipInspectSeqRef.current) return
       setDetectedType(info.pluginType)
       setTypeMismatchError(info.pluginType !== selectedType ? t('publish.typeMismatchError') : '')
+      setInspectedType(selectedType)
       setSkillPkgName(info.name)
       setPluginVersion(info.version)
       if (selectedType === 'app') {
@@ -706,6 +773,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
       setSkillTagsInput(info.tags.join(', '))
       setFile(nextFile)
     } catch (e) {
+      if (requestSeq !== agentZipInspectSeqRef.current) return
       applyErrorFromCode(e instanceof Error ? e.message : '', t('publish.agentZipInspectFailed', { typeLabel: selectedTypeLabel }))
     }
   }
@@ -798,6 +866,7 @@ export function PublishForm({ type, onCancel, onSuccess, onTypeChange }: Publish
       setSkillFolderFiles(null)
       setDetectedType('unknown')
       setTypeMismatchError('')
+      setInspectedType(null)
       setSkillFolderInputKey(k => k + 1)
       setSkillIconInputKey(k => k + 1)
       setAgentZipInputKey(k => k + 1)
