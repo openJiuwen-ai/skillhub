@@ -240,6 +240,7 @@
     "copied": "已复制"
   },
   "plugins": {
+    "privateAssetHelp": "仅作者和广场审核管理员可访问，不支持群组授权。审核通过后仍为私有。",
     "title": "插件管理",
     "marketTitle": "openJiuwen Agentic Hub",
     "marketSubtitleLead": "维度升级 · 多智协同，",

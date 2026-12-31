@@ -240,6 +240,7 @@
     "copied": "Copied"
   },
   "plugins": {
+    "privateAssetHelp": "Only the author and marketplace reviewers have access. Group sharing is unavailable. Approval keeps this asset private.",
     "title": "Plugin Management",
     "marketTitle": "openJiuwen Agentic Hub",
     "marketSubtitleLead": "Dimension Upgrade · Multi-Intelligence Collaboration,",
