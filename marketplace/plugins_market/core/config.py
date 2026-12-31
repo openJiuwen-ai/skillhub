@@ -2,10 +2,12 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from common.redis_namespace import normalize_redis_key_prefix
+from common.security.security_utils import read_raw_secret
 from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
@@ -15,6 +17,15 @@ PACKAGE_SCAN_PLUGIN_TYPES = frozenset({"agent-mcp"})
 
 DEFAULT_AUTH_USER_API_URL = "https://gitcode.com/api/v5/user"
 DEFAULT_GITHUB_USER_API_URL = "https://api.github.com/user"
+
+
+def _secret_from_env_or_file(current: str, *env_names: str) -> str:
+    if current:
+        return current
+    for name in env_names:
+        if os.getenv(f"{name}_FILE"):
+            return read_raw_secret(name, default="")
+    return current
 
 
 def _require_agentos_https(name: str, value: str, *, require_path: bool = False) -> None:
@@ -1077,6 +1088,42 @@ class Settings(BaseSettings):
             logger.warning("unknown MARKET_SKILL_REVIEW_ENGINE=%r, using legacy", skill_engine)
             skill_engine = "legacy"
         self.skill_review_engine = skill_engine
+        self.system_admin_token = _secret_from_env_or_file(self.system_admin_token, "SYSTEM_ADMIN_TOKEN")
+        self.redis_password = _secret_from_env_or_file(self.redis_password, "MARKET_REDIS_PASSWORD")
+        self.gitcode_oauth_client_secret = _secret_from_env_or_file(
+            self.gitcode_oauth_client_secret,
+            "MARKET_GITCODE_OAUTH_CLIENT_SECRET",
+            "GITCODE_OAUTH_CLIENT_SECRET",
+        )
+        self.github_oauth_client_secret = _secret_from_env_or_file(
+            self.github_oauth_client_secret,
+            "MARKET_GITHUB_OAUTH_CLIENT_SECRET",
+            "GITHUB_OAUTH_CLIENT_SECRET",
+        )
+        self.agentos_oauth_client_secret = _secret_from_env_or_file(
+            self.agentos_oauth_client_secret,
+            "MARKET_AGENTOS_OAUTH_CLIENT_SECRET",
+            "AGENTOS_OAUTH_CLIENT_SECRET",
+        )
+        self.skill_model_default_api_key = _secret_from_env_or_file(
+            self.skill_model_default_api_key,
+            "MARKET_SKILL_MODEL_DEFAULT_API_KEY",
+            "SKILL_MODEL_DEFAULT_API_KEY",
+        )
+        self.skill_review_model_api_key = _secret_from_env_or_file(
+            self.skill_review_model_api_key,
+            "MARKET_SKILL_REVIEW_MODEL_API_KEY",
+            "SKILL_REVIEW_MODEL_API_KEY",
+        )
+        self.agentos_scan_auth_token = _secret_from_env_or_file(
+            self.agentos_scan_auth_token,
+            "SCANNER_AGENTOS_AUTH_TOKEN",
+        )
+        self.milvus_password = _secret_from_env_or_file(
+            self.milvus_password,
+            "MARKET_MILVUS_PASSWORD",
+            "MILVUS_PASSWORD",
+        )
 
     class Config:
         env_prefix = "MARKET_"
