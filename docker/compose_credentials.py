@@ -29,7 +29,36 @@ logger = logging.getLogger(__name__)
 MYSQL_ROOT = Path("/run/skillhub/mysql-root")
 MYSQL_APP = Path("/run/skillhub/mysql-app")
 S3 = Path("/run/skillhub/s3")
+BACKEND = Path("/run/skillhub/backend")
+COMPOSE_ENV = Path("/run/skillhub/compose.env")
 READY = Path("/dev/shm/skillhub-credentials-ready")
+BACKEND_SECRET_KEYS = (
+    "SYSTEM_ADMIN_TOKEN",
+    "MARKET_GITCODE_OAUTH_CLIENT_SECRET",
+    "GITCODE_OAUTH_CLIENT_SECRET",
+    "MARKET_GITHUB_OAUTH_CLIENT_SECRET",
+    "GITHUB_OAUTH_CLIENT_SECRET",
+    "MARKET_AGENTOS_OAUTH_CLIENT_SECRET",
+    "AGENTOS_OAUTH_CLIENT_SECRET",
+    "SKILLHUB_ENTERPRISE_SECRET",
+    "MARKET_REDIS_PASSWORD",
+    "REDIS_PASSWORD",
+    "SERVER_AES_MASTER_KEY",
+    "HUAWEICLOUD_PASSWORD",
+    "MARKET_RETRIEVAL_EMBEDDING_API_KEY",
+    "MARKET_RETRIEVAL_MODEL_API_KEY",
+    "MARKET_RETRIEVAL_SKILL_TAG_LLM_API_KEY",
+    "MARKET_SKILL_MODEL_DEFAULT_API_KEY",
+    "SKILL_MODEL_DEFAULT_API_KEY",
+    "MARKET_SKILL_REVIEW_MODEL_API_KEY",
+    "SKILL_REVIEW_MODEL_API_KEY",
+    "MARKET_REC_EMBEDDING_API_KEY",
+    "MARKET_MILVUS_PASSWORD",
+    "MILVUS_PASSWORD",
+    "SCANNER_AGENTOS_AUTH_TOKEN",
+    "SKILL_RUNNER_CONTROL_API_TOKEN",
+    "MARKET_SKILL_RUNNER_CONTROL_API_TOKEN",
+)
 S3_FIELDS = ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD")
 MYSQL_FIELDS = ("MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD")
 MYSQL_URL_FIELDS = ("STORE_DB_URL", "MARKET_DB_URL")
@@ -186,6 +215,22 @@ def prepare_builtin(key_path, ciphertext_path):
     logger.info("Prepared encrypted Compose credentials.")
 
 
+def parse_compose_env(path):
+    if not path.is_file():
+        return {}
+    # Use the same dotenv rules Compose applies to --env-file / env_file.
+    from dotenv import dotenv_values
+
+    return {key: ("" if value is None else value) for key, value in dotenv_values(path).items()}
+
+
+def publish_backend_secrets():
+    env_values = parse_compose_env(COMPOSE_ENV)
+    BACKEND.mkdir(parents=True, exist_ok=True)
+    for key in BACKEND_SECRET_KEYS:
+        write_runtime_file(BACKEND / key, env_values.get(key, ""))
+
+
 def write_runtime_file(path, value):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
         temporary_path = Path(output.name)
@@ -206,7 +251,7 @@ def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         fields, filesystem = line.split(" - ", 1)
         mount_types[fields.split()[4]] = filesystem.split()[0]
-    if any(mount_types.get(str(directory)) != "tmpfs" for directory in (MYSQL_ROOT, MYSQL_APP, S3)):
+    if any(mount_types.get(str(directory)) != "tmpfs" for directory in (MYSQL_ROOT, MYSQL_APP, S3, BACKEND)):
         raise CredentialError("credential volumes must use tmpfs")
 
     values = load_bundle(key_path, ciphertext_path, mysql_mode, s3_mode)
@@ -240,6 +285,7 @@ def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
             path.unlink(missing_ok=True)
         else:
             write_runtime_file(path, value)
+    publish_backend_secrets()
     READY.touch()
 
 

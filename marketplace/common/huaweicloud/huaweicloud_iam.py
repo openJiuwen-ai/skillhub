@@ -28,7 +28,10 @@ class HuaweiCloudIAM:
         使用 HUAWEICLOUD_* 环境变量构造客户端。
         """
         username = (os.getenv("HUAWEICLOUD_USERNAME") or "").strip()
-        password = (os.getenv("HUAWEICLOUD_PASSWORD") or "").strip()
+        # Lazy import: SecurityUtils already imports this module.
+        from common.security.security_utils import read_raw_secret
+
+        password = (read_raw_secret("HUAWEICLOUD_PASSWORD") or "").strip()
         if not username or not password:
             raise RuntimeError("缺少 HUAWEICLOUD_USERNAME 或 HUAWEICLOUD_PASSWORD")
 

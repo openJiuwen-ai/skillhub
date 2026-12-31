@@ -29,6 +29,58 @@ x-s3-credential-files: &s3-credential-files
   MARKET_S3_ACCESS_KEY_FILE: /run/skillhub/s3/access-key
   MARKET_S3_SECRET_KEY_FILE: /run/skillhub/s3/secret-key
 
+x-backend-secret-files: &backend-secret-files
+  SYSTEM_ADMIN_TOKEN: ""
+  SYSTEM_ADMIN_TOKEN_FILE: /run/skillhub/backend/SYSTEM_ADMIN_TOKEN
+  MARKET_GITCODE_OAUTH_CLIENT_SECRET: ""
+  MARKET_GITCODE_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/MARKET_GITCODE_OAUTH_CLIENT_SECRET
+  GITCODE_OAUTH_CLIENT_SECRET: ""
+  GITCODE_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/GITCODE_OAUTH_CLIENT_SECRET
+  MARKET_GITHUB_OAUTH_CLIENT_SECRET: ""
+  MARKET_GITHUB_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/MARKET_GITHUB_OAUTH_CLIENT_SECRET
+  GITHUB_OAUTH_CLIENT_SECRET: ""
+  GITHUB_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/GITHUB_OAUTH_CLIENT_SECRET
+  MARKET_AGENTOS_OAUTH_CLIENT_SECRET: ""
+  MARKET_AGENTOS_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/MARKET_AGENTOS_OAUTH_CLIENT_SECRET
+  AGENTOS_OAUTH_CLIENT_SECRET: ""
+  AGENTOS_OAUTH_CLIENT_SECRET_FILE: /run/skillhub/backend/AGENTOS_OAUTH_CLIENT_SECRET
+  SKILLHUB_ENTERPRISE_SECRET: ""
+  SKILLHUB_ENTERPRISE_SECRET_FILE: /run/skillhub/backend/SKILLHUB_ENTERPRISE_SECRET
+  MARKET_REDIS_PASSWORD: ""
+  MARKET_REDIS_PASSWORD_FILE: /run/skillhub/backend/MARKET_REDIS_PASSWORD
+  REDIS_PASSWORD: ""
+  REDIS_PASSWORD_FILE: /run/skillhub/backend/REDIS_PASSWORD
+  SERVER_AES_MASTER_KEY: ""
+  SERVER_AES_MASTER_KEY_FILE: /run/skillhub/backend/SERVER_AES_MASTER_KEY
+  HUAWEICLOUD_PASSWORD: ""
+  HUAWEICLOUD_PASSWORD_FILE: /run/skillhub/backend/HUAWEICLOUD_PASSWORD
+  MARKET_RETRIEVAL_EMBEDDING_API_KEY: ""
+  MARKET_RETRIEVAL_EMBEDDING_API_KEY_FILE: /run/skillhub/backend/MARKET_RETRIEVAL_EMBEDDING_API_KEY
+  MARKET_RETRIEVAL_MODEL_API_KEY: ""
+  MARKET_RETRIEVAL_MODEL_API_KEY_FILE: /run/skillhub/backend/MARKET_RETRIEVAL_MODEL_API_KEY
+  MARKET_RETRIEVAL_SKILL_TAG_LLM_API_KEY: ""
+  MARKET_RETRIEVAL_SKILL_TAG_LLM_API_KEY_FILE: /run/skillhub/backend/MARKET_RETRIEVAL_SKILL_TAG_LLM_API_KEY
+  MARKET_SKILL_MODEL_DEFAULT_API_KEY: ""
+  MARKET_SKILL_MODEL_DEFAULT_API_KEY_FILE: /run/skillhub/backend/MARKET_SKILL_MODEL_DEFAULT_API_KEY
+  SKILL_MODEL_DEFAULT_API_KEY: ""
+  SKILL_MODEL_DEFAULT_API_KEY_FILE: /run/skillhub/backend/SKILL_MODEL_DEFAULT_API_KEY
+  MARKET_SKILL_REVIEW_MODEL_API_KEY: ""
+  MARKET_SKILL_REVIEW_MODEL_API_KEY_FILE: /run/skillhub/backend/MARKET_SKILL_REVIEW_MODEL_API_KEY
+  SKILL_REVIEW_MODEL_API_KEY: ""
+  SKILL_REVIEW_MODEL_API_KEY_FILE: /run/skillhub/backend/SKILL_REVIEW_MODEL_API_KEY
+  MARKET_REC_EMBEDDING_API_KEY: ""
+  MARKET_REC_EMBEDDING_API_KEY_FILE: /run/skillhub/backend/MARKET_REC_EMBEDDING_API_KEY
+  MARKET_MILVUS_PASSWORD: ""
+  MARKET_MILVUS_PASSWORD_FILE: /run/skillhub/backend/MARKET_MILVUS_PASSWORD
+  MILVUS_PASSWORD: ""
+  MILVUS_PASSWORD_FILE: /run/skillhub/backend/MILVUS_PASSWORD
+  SCANNER_AGENTOS_AUTH_TOKEN: ""
+  SCANNER_AGENTOS_AUTH_TOKEN_FILE: /run/skillhub/backend/SCANNER_AGENTOS_AUTH_TOKEN
+  SKILL_RUNNER_CONTROL_API_TOKEN: ""
+  SKILL_RUNNER_CONTROL_API_TOKEN_FILE: /run/skillhub/backend/SKILL_RUNNER_CONTROL_API_TOKEN
+  MARKET_SKILL_RUNNER_CONTROL_API_TOKEN: ""
+  MARKET_SKILL_RUNNER_CONTROL_API_TOKEN_FILE: /run/skillhub/backend/MARKET_SKILL_RUNNER_CONTROL_API_TOKEN
+
 x-mysql-credential-volume: &mysql-credential-volume
   driver: local
   driver_opts:
@@ -58,6 +110,8 @@ services:
       - mysql-root-credentials:/run/skillhub/mysql-root:nocopy
       - mysql-app-credentials:/run/skillhub/mysql-app:nocopy
       - s3-credentials:/run/skillhub/s3:nocopy
+      - backend-secrets:/run/skillhub/backend:nocopy
+      - ../.env:/run/skillhub/compose.env:ro
     healthcheck:
       test: ["CMD", "test", "-f", "/dev/shm/skillhub-credentials-ready"]
       interval: 2s
@@ -194,8 +248,9 @@ services:
     volumes:
       - mysql-app-credentials:/run/skillhub/mysql-app:ro,nocopy
       - s3-credentials:/run/skillhub/s3:ro,nocopy
+      - backend-secrets:/run/skillhub/backend:ro,nocopy
     environment:
-      <<: *s3-credential-files
+      <<: [*s3-credential-files, *backend-secret-files]
       # 覆盖旧 .env 凭据，避免把口令或带口令的连接串传进容器。
       DB_PASSWORD: ""
       MARKET_DB_PASSWORD: ""
@@ -272,6 +327,12 @@ volumes:
       type: tmpfs
       device: tmpfs
       # userns-remap 时填宿主侧映射后的 GID。容器内 GID 为 19991。
+      o: "gid=${SKILLHUB_S3_HOST_GID:-19991},mode=02770,size=1m,nosuid,nodev,noexec"
+  backend-secrets:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
       o: "gid=${SKILLHUB_S3_HOST_GID:-19991},mode=02770,size=1m,nosuid,nodev,noexec"
 
 secrets:

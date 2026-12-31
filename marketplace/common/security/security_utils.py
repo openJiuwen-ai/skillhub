@@ -22,7 +22,7 @@ _SECRET_CACHE_LOCK = threading.Lock()
 _SECRET_KEY_LOCKS: dict[str, threading.Lock] = {}
 _SECRET_KEY_LOCKS_LOCK = threading.Lock()
 _NO_CACHE_SECRET_KEYS = {"SYSTEM_ADMIN_TOKEN"}
-_FILE_SECRET_KEYS = {"DB_PASSWORD", "STORE_DB_URL", "MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"}
+_REQUIRED_FILE_SECRET_KEYS = {"DB_PASSWORD", "STORE_DB_URL", "MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"}
 _SALT_LEN = 16
 _NONCE_LEN = 12
 _TAG_LEN = 16
@@ -55,6 +55,26 @@ def _get_secret_key_lock(env_key: str) -> threading.Lock:
         return key_lock
 
 
+def read_raw_secret(env_key: str, default: str = "") -> str:
+    """Read a secret from ``ENV_FILE`` when set, otherwise from the environment.
+
+    File values keep significant spaces and only drop a trailing newline, matching
+    the existing database password file reader. Environment-only deployments such
+    as production K8s keep working because ``ENV_FILE`` is unset there.
+    """
+    file_variable = f"{env_key}_FILE"
+    secret_path = os.getenv(file_variable)
+    env_value = os.getenv(env_key)
+    if secret_path:
+        if env_value:
+            raise ValueError(f"Set only one of {env_key} and {file_variable}")
+        value = Path(secret_path).read_text(encoding="utf-8").rstrip("\n")
+        return value if value else default
+    if env_value:
+        return env_value
+    return default
+
+
 class SecurityUtils:
     """Sensitive data security helper with optional KMS-backed root key."""
 
@@ -70,12 +90,12 @@ class SecurityUtils:
 
         if self.use_kms:
             # KMS mode: SERVER_AES_MASTER_KEY stores encrypted root key ciphertext.
-            self.encrypted_root_key = (os.getenv("SERVER_AES_MASTER_KEY") or "").strip() or None
+            self.encrypted_root_key = (read_raw_secret("SERVER_AES_MASTER_KEY") or "").strip() or None
             self._init_kms()
             self.master_key = self._get_master_key()
         else:
             # Local AES mode: SERVER_AES_MASTER_KEY stores base64-encoded 32-byte key.
-            key_base64 = os.getenv("SERVER_AES_MASTER_KEY")
+            key_base64 = read_raw_secret("SERVER_AES_MASTER_KEY")
             if key_base64:
                 try:
                     self.master_key = base64.b64decode(key_base64)
@@ -108,7 +128,7 @@ class SecurityUtils:
 
     def _init_kms(self) -> None:
         username = os.getenv("HUAWEICLOUD_USERNAME")
-        password = os.getenv("HUAWEICLOUD_PASSWORD")
+        password = read_raw_secret("HUAWEICLOUD_PASSWORD")
         domain_name = os.getenv("HUAWEICLOUD_DOMAIN_NAME")
         project_name = os.getenv("HUAWEICLOUD_PROJECT_NAME")
         project_id = os.getenv("HUAWEICLOUD_PROJECT_ID")
@@ -230,26 +250,27 @@ class SecurityUtils:
 
     @staticmethod
     def get_decrypted_secret(env_key: str, default: Optional[str] = None) -> Optional[str]:
-        if env_key in _FILE_SECRET_KEYS:
-            file_variable = f"{env_key}_FILE"
-            secret_path = os.getenv(file_variable)
-            if secret_path:
-                if os.getenv(env_key):
-                    raise ValueError(f"Set only one of {env_key} and {file_variable}")
-                # Match the MySQL shell reader while preserving significant spaces.
-                value = Path(secret_path).read_text(encoding="utf-8").rstrip("\n")
-                if not value:
-                    if env_key == "DB_PASSWORD" and os.getenv("SKILLHUB_MYSQL_MODE") == "external-url":
-                        return default
+        file_variable = f"{env_key}_FILE"
+        secret_path = os.getenv(file_variable)
+        if secret_path:
+            if os.getenv(env_key):
+                raise ValueError(f"Set only one of {env_key} and {file_variable}")
+            # Match the MySQL shell reader while preserving significant spaces.
+            value = Path(secret_path).read_text(encoding="utf-8").rstrip("\n")
+            if not value:
+                if env_key == "DB_PASSWORD" and os.getenv("SKILLHUB_MYSQL_MODE") == "external-url":
+                    return default
+                if env_key in _REQUIRED_FILE_SECRET_KEYS:
                     raise ValueError(f"{file_variable} points to an empty file")
-                return value
+                return default
+            return value
 
         encrypted_value = os.getenv(env_key, default)
         if not encrypted_value:
             return default
 
         use_kms = _env_bool("HUAWEICLOUD_KMS_ENABLED", default=False)
-        key_configured = bool((os.getenv("SERVER_AES_MASTER_KEY") or "").strip())
+        key_configured = bool((read_raw_secret("SERVER_AES_MASTER_KEY") or "").strip())
         if not key_configured:
             return encrypted_value
 

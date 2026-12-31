@@ -26,7 +26,7 @@ from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from common.security.security_utils import SecurityUtils
+from common.security.security_utils import SecurityUtils, read_raw_secret
 from plugins_market.core.config import settings
 from plugins_market.core.logging import get_logger
 
@@ -105,7 +105,7 @@ def _load_kms_root_key() -> bytes:
 
 def _load_configured_key() -> Optional[bytes]:
     """解析 SERVER_AES_MASTER_KEY：KMS 密文形态委托 SecurityUtils，裸形态直接解码。"""
-    raw = (os.getenv("SERVER_AES_MASTER_KEY") or "").strip()
+    raw = (read_raw_secret("SERVER_AES_MASTER_KEY") or "").strip()
     if not raw:
         return None
     if _kms_enabled():
