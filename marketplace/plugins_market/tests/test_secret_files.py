@@ -117,6 +117,15 @@ def test_huawei_iam_reads_password_from_file(monkeypatch, tmp_path) -> None:
     assert client.password == "iam-secret"
 
 
+def _load_compose_credentials():
+    parser_path = Path(__file__).resolve().parents[3] / "docker" / "compose_credentials.py"
+    spec = importlib.util.spec_from_file_location("compose_credentials", parser_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_parse_compose_env_matches_dotenv_comments_and_quotes(tmp_path) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text(
@@ -130,14 +139,39 @@ def test_parse_compose_env_matches_dotenv_comments_and_quotes(tmp_path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    parser_path = Path(__file__).resolve().parents[3] / "docker" / "compose_credentials.py"
-    spec = importlib.util.spec_from_file_location("compose_credentials", parser_path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-
-    values = module.parse_compose_env(env_path)
+    values = _load_compose_credentials().parse_compose_env(env_path)
 
     assert values["MARKET_GITCODE_OAUTH_CLIENT_SECRET"] == "plain-secret"
     assert values["SYSTEM_ADMIN_TOKEN"] == " token with spaces "
     assert values["MARKET_REDIS_PASSWORD"] == "redis-secret"
+
+
+def test_publish_backend_secrets_mapping_replaces_compose_env(tmp_path, monkeypatch) -> None:
+    publisher = _load_compose_credentials()
+    publisher.READY = tmp_path / "ready"
+    publisher.COMPOSE_ENV = tmp_path / ".env"
+    publisher.COMPOSE_ENV.write_text("SYSTEM_ADMIN_TOKEN=from-file", encoding="utf-8")
+    mountinfo = tmp_path / "mountinfo"
+    monkeypatch.chdir(tmp_path)
+    mounts = []
+    for name in ("MYSQL_ROOT", "MYSQL_APP", "S3", "BACKEND"):
+        directory = Path(name)
+        directory.mkdir()
+        setattr(publisher, name, directory)
+        mounts.append(f"1 0 0:1 / {directory} rw - tmpfs none rw")
+    mountinfo.write_text("\n".join(mounts), encoding="utf-8")
+    monkeypatch.setattr(publisher, "Path", lambda path: mountinfo if path == "/proc/self/mountinfo" else Path(path))
+    monkeypatch.setattr(publisher.os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(publisher, "load_bundle", lambda *args: {"MYSQL_ROOT_PASSWORD": "test"})
+
+    admin = publisher.BACKEND / "SYSTEM_ADMIN_TOKEN"
+    publisher.publish(None, None)
+    assert admin.read_bytes() == b"from-file"
+
+    value = " ${HOME} # '密钥'\n"
+    publisher.publish(None, None, backend_secrets={"SYSTEM_ADMIN_TOKEN": value, "OTHER": "ignored"})
+    assert admin.read_bytes() == value.encode("utf-8")
+    assert {p.name for p in publisher.BACKEND.iterdir()} == set(publisher.BACKEND_SECRET_KEYS)
+
+    publisher.publish(None, None, backend_secrets={})
+    assert admin.read_bytes() == b""

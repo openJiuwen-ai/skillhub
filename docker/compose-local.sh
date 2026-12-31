@@ -100,7 +100,8 @@ check_project_resources() {
                 check_owner "$name" "$owner"
                 owned_data=$((owned_data + 1))
                 ;;
-            "${project}_mysql-root-credentials"|"${project}_mysql-app-credentials"|"${project}_s3-credentials")
+            "${project}_mysql-root-credentials"|"${project}_mysql-app-credentials"|\
+            "${project}_s3-credentials"|"${project}_backend-secrets")
                 [[ "$resource_project" == "$project" && "$volume" == "${name#"${project}_"}" ]] ||
                     fail "Unexpected credential volume $name. Use the existing Compose guide."
                 has_runtime_credentials=true

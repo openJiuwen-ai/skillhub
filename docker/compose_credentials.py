@@ -224,8 +224,9 @@ def parse_compose_env(path):
     return {key: ("" if value is None else value) for key, value in dotenv_values(path).items()}
 
 
-def publish_backend_secrets():
-    env_values = parse_compose_env(COMPOSE_ENV)
+def publish_backend_secrets(env_values=None):
+    if env_values is None:
+        env_values = parse_compose_env(COMPOSE_ENV)
     BACKEND.mkdir(parents=True, exist_ok=True)
     for key in BACKEND_SECRET_KEYS:
         write_runtime_file(BACKEND / key, env_values.get(key, ""))
@@ -243,7 +244,7 @@ def write_runtime_file(path, value):
             temporary_path.unlink(missing_ok=True)
 
 
-def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
+def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static", *, backend_secrets=None):
     READY.unlink(missing_ok=True)
     if os.getuid() == 0:
         raise CredentialError("the credential publisher requires a non-root UID")
@@ -285,7 +286,7 @@ def publish(key_path, ciphertext_path, mysql_mode="builtin", s3_mode="static"):
             path.unlink(missing_ok=True)
         else:
             write_runtime_file(path, value)
-    publish_backend_secrets()
+    publish_backend_secrets(backend_secrets)
     READY.touch()
 
 
