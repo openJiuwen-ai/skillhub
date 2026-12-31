@@ -213,6 +213,10 @@ SKILLHUB_S3_HOST_GID=185527
 
 保留旧 checkout、`.env` 和部署时的覆盖文件，作为回滚资料受控保管。用新 checkout 准备候选版。按第 4.2 节为实际使用的服务准备凭据。使用内置 MySQL 时录入 MySQL root 和 `skillhub` 的当前有效口令。保留内置 MinIO 时准备新的访问键和口令。清理候选 `.env` 和覆盖文件中的旧明文及含口令的连接串。
 
+新版默认遮蔽 Backend 的 MinIO、S3、AWS 和 OBS 旧凭据名。
+旧覆盖文件若只对 `AWS_SECRET_ACCESS_KEY` 或 `OBS_SECRET_KEY` 使用 `!reset null`，将只保留密钥，丢失访问键。
+停机前按第 8.2 节改用凭据文件或成对恢复独立外接凭据。不要复用内置 MinIO 凭据。迁移检查需要管理机安装 Python 3。
+
 ##### 设置迁移命令
 
 按第 2 节确认目标 Docker context 和原项目名后，在同一 Bash 终端设置旧版和新版 checkout 路径。将各自使用的全部覆盖文件按原顺序加到对应的 `old_files` 或 `new_files`，每份文件使用一个 `-f`。
@@ -303,6 +307,14 @@ convert_minio() {
 暂停业务写入。按原部署实际使用的服务记录可核对的 MySQL 数据、Redis 键或 MinIO 对象。下面的命令从旧配置取得内置数据服务列表，核对旧容器实际挂载的卷，保存旧镜像供回滚，然后用旧版配置停机。备份目录含业务数据，按敏感资料保管。
 
 ```bash
+# 检查新配置中的外接凭据是否成对，不输出凭据值。检查失败时先修正覆盖文件。
+new config --format json | python3 -c '
+import json, sys
+env = json.load(sys.stdin)["services"]["backend"]["environment"]
+for access, secret in [("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"), ("OBS_ACCESS_KEY", "OBS_SECRET_KEY")]:
+    if bool(env.get(access)) != bool(env.get(secret)):
+        sys.exit(f"请同时配置或移除 {access} 和 {secret}")
+'
 umask 077
 old_services=$(old config --services)
 data_services=$(storage_services "$old_services")
@@ -745,7 +757,12 @@ environment:
 
 按第 4.2 节生成密文时，将 `-e MARKET_CREDENTIALS_MODE=dynamic` 加到 `docker run` 的镜像参数之前。如果检索和推荐没有独立的静态凭据，将两个 `MINIO_ROOT_*` 的提示都留空。此前填过占位值时，按此步骤重建密文包。按覆盖模板将 Backend 的两个 `MARKET_S3_*_FILE` 置空。若已有独立静态使用者，录入其实际密钥对，并省略这两项置空，沿用只读文件。
 
-检索没有显式 AK/SK 时沿用 SDK 链，例如只读挂载的 `AWS_SHARED_CREDENTIALS_FILE`。已有使用静态凭据的推荐任务继续录入实际的密钥对。此前确实依赖 AWS 环境凭据的检索，或依赖 OBS 别名的分发客户端，可对对应的 `AWS_SECRET_ACCESS_KEY` 或 `OBS_SECRET_KEY` 使用 `!reset null`，恢复原 `env_file` 读取。若传入多个覆盖文件，把这两项放在基础文件后的第一个覆盖文件中。内置 MinIO 的凭据继续使用加密包及服务文件。 [覆盖模板](../../../../docker/docker-compose.override.yml.example)
+检索没有显式 AK/SK 时沿用 SDK 链，例如只读挂载的 `AWS_SHARED_CREDENTIALS_FILE`。已有使用静态凭据的推荐任务继续录入实际的密钥对。
+
+仅当检索依赖 AWS 环境凭据或分发客户端依赖 OBS 别名时，才在基础文件后的第一个覆盖文件中对所需的一组变量成对使用 `!reset null`，恢复 `env_file` 读取。
+AWS 使用 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`，OBS 使用 `OBS_ACCESS_KEY` 和 `OBS_SECRET_KEY`。
+所选外接凭据会出现在容器环境和 `docker inspect` 中。请使用独立凭据。
+内置 MinIO 继续使用加密包及服务文件。 [覆盖模板](../../../../docker/docker-compose.override.yml.example)
 
 ## 9 常用命令
 
