@@ -134,6 +134,7 @@ MARKET_REVIEW_ADMIN_USERNAMES=reviewer_login
 几点说明：
 
 - Compose 使用加密凭据包初始化 MySQL 用户和 MinIO，并自动创建数据库和 Bucket。
+- `.env` 仍由宿主机保管。credentials 容器只读挂载该文件，把 Backend 需要的密钥发布到运行时文件；Backend 容器不再通过环境变量接收数据库口令、对象存储密钥、OAuth Client Secret、系统管理员 Token 等。
 - `DB_HOST`、`DB_PORT`、`REDIS_HOST` 等在 `.env` 中填写本地开发值即可，compose 的 `environment` 段会自动覆盖为 Docker 内部服务名和端口。宿主机映射端口独立配置：`MYSQL_HOST_PORT`（默认 3001）、`REDIS_HOST_PORT`（默认 6379），与 `DB_PORT`/`REDIS_PORT` 解耦，避免本地开发值污染端口映射。
 - `MARKET_S3_ENDPOINT` 由 compose 根据 `MINIO_API_PORT` 自动生成（默认 `http://minio:3003`），`.env` 中的值不影响 Docker 部署。Backend 容器通过 `extra_hosts` 将 `minio` 解析到宿主机网关，经映射端口访问 MinIO；浏览器需配置 hosts 映射才能使用预签名下载 URL（见第 4.1 节）。
 
