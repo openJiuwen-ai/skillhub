@@ -1727,7 +1727,7 @@ def plugin_publish(
 
 def _load_yaml(path: Path, errors: list[str]) -> dict[str, Any] | None:
     try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
         errors.append(f"failed to parse YAML {path}: {exc}")
         return None
@@ -1739,7 +1739,7 @@ def _load_yaml(path: Path, errors: list[str]) -> dict[str, Any] | None:
 
 def _load_json(path: Path, errors: list[str]) -> dict[str, Any] | None:
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
         errors.append(f"failed to parse JSON {path}: {exc}")
         return None
