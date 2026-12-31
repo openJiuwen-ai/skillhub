@@ -94,8 +94,10 @@
 #       MARKET_CREDENTIALS_MODE: dynamic
 #       MARKET_S3_ACCESS_KEY_FILE: ""
 #       MARKET_S3_SECRET_KEY_FILE: ""
-#       # 仅已有对应外接消费者依赖这些变量时，取消注释，并放在基础文件后的第一个覆盖文件中。
+#       # 仅依赖独立外接凭据时，成对取消所需组的注释，放在第一个覆盖文件中。环境值可由 inspect 读取。
+#       # AWS_ACCESS_KEY_ID: !reset null
 #       # AWS_SECRET_ACCESS_KEY: !reset null
+#       # OBS_ACCESS_KEY: !reset null
 #       # OBS_SECRET_KEY: !reset null
 
 # ── 示例 D：使用 PyPI 镜像加速构建 ─────────────────────────────────────
